@@ -38,13 +38,14 @@ if ANDROID != VERSION or field("Cargo.toml", r'^version = "([^"]+)"') != VERSION
 FILES = {
     "Windows": f"LoserPlayer-{VERSION}-win-x64.zip",
     "Android Mobile": f"LoserPlayer-{ANDROID}-android-mobile.apk",
+    "Android Pad": f"LoserPlayer-{ANDROID}-android-pad.apk",
     "Android TV": f"LoserPlayer-{ANDROID}-android-tv.apk",
 }
 
 
-def assets():
+def assets(files=FILES):
     result = {}
-    for platform, name in FILES.items():
+    for platform, name in files.items():
         path = DIST / name
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size < (100 << 20):
             raise SystemExit(f"Missing or unsupported release asset {name}")
@@ -104,9 +105,14 @@ def verify():
         subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
                         "-inkey", pub, "-in", msg, "-sigfile", sig], check=True)
     desc = json.loads(data)
+    # Pad shipped after v1.0.0 was signed. Preserve verification of that
+    # immutable manifest. All future releases must include the Pad app.
+    files = FILES
+    if VERSION == "1.0.0" and "Android Pad" not in desc.get("Files", {}) and os.environ.get("GITHUB_ACTIONS") != "true":
+        files = {k: v for k, v in FILES.items() if k != "Android Pad"}
     if (desc.get("Repository") != LEGACY_REPO or desc.get("RepositoryID") != REPO_ID
             or desc.get("SourceRepository") != REPO or desc.get("Version") != VERSION
-            or desc.get("Files") != assets()):
+            or desc.get("Files") != assets(files)):
         raise SystemExit("Manifest does not match this release")
     if os.environ.get("GITHUB_ACTIONS") == "true":
         if (os.environ["GITHUB_REF_NAME"] != TAG or os.environ["GITHUB_REPOSITORY"].lower() != REPO.lower()
@@ -115,7 +121,7 @@ def verify():
         if sorted(p.name for p in DIST.iterdir() if p.name != ".git") != sorted([MANIFEST, *FILES.values()]):
             raise SystemExit("Unexpected files in release input")
         Path(os.environ["RUNNER_TEMP"], "notes.md").write_text(desc["Notes"], "utf-8")
-    print(f"Verified {REPO} {TAG} for {', '.join(FILES)}")
+    print(f"Verified {REPO} {TAG} for {', '.join(files)}")
 
 
 def git(*args, **kw):

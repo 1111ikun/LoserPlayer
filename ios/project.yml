@@ -1,0 +1,45 @@
+name: LoserPlayer
+options:
+  deploymentTarget:
+    iOS: '16.0'
+  createIntermediateGroups: true
+packages:
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit.git
+    revision: a92e5605ec66108cb9d11ec8e5d9165feba0b255
+targets:
+  LoserPlayer:
+    platform: iOS
+    type: application
+    sources:
+      - App
+      - path: ../ui/FONT-LICENSE.txt
+        buildPhase: resources
+      - path: ../licenses
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: MPVKit
+        product: MPVKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.loser.player.ios
+        PRODUCT_NAME: LoserPlayer
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 10000
+        TARGETED_DEVICE_FAMILY: '1'
+        SWIFT_VERSION: '5.0'
+        SWIFT_OBJC_BRIDGING_HEADER: App/PlayerBridge.h
+        HEADER_SEARCH_PATHS: '$(inherited) "$(SRCROOT)/build/$(PLATFORM_NAME)"'
+        LIBRARY_SEARCH_PATHS: '$(inherited) "$(SRCROOT)/build/$(PLATFORM_NAME)"'
+        OTHER_LDFLAGS: '$(inherited) -lloser -lresolv -framework Security -framework SystemConfiguration -framework CoreFoundation'
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Loser Player
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 访问你添加的局域网媒体服务器，加载海报和播放视频。
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_EMIT_LOC_STRINGS: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    scheme:
+      gatherCoverageData: false

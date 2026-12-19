@@ -1,14 +1,15 @@
 # Android 客户端架构
 
-手机与电视使用同一个 Android 工程，通过 `mobile` 和 `tv` 两个构建变体生成独立应用。两者共用 Kotlin、Compose、JNI 和 Go 播放引擎，界面和输入方式按设备调整。安装、操作和编译步骤见 [Android 使用指南](../android/README.md)。
+手机、平板与电视使用同一个 Android 工程，通过 `mobile`、`pad` 和 `tv` 三个构建变体生成独立应用。三者共用 Kotlin、Compose、JNI 和 Go 播放引擎，界面和输入方式按设备调整。安装、操作和编译步骤见 [Android 使用指南](../android/README.md)。
 
 ## 界面与输入
 
-手机使用触控控件，横屏时可以滑动调节窗口亮度和媒体音量。电视使用方向键、确认键和返回键。轮播图在获得焦点后处理左右方向键，离开轮播图后由页面继续处理焦点移动。剧集列表按需加载，支持按季选集和倒序浏览。
+手机和平板使用触控控件，横屏时可以滑动调节窗口亮度和媒体音量。平板可用宽度从 600 dp 起启用侧栏，从 840 dp 起使用双栏登录和详情页。电视使用方向键、确认键和返回键。轮播图在获得焦点后处理左右方向键，离开轮播图后由页面继续处理焦点移动。剧集列表按需加载，支持按季选集和倒序浏览。
 
 | 模块 | 职责 |
 | --- | --- |
 | `MainActivity.kt`、`HomeBanner.kt` | 登录、页面导航、首页推荐和焦点移动 |
+| `Tablet.kt` | 平板自适应布局、侧栏、轮播图和详情海报 |
 | `Episodes.kt`、`SourcePanel.kt` | 选集、版本、音轨和字幕 |
 | `PlayerActivity.kt`、`MobileControls.kt`、`PlaybackGestures.kt` | 播放窗口、控制栏和手势 |
 | `Timeline.kt`、`Playback.kt`、`VideoRoute.kt` | 进度、播放内核和解码选择 |
@@ -23,7 +24,7 @@ Media3 的 `EngineSource` 与 libmpv 的自定义流回调都通过原生引擎�
 
 ## 数据与更新
 
-登录令牌与代理配置加密保存，密钥由 Android Keystore 保护。两个应用分别维护私有存储，视频缓存和 SQLite 播放统计保留在本机。收藏和进度由所连接的服务器管理。
+登录令牌与代理配置加密保存，密钥由 Android Keystore 保护。三个应用分别维护私有存储，视频缓存和 SQLite 播放统计保留在本机。收藏和进度由所连接的服务器管理。
 
 引擎验证更新清单和下载文件，安卓端再核对包名、版本编号及签名证书。系统安装器通过 FileProvider 临时读取所选安装包。详见 [发布说明](Releases.md)。
 

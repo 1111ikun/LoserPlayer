@@ -28,3 +28,7 @@
 ## 地址抽样与窗口绘制
 
 动态抽样参考 [LinPlayer 网段处理](https://github.com/zzzwannasleep/LinPlayer/blob/a1af2838c2bf378d201cca467bb96b353c0da1a9/core/net/cf/ranges.go) 和 [Cloudflare 公布的地址段](https://www.cloudflare.com/ips/)。Windows 窗口和缩略图使用 [mpv 的窗口属性和绘制命令](https://mpv.io/manual/stable/)。
+
+## iPhone 播放组件
+
+通过 Swift Package Manager 使用 [MPVKit 1.1.1](https://github.com/mpvkit/MPVKit/tree/1.1.1) 的 MPVKit 产品。libmpv、FFmpeg、libass、MoltenVK 及相关依赖的来源和校验值见 [Package.swift](https://github.com/mpvkit/MPVKit/blob/1.1.1/Package.swift)。详细构建信息见 [iPhone 版说明](https://github.com/1111ikun/LoserPlayer/blob/main/ios/README.md)。

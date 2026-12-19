@@ -2,9 +2,13 @@
 
 播放器独立构建。`src/` 包含 Rust 客户端、libmpv 回调和播放上报，`ui/` 包含 Slint 视图与 Lua 控件，`engine/` 负责网络、统计和本地缓存。`tools/fixture/` 提供只监听 127.0.0.1 的开发测试服务。
 
-## Android 手机和电视
+## Android 手机、平板和电视
 
-手机和电视共用原生引擎及章节逻辑。保留相邻的 `android/` 和 `engine/` 目录，参阅 [Android 构建步骤](android/README.md#构建) 与 [Android 客户端架构](docs/Android-Research.md)。
+手机、平板和电视共用原生引擎及章节逻辑。保留相邻的 `android/` 和 `engine/` 目录，参阅 [Android 构建步骤](android/README.md#构建) 与 [Android 客户端架构](docs/Android-Research.md)。
+
+## iPhone
+
+iOS 16 及以上版本的 iPhone 客户端使用 SwiftUI、Go 和 libmpv。编译与签名参阅 [iPhone 构建指南](ios/README.md)。
 
 ## Windows x64
 

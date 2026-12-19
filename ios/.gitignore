@@ -1,0 +1,9 @@
+build/
+DerivedData/
+*.xcodeproj/
+*.ipa
+*.p8
+*.mobileprovision
+*.xcuserstate
+.DS_Store
+!App/*.h

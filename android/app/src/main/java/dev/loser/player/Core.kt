@@ -27,7 +27,7 @@ import org.json.JSONTokener
 
 internal object Native {
     init { System.loadLibrary("lpbridge") }
-    external fun setup(root:ByteArray,cache:ByteArray,zone:ByteArray,key:ByteArray,tv:Boolean):Boolean
+    external fun setup(root:ByteArray,cache:ByteArray,zone:ByteArray,key:ByteArray,device:Int):Boolean
     external fun request(command:ByteArray, image:Boolean):ByteArray?
     external fun read(key:Long,off:Long,bytes:ByteBuffer,length:Int):Int
     external fun cancel(key:Long)
@@ -90,7 +90,7 @@ class App:Application(){
             val key=appKey()
             try {
                 check(Native.setup(noBackupFilesDir.path.toByteArray(),cacheDir.path.toByteArray(),
-                    TimeZone.getDefault().id.toByteArray(),key,BuildConfig.TV)){"无法初始化播放器"}
+                    TimeZone.getDefault().id.toByteArray(),key,when { tv -> 1; pad -> 2; else -> 0 })){"无法初始化播放器"}
             } finally { key.fill(0) }
         }
     }

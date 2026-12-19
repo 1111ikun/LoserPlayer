@@ -176,7 +176,7 @@ internal class EpisodeFeed(val series:String,val season:String) {
         key(feed,feed.reverse){
             LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 items(feed.rows,key={it.s("Id")}){ep->
-                    EpisodeCard(ep,ep.s("Id")==selected,Modifier.width(if(tv)213.dp else 164.dp)){select(ep)}
+                    EpisodeCard(ep,ep.s("Id")==selected,Modifier.width(if(tv || pad)213.dp else 164.dp)){select(ep)}
                 }
                 if(!feed.finished)item{EpisodeEnd(feed)}
             }
@@ -194,7 +194,7 @@ internal class EpisodeFeed(val series:String,val season:String) {
         }
         if(feed.finished && feed.rows.isEmpty())Box(Modifier.padding(Inset)){Hint("暂无剧集")}
         key(feed.reverse){
-            LazyVerticalGrid(GridCells.Adaptive(if(tv)200.dp else 144.dp),contentPadding=PaddingValues(Inset-4.dp,10.dp),
+            LazyVerticalGrid(GridCells.Adaptive(if(tv || pad)200.dp else 144.dp),contentPadding=PaddingValues(Inset-4.dp,10.dp),
                 verticalArrangement=Arrangement.spacedBy(7.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 items(feed.rows,key={it.s("Id")}){ep->EpisodeCard(ep,false,Modifier.fillMaxWidth()){r.open(ep)}}
                 if(!feed.finished)item(span={GridItemSpan(maxLineSpan)}){EpisodeEnd(feed)}

@@ -28,7 +28,7 @@ import kotlinx.coroutines.*
 
 internal fun bannerIndex(index:Int,delta:Int,count:Int)=if(count<1)0 else ((index%count)+count+delta)%count
 
-private fun Json.metadata():String=listOfNotNull(
+internal fun Json.metadata():String=listOfNotNull(
     n("ProductionYear").takeIf{it>0}?.toString(),
     optDouble("CommunityRating").takeIf{it>0}?.let{"★ %.1f".format(it)},
     n("RunTimeTicks").takeIf{it>0 && s("Type")!="Series"}?.let{duration(it/10000)},
@@ -50,6 +50,10 @@ private fun Json.metadata():String=listOfNotNull(
     }
     LaunchedEffect(items,current,held,manual){
         if((!held || !manual) && items.size>1){delay(6500);index=bannerIndex(current,1,items.size)}
+    }
+    if(currentPad!=PadLayout.Compact){
+        PadBanner(r,slide,current,items.size,::move)
+        return
     }
     if(!tv){
         Box(Modifier.padding(horizontal=Inset).fillMaxWidth().height(212.dp).action{r.open(slide)}){

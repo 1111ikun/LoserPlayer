@@ -45,7 +45,7 @@ func loadNetwork() (*networkDB, error) {
 		return networkMemory, nil
 	}
 	db := &networkDB{Version: 1, Servers: map[string]routeRules{}}
-	if runtime.GOOS == "windows" || runtime.GOOS == "android" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "android" || runtime.GOOS == "ios" {
 		f, err := os.Open(path)
 		if err == nil {
 			defer f.Close()
@@ -73,7 +73,7 @@ func (db *networkDB) save() error {
 	if err != nil || len(raw) > networkLimit || len(db.Sources) > 40 || len(db.Servers) > 500 {
 		return errors.New("网络配置容量已满，请移除不用的订阅")
 	}
-	if runtime.GOOS == "windows" || runtime.GOOS == "android" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "android" || runtime.GOOS == "ios" {
 		enc, err := localCrypt(raw, true)
 		if err != nil || os.MkdirAll(filepath.Dir(path), 0700) != nil || atomicSave(path, enc) != nil {
 			return errors.New("加密保存网络设置失败，原设置已保留")

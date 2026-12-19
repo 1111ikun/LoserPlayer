@@ -23,6 +23,13 @@ android {
             resValue 'string', 'app_name', 'Loser Player'
             ndk { abiFilters.addAll(x86 ? ['x86_64'] : ['arm64-v8a']) }
         }
+        pad {
+            dimension 'device'
+            applicationIdSuffix '.pad'
+            buildConfigField 'boolean', 'TV', 'false'
+            resValue 'string', 'app_name', 'Loser Player Pad'
+            ndk { abiFilters.addAll(x86 ? ['x86_64'] : ['armeabi-v7a','arm64-v8a']) }
+        }
         tv {
             dimension 'device'
             applicationIdSuffix '.tv'

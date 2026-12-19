@@ -1,0 +1,44 @@
+name: Build iPhone app
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15-intel
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check chapter markers and fallback timings
+        run: |
+          swiftc ios/App/Timeline.swift ios/Tests/TimelineChecks.swift -o "$RUNNER_TEMP/timeline"
+          "$RUNNER_TEMP/timeline"
+      - name: Check the iPhone interface
+        run: |
+          set -eo pipefail
+          xcrun swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -target arm64-apple-ios16.0 -swift-version 5 \
+            -import-objc-header ios/App/PlayerBridge.h -typecheck ios/App/*.swift
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: engine/go.sum
+      - name: Build the unsigned app
+        run: |
+          bash ios/build.sh
+          shasum -a 256 ios/build/*.ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: iPhone
+          path: ios/build/LoserPlayer-iphone-unsigned.ipa
+          if-no-files-found: error

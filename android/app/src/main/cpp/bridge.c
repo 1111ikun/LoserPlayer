@@ -23,10 +23,10 @@ static jbyteArray bytes(JNIEnv *env, const char *s, int n) {
     if (out && n) (*env)->SetByteArrayRegion(env,out,0,n,(const jbyte *)s);
     return out;
 }
-JNIEXPORT jboolean JNICALL METHOD(setup)(JNIEnv *env, jobject obj, jbyteArray root, jbyteArray tmp, jbyteArray zone, jbyteArray key, jboolean tv) {
+JNIEXPORT jboolean JNICALL METHOD(setup)(JNIEnv *env, jobject obj, jbyteArray root, jbyteArray tmp, jbyteArray zone, jbyteArray key, jint device) {
     if (!key || (*env)->GetArrayLength(env,key)!=32) return JNI_FALSE;
     char *r=from_bytes(env,root), *c=from_bytes(env,tmp), *z=from_bytes(env,zone), *k=from_bytes(env,key);
-    int ok= r && c && z && k && LPAndroidInit(r,c,z,k,tv);
+    int ok= r && c && z && k && LPAndroidInit(r,c,z,k,device);
     if(ok)snprintf(app_root,sizeof(app_root),"%s",r);
     free(r); free(c); free(z);
     if (k) { volatile char *p=k; for (int i=0;i<32;i++) p[i]=0; free(k); }

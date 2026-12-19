@@ -1,3 +1,5 @@
+//go:build linux || ios
+
 package main
 
 import "syscall"

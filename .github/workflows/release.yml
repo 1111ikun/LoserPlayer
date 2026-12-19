@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "Loser Player $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" \
-            dist/LoserPlayer.json dist/LoserPlayer-*-win-x64.zip dist/LoserPlayer-*-android-{mobile,tv}.apk
+            dist/LoserPlayer.json dist/LoserPlayer-*-win-x64.zip dist/LoserPlayer-*-android-{mobile,pad,tv}.apk
       - name: Remove only the published staging ref
         env:
           GH_TOKEN: ${{ github.token }}

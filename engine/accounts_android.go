@@ -5,10 +5,6 @@ package main
 */
 import "C"
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,13 +12,11 @@ import (
 	"unsafe"
 )
 
-var storageKey cipher.AEAD
-
 // LPAndroidInit runs once on a worker before exposing the engine to the UI.
 // The random data key is unwrapped by Android Keystore for this app only.
 //
 //export LPAndroidInit
-func LPAndroidInit(config, cache, zone *C.char, key *C.char, tv C.int) C.int {
+func LPAndroidInit(config, cache, zone *C.char, key *C.char, device C.int) C.int {
 	root, temp := C.GoString(config), C.GoString(cache)
 	if !filepath.IsAbs(root) || !filepath.IsAbs(temp) || key == nil {
 		return 0
@@ -36,44 +30,18 @@ func LPAndroidInit(config, cache, zone *C.char, key *C.char, tv C.int) C.int {
 	}
 	defaultCacheGiB = 4
 	deviceLabel = "Android Mobile"
-	if tv != 0 {
+	switch device {
+	case 1:
 		defaultCacheGiB = 2
 		deviceLabel = "Android TV"
+	case 2:
+		deviceLabel = "Android Pad"
 	}
 	agent = platformAgent(deviceLabel)
 	if loc, err := time.LoadLocation(C.GoString(zone)); err == nil {
 		time.Local = loc
 	}
-	b := C.GoBytes(unsafe.Pointer(key), 32)
-	block, err := aes.NewCipher(b)
-	clear(b)
-	if err != nil {
-		return 0
-	}
-	storageKey, err = cipher.NewGCM(block)
-	if err != nil {
-		return 0
-	}
-	return 1
-}
-
-func localCrypt(data []byte, encrypt bool) ([]byte, error) {
-	if storageKey == nil {
-		return nil, errors.New("本机密钥不可用")
-	}
-	n := storageKey.NonceSize()
-	context := []byte("LoserPlayer/android/v1")
-	if encrypt {
-		nonce := make([]byte, n)
-		if _, err := rand.Read(nonce); err != nil {
-			return nil, err
-		}
-		return storageKey.Seal(nonce, nonce, data, context), nil
-	}
-	if len(data) < n+storageKey.Overhead() {
-		return nil, errors.New("本机数据已损坏")
-	}
-	return storageKey.Open(nil, data[:n], data[n:], context)
+	return C.int(initStorage(C.GoBytes(unsafe.Pointer(key), 32), "LoserPlayer/android/v1"))
 }
 
 // Kotlin moves this encrypted file using the system document picker.

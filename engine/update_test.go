@@ -23,7 +23,7 @@ func releaseFixture(t *testing.T, name string, payload []byte) (ed25519.PublicKe
 		t.Fatal(err)
 	}
 	row := releaseFile{Name: name, Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
-	desc := releaseDescription{RepositoryID: releasesRepoID, Version: "0.10.0", Notes: "更新内容", Files: map[string]releaseFile{"Windows": row, "Android Mobile": row, "Android TV": row}}
+	desc := releaseDescription{RepositoryID: releasesRepoID, Version: "0.10.0", Notes: "更新内容", Files: map[string]releaseFile{"Windows": row, "Android Mobile": row, "Android TV": row, "Android Pad": row}}
 	b, err := json.Marshal(desc)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestReleaseRepositoryIdentity(t *testing.T) {
 }
 
 func TestReleaseSelection(t *testing.T) {
-	names := map[string]string{"Windows": "LoserPlayer-0.10.0-win-x64.zip", "Android Mobile": "LoserPlayer-0.10.0-alpha6-android-mobile.apk", "Android TV": "LoserPlayer-0.10.0-android-tv.apk"}
+	names := map[string]string{"Windows": "LoserPlayer-0.10.0-win-x64.zip", "Android Mobile": "LoserPlayer-0.10.0-alpha6-android-mobile.apk", "Android TV": "LoserPlayer-0.10.0-android-tv.apk", "Android Pad": "LoserPlayer-0.10.0-android-pad.apk"}
 	for platform, name := range names {
 		pub, b := releaseFixture(t, name, []byte("payload"))
 		for client := range names {
@@ -101,9 +101,28 @@ func TestReleaseSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestPadWithoutLegacyPackage(t *testing.T) {
+	pub, key, e := ed25519.GenerateKey(nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	desc := releaseDescription{RepositoryID: releasesRepoID, Version: "1.0.0"}
+	b, _ := json.Marshal(desc)
+	env, _ := json.Marshal(releaseEnvelope{Data: b, Signature: ed25519.Sign(key, b)})
+	if got, e := readRelease(env, pub, "Android Pad", "1.0.0"); e != nil || got.Available || got.Name != "" {
+		t.Fatal(got, e)
+	}
+	for _, platform := range []string{"Android Pad", "Android Mobile", "Android TV", "Windows"} {
+		if _, e := readRelease(env, pub, platform, "0.9.9"); e == nil {
+			t.Fatal(platform)
+		}
+	}
+}
+
 func TestStablePackages(t *testing.T) {
 	for platform, suffix := range map[string]string{
-		"Windows": "win-x64.zip", "Android Mobile": "android-mobile.apk", "Android TV": "android-tv.apk",
+		"Windows": "win-x64.zip", "Android Mobile": "android-mobile.apk", "Android TV": "android-tv.apk", "Android Pad": "android-pad.apk",
 	} {
 		if !releaseMatch("LoserPlayer-"+version+"-"+suffix, platform, version) {
 			t.Errorf("cannot update %s", platform)

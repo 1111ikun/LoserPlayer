@@ -7,12 +7,13 @@
 ## 发布前
 
 1. 每次发布递增 `主版本.次版本.修订号`，统一修改 `engine/client.go`、Cargo 版本及锁文件、Android 的 `versionName`。Android 编号 `versionCode` 必须递增。同步修改 `android/app/src/main/assets/ANDROID-NOTICES.txt` 和使用指南中的版本信息。
-2. 根据 [BUILD.md](../BUILD.md) 和 [安卓构建说明](../android/README.md) 编译。Windows ZIP 按现有目录结构封装，根目录名与 ZIP 文件名去掉扩展名后相同。Android 两个 APK 必须使用此前发布时的签名证书，核对 `apksigner verify --print-certs` 输出及包名。签名、压缩和校验均在发布机完成。
-3. 在项目的 `dist/` 下准备同一版本的三个安装包。以 1.0.0 为例。
+2. 根据 [BUILD.md](../BUILD.md) 和 [安卓构建说明](../android/README.md) 编译。Windows ZIP 按现有目录结构封装，根目录名与 ZIP 文件名去掉扩展名后相同。Android 三个 APK 必须使用此前发布时的签名证书，核对 `apksigner verify --print-certs` 输出及包名。签名、压缩和校验均在发布机完成。
+3. 在项目的 `dist/` 下准备同一版本的四个安装包。以 1.0.0 的文件名为例。
 
 ```text
 LoserPlayer-1.0.0-win-x64.zip
 LoserPlayer-1.0.0-android-mobile.apk
+LoserPlayer-1.0.0-android-pad.apk
 LoserPlayer-1.0.0-android-tv.apk
 ```
 
@@ -32,6 +33,8 @@ python3 tools/release.py verify
 ## 推送和发布
 
 - 源码与安装包位于同一公开仓库时，在 `main` 提交干净源码，确认 `origin` 是对应 SSH 仓库。执行 `python3 tools/release.py publish`。它会原子推送 main、版本标签和专用临时分支。GitHub Actions 校验签名和文件后创建 Release，随后清理本次临时分支。安装包不会出现在 main 的提交记录里。每个文件须小于 100 MiB，仓库需启用 Actions 并允许写入发布内容。
-- 单独的发行仓库或禁用 Actions 时，在目标仓库创建 `v1.0.0` 这样的正式 Release，上传同一批三个包和 `LoserPlayer.json`，全部上传完再标记为 Latest。GitHub 的草稿和预发布不作为本项目的正式更新源。
+- 单独的发行仓库或禁用 Actions 时，在目标仓库创建 `v1.0.0` 这样的正式 Release，上传同一批四个包和 `LoserPlayer.json`，全部上传完再标记为 Latest。GitHub 的草稿和预发布不作为本项目的正式更新源。
 - 若发布任务失败，查看 Actions 日志，确认是否已有草稿和发布标签。不要覆盖其他已发布版本。保留签名清单和完全相同的包，必要时手动完成这次 Release。
-- 发布后在未登录 GitHub 的情况下确认清单和三个安装包都可读。先验证当前客户端提示已是最新版本，再使用旧版测试检查、下载和安装。
+- 发布后在未登录 GitHub 的情况下确认清单和四个安装包都可读。先验证当前客户端提示已是最新版本，再使用旧版测试检查、下载和安装。
+
+iPhone 使用单独的 Xcode 工程和 Apple 签名流程，不参与上述安装包更新。

@@ -24,7 +24,7 @@ import kotlinx.coroutines.*
             }
         }
         Pill("退出登录",click=signOut)
-        Hint(BuildConfig.VERSION_NAME+"  ·  "+if(tv)"Android TV" else "Android 手机")
+        Hint(BuildConfig.VERSION_NAME+"  ·  "+deviceName)
     }
 }
 

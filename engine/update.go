@@ -91,7 +91,7 @@ func releaseMatch(file, platform, v string) bool {
 	if platform == "Windows" {
 		return file == prefix+"-win-x64.zip"
 	}
-	suffix := map[string]string{"Android Mobile": "-android-mobile.apk", "Android TV": "-android-tv.apk"}[platform]
+	suffix := map[string]string{"Android Mobile": "-android-mobile.apk", "Android TV": "-android-tv.apk", "Android Pad": "-android-pad.apk"}[platform]
 	if suffix == "" || !strings.HasPrefix(file, prefix) || !strings.HasSuffix(file, suffix) {
 		return false
 	}
@@ -119,7 +119,12 @@ func readRelease(b []byte, pub ed25519.PublicKey, platform, current string) (rel
 	if !valid || !known {
 		return out, errors.New("版本格式错误")
 	}
-	file := desc.Files[platform]
+	file, included := desc.Files[platform]
+	// The first Pad package was added after the initial release was signed.
+	// A matching signed version needs no download. Never substitute a phone APK.
+	if !included && platform == "Android Pad" && desc.Version == current {
+		return releaseInfo{Version: current, Current: current}, nil
+	}
 	sum, e := hex.DecodeString(file.SHA256)
 	if !releaseMatch(file.Name, platform, desc.Version) || file.Size <= 0 || file.Size > maxReleaseBytes || e != nil || len(sum) != sha256.Size {
 		return out, errors.New("没有适用于当前设备的有效安装包")

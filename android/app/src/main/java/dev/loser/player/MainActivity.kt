@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 
 internal val tv=BuildConfig.TV
+internal val pad=BuildConfig.FLAVOR=="pad"
+internal val deviceName=when { tv->"Android TV"; pad->"Android 平板"; else->"Android 手机" }
 internal val Lime=Color(0xffc6f46a)
 internal val Bg=Color(0xff0b1017)
 internal val Panel=Color(0xff19242f)
@@ -104,7 +106,7 @@ internal val Shape=RoundedCornerShape(14.dp)
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
         Image(painterResource(R.drawable.launcher),null,Modifier.size(34.dp))
         Text("Loser Player",fontSize=21.sp,fontWeight=FontWeight.Bold)
-        if(tv) Text("TV",color=Lime,fontSize=14.sp,fontWeight=FontWeight.Bold)
+        if(tv||pad) Text(if(tv)"TV" else "Pad",color=Lime,fontSize=14.sp,fontWeight=FontWeight.Bold)
     }
 }
 @Composable internal fun Strip(modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit){
@@ -160,59 +162,69 @@ class MainActivity:ComponentActivity(){
     val p=r.page
     val scope=rememberCoroutineScope()
     BackHandler(r.history.isNotEmpty()){r.back()}
-    Column(Modifier.fillMaxSize().background(Bg).safeDrawingPadding().imePadding().padding(vertical=if(tv)12.dp else 0.dp)){
-        if(r.login==0L && p.kind=="home"){
-            state.SaveableStateProvider("login"){Login(r)};return@Column
-        }
-        if(r.history.isNotEmpty() && (!tv || p.kind !in listOf("views","search","favorites","more"))){
-            Row(Modifier.fillMaxWidth().padding(horizontal=Inset,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                Pill("返回"){r.back()}
-                Box(Modifier.weight(1f)){Heading(p.name)}
+    val wide=currentPad!=PadLayout.Compact
+    val nav=listOf(Triple("home","首页",Icons.Default.Home),Triple("views","媒体库",Icons.AutoMirrored.Filled.List),
+        Triple("search","搜索",Icons.Default.Search),Triple("favorites","收藏",Icons.Default.Favorite),
+        Triple("more","我的",Icons.Default.Person))
+    val root=r.login>0 && (r.history.isEmpty() || (r.history.size==1 && nav.any{it.first==p.kind}))
+    fun select(kind:String,title:String) {
+        if(p.kind==kind){r.refresh++;return}
+        r.history.clear()
+        if(kind!="home")r.go(Page(kind,title))
+    }
+    Row(Modifier.fillMaxSize().background(Bg).safeDrawingPadding().imePadding().padding(vertical=if(tv)12.dp else 0.dp)){
+        if(root && wide)PadRail(nav,p.kind,::select)
+        Column(Modifier.weight(1f).fillMaxHeight()){
+            if(r.login==0L && p.kind=="home"){
+                state.SaveableStateProvider("login"){Login(r)};return@Column
             }
-        }
-        val nav=listOf(Triple("home","首页",Icons.Default.Home),Triple("views","媒体库",Icons.AutoMirrored.Filled.List),
-            Triple("search","搜索",Icons.Default.Search),Triple("favorites","收藏",Icons.Default.Favorite),
-            Triple("more","我的",Icons.Default.Person))
-        val root=r.login>0 && (r.history.isEmpty() || (r.history.size==1 && nav.any{it.first==p.kind}))
-        @Composable fun navBar(){
-            Row(Modifier.fillMaxWidth().background(if(tv)Bg else Color(0xff121c25)).padding(horizontal=if(tv)Inset else 6.dp,vertical=7.dp),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                if(tv){ Brand();Spacer(Modifier.weight(1f)) }
-                for((k,title,icon) in nav){
-                    val click:()->Unit={ if(p.kind!=k){r.history.clear();if(k!="home")r.go(Page(k,title))}else r.refresh++}
-                    val active=p.kind==k
-                    if(tv)Pill(title,active,click=click)
-                    else Column(Modifier.weight(1f).action(active,color=Color.Transparent,run=click).padding(vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                        Icon(icon,title,tint=if(active)Lime else Gray,modifier=Modifier.size(23.dp))
-                        Text(title,color=if(active)Lime else Gray,fontSize=12.sp)
+            if(r.history.isNotEmpty() && (!tv || p.kind !in listOf("views","search","favorites","more"))){
+                Row(Modifier.fillMaxWidth().padding(horizontal=Inset,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                    Pill("返回"){r.back()}
+                    Box(Modifier.weight(1f)){Heading(p.name)}
+                }
+            }
+            @Composable fun navBar(){
+                Row(Modifier.fillMaxWidth().background(if(tv)Bg else Color(0xff121c25)).padding(horizontal=if(tv)Inset else 6.dp,vertical=7.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                    if(tv){ Brand();Spacer(Modifier.weight(1f)) }
+                    for((k,title,icon) in nav){
+                        val click:()->Unit={select(k,title)}
+                        val active=p.kind==k
+                        if(tv)Pill(title,active,click=click)
+                        else Column(Modifier.weight(1f).action(active,color=Color.Transparent,run=click).padding(vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            Icon(icon,title,tint=if(active)Lime else Gray,modifier=Modifier.size(23.dp))
+                            Text(title,color=if(active)Lime else Gray,fontSize=12.sp)
+                        }
                     }
                 }
             }
-        }
-        if(root && tv) navBar()
-        Box(Modifier.weight(1f)){
-            state.SaveableStateProvider("${r.login}-${p.nonce}"){
-                when(p.kind){
-                    "home" ->Home(r)
-                    "detail","series" ->Detail(r,p)
-                    "season"->SeasonGrid(r,p)
-                    "updates"->Updates()
-                    "settings"->Settings()
-                    "history"->History()
-                    "backup"->Backup()
-                    "network"->Network(p.id)
-                    "accounts"->Login(r)
-                    "more"->SettingsIndex(r){
-                        val old=Api.login
-                        val profile=Api.profile
-                        r.signed(json(),"")
-                        scope.launch{runCatching{Api.call("logout","LoginID" to old,"ID" to profile)}}
+            if(root && tv) navBar()
+            val bounded=wide && p.kind in listOf("more","settings","history","network","backup","updates")
+            Box(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max=if(bounded)840.dp else androidx.compose.ui.unit.Dp.Infinity).fillMaxWidth()){
+                state.SaveableStateProvider("${r.login}-${p.nonce}"){
+                    when(p.kind){
+                        "home" ->Home(r)
+                        "detail","series" ->Detail(r,p)
+                        "season"->SeasonGrid(r,p)
+                        "updates"->Updates()
+                        "settings"->Settings()
+                        "history"->History()
+                        "backup"->Backup()
+                        "network"->Network(p.id)
+                        "accounts"->Login(r)
+                        "more"->SettingsIndex(r){
+                            val old=Api.login
+                            val profile=Api.profile
+                            r.signed(json(),"")
+                            scope.launch{runCatching{Api.call("logout","LoginID" to old,"ID" to profile)}}
+                        }
+                        else ->Grid(r,p)
                     }
-                    else ->Grid(r,p)
                 }
             }
+            if(root && !tv && !wide)navBar()
         }
-        if(root && !tv)navBar()
     }
 }
 
@@ -283,14 +295,16 @@ class MainActivity:ComponentActivity(){
         }
     }
     Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xff162d2b),Bg),radius=1200f)),contentAlignment=Alignment.Center){
-        Row(Modifier.widthIn(max=990.dp).fillMaxWidth().padding(horizontal=if(tv)42.dp else 18.dp),verticalAlignment=Alignment.CenterVertically){
+        val split=currentPad==PadLayout.Split
+        Row(Modifier.widthIn(max=if(pad && !split)510.dp else 990.dp).fillMaxWidth().padding(horizontal=if(tv)42.dp else 18.dp),verticalAlignment=Alignment.CenterVertically){
+            if(split)Box(Modifier.weight(1f)){PadWelcome()}
             if(tv)Column(Modifier.weight(0.83f),verticalArrangement=Arrangement.spacedBy(16.dp)){
                 Brand()
                 Text("好戏，即刻开场。",fontWeight=FontWeight.Bold,fontSize=29.sp)
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=if(tv)10.dp else 22.dp),
                 verticalArrangement=Arrangement.spacedBy(if(tv)6.dp else 12.dp)){
-                if(!tv){Brand();Spacer(Modifier.height(16.dp))}
+                if(!tv && !split){Brand();Spacer(Modifier.height(16.dp))}
                 Heading(if(rows.isEmpty())"连接媒体服务器" else "选择服务器")
                 rows.forEach{item->
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -363,7 +377,7 @@ class MainActivity:ComponentActivity(){
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         Box(Modifier.padding(horizontal=Inset)){Heading(title)}
         LazyRow(contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            itemsIndexed(items,key={index,item->"$index-"+item.s("Id")},contentType={_,_->"card"}){_,it->CardItem(r,it,wide,Modifier.width(if(wide)if(tv)210.dp else 187.dp else if(tv)145.dp else 120.dp))}
+            itemsIndexed(items,key={index,item->"$index-"+item.s("Id")},contentType={_,_->"card"}){_,it->CardItem(r,it,wide,Modifier.width(if(wide)if(tv || pad)222.dp else 187.dp else if(tv || pad)145.dp else 120.dp))}
         }
     }
 }
@@ -401,8 +415,9 @@ class MainActivity:ComponentActivity(){
         }
     }
     val banners=remember(list){list.take(6)}
+    val rail=currentPad!=PadLayout.Compact
     LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(bottom=22.dp)){
-        if(!tv)item{Box(Modifier.padding(start=Inset,top=10.dp)){Brand()}}
+        if(!tv && !rail)item{Box(Modifier.padding(start=Inset,top=10.dp)){Brand()}}
         if(loading && list.isEmpty())item{Box(Modifier.padding(Inset)){CircularProgressIndicator()}}
         if(error.isNotEmpty())item{Column(Modifier.padding(horizontal=Inset)){Notice(error);Pill("重试"){r.refresh++}}}
         if(banners.isNotEmpty())item(key="hero"){HomeBanner(r,banners)}
@@ -410,7 +425,7 @@ class MainActivity:ComponentActivity(){
         if(list.isNotEmpty())item(key="latest"){Shelf(r,"最近添加",list)}
         if(libs.isNotEmpty())item(key="libraries"){
             LazyRow(contentPadding=PaddingValues(horizontal=Inset),horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                items(libs){lib->LibraryTile(r,lib,Modifier.width(if(tv)212.dp else 164.dp))}
+                items(libs){lib->LibraryTile(r,lib,Modifier.width(if(tv || pad)212.dp else 164.dp))}
             }
         }
         items(libs.take(14),key={"lib-"+it.s("Id")},contentType={"shelf"}){lib->
@@ -470,7 +485,7 @@ class MainActivity:ComponentActivity(){
         if(!busy && data.isEmpty() && (!search || term.isNotBlank())) Hint("暂无内容")
         val wide=p.kind in listOf("views","season")
         key(offset,term){
-            LazyVerticalGrid(GridCells.Adaptive(if(wide)if(tv)198.dp else 150.dp else if(tv)125.dp else 105.dp),
+            LazyVerticalGrid(GridCells.Adaptive(if(wide)if(tv || pad)198.dp else 150.dp else if(tv || pad)125.dp else 105.dp),
                 contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 itemsIndexed(data,key={index,item->"$index-"+item.s("Id")},contentType={_,_->"entry"}){_,it->
                     if(p.kind=="views")LibraryTile(r,it,Modifier.padding(4.dp))
@@ -534,51 +549,56 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
-        item {
-            if(tv)TelevisionHeader(item) else Box(Modifier.fillMaxWidth().aspectRatio(16/9f)){
-                Poster(item,true,true,Modifier.matchParentSize())
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Bg))))
-                Column(Modifier.align(Alignment.BottomStart).padding(horizontal=Inset)){
-                    Text(item.display(),fontWeight=FontWeight.Bold,fontSize=if(tv)26.sp else 23.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Hint(listOfNotNull(item.n("ProductionYear").takeIf{it>0}?.toString(),item.n("RunTimeTicks").takeIf{it>0}?.let{duration(it/10000)},item.optJSONArray("Genres").strings().take(3).joinToString(" / ")).filter{it.isNotBlank()}.joinToString("   ·   "))
-                }
-            }
-        }
-        if(isSeries && seasons.isNotEmpty())item{
-            LazyRow(contentPadding=PaddingValues(horizontal=Inset),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                items(seasons){s->Pill(s.s("Name"),s.s("Id")==seasonId){
-                    if(seasonId!=s.s("Id")){selectedId="";seasonId=s.s("Id");err=""}
-                }}
-            }
-        }
-        if(feed!=null)item{
-            EpisodeShelf(r,feed,selected,season?.s("Name")?:p.name){ep->
-                if(selected==ep.s("Id"))r.open(ep)
-                else {selectedId=ep.s("Id");err=""}
-            }
-        }
-        item{
-            Column(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                if(playable!=null){
-                    if(isSeries)Hint(listOf(playable.episodeCode(),playable.episodeTitle()).filter{it.isNotEmpty()}.joinToString(" · "))
-                    PlayOptions(playable){
-                        FavoriteButton()
-                        if(!isSeries && item.s("Type")=="Episode" && item.s("SeriesId").isNotBlank())Pill("全部剧集"){
-                            r.go(Page("series",item.s("SeriesName"),item.s("SeriesId"),item.s("SeriesId")))
-                        }
+    val layout=currentPad
+    val split=layout==PadLayout.Split
+    Row(Modifier.fillMaxSize()){
+        if(split)PadDetailSidebar(item){full=true}
+        LazyColumn(Modifier.weight(1f).fillMaxHeight(),contentPadding=PaddingValues(top=if(split)6.dp else 0.dp,bottom=28.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
+            if(!split)item {
+                if(tv || layout==PadLayout.Rail)TelevisionHeader(item) else Box(Modifier.fillMaxWidth().aspectRatio(16/9f)){
+                    Poster(item,true,true,Modifier.matchParentSize())
+                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Bg))))
+                    Column(Modifier.align(Alignment.BottomStart).padding(horizontal=Inset)){
+                        Text(item.display(),fontWeight=FontWeight.Bold,fontSize=if(tv)26.sp else 23.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Hint(listOfNotNull(item.n("ProductionYear").takeIf{it>0}?.toString(),item.n("RunTimeTicks").takeIf{it>0}?.let{duration(it/10000)},item.optJSONArray("Genres").strings().take(3).joinToString(" / ")).filter{it.isNotBlank()}.joinToString("   ·   "))
                     }
-                }else {
-                    if(err.isEmpty() && (!seasonsReady || feed?.finished==false || selected.isNotBlank()))LinearProgressIndicator(Modifier.fillMaxWidth())
-                    FavoriteButton()
                 }
-                if(err.isNotEmpty())Pill("重试"){r.refresh++}
-                Notice(err)
-                if(item.s("Overview").isNotBlank())Text(item.s("Overview"),Modifier.fillMaxWidth().action(color=Color.Transparent){full=true}.padding(vertical=5.dp,horizontal=3.dp),
-                    fontSize=15.sp,lineHeight=23.sp,color=Gray,maxLines=3,overflow=TextOverflow.Ellipsis)
             }
+            if(isSeries && seasons.isNotEmpty())item{
+                LazyRow(contentPadding=PaddingValues(horizontal=Inset),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    items(seasons){s->Pill(s.s("Name"),s.s("Id")==seasonId){
+                        if(seasonId!=s.s("Id")){selectedId="";seasonId=s.s("Id");err=""}
+                    }}
+                }
+            }
+            if(feed!=null)item{
+                EpisodeShelf(r,feed,selected,season?.s("Name")?:p.name){ep->
+                    if(selected==ep.s("Id"))r.open(ep)
+                    else {selectedId=ep.s("Id");err=""}
+                }
+            }
+            item{
+                Column(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    if(playable!=null){
+                        if(isSeries)Hint(listOf(playable.episodeCode(),playable.episodeTitle()).filter{it.isNotEmpty()}.joinToString(" · "))
+                        PlayOptions(playable){
+                            FavoriteButton()
+                            if(!isSeries && item.s("Type")=="Episode" && item.s("SeriesId").isNotBlank())Pill("全部剧集"){
+                                r.go(Page("series",item.s("SeriesName"),item.s("SeriesId"),item.s("SeriesId")))
+                            }
+                        }
+                    }else {
+                        if(err.isEmpty() && (!seasonsReady || feed?.finished==false || selected.isNotBlank()))LinearProgressIndicator(Modifier.fillMaxWidth())
+                        FavoriteButton()
+                    }
+                    if(err.isNotEmpty())Pill("重试"){r.refresh++}
+                    Notice(err)
+                    if(!split && item.s("Overview").isNotBlank())Text(item.s("Overview"),Modifier.fillMaxWidth().action(color=Color.Transparent){full=true}.padding(vertical=5.dp,horizontal=3.dp),
+                        fontSize=15.sp,lineHeight=23.sp,color=Gray,maxLines=3,overflow=TextOverflow.Ellipsis)
+                }
+            }
+            if(cast.isNotEmpty())item{Shelf(r,"演职人员",cast)}
+            if(similar.isNotEmpty())item{Shelf(r,"更多类似",similar)}
         }
-        if(cast.isNotEmpty())item{Shelf(r,"演职人员",cast)}
-        if(similar.isNotEmpty())item{Shelf(r,"更多类似",similar)}
     }
 }
