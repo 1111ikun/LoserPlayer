@@ -15,6 +15,8 @@ import (
 
 type chapter struct {
 	Name, MarkerType, ImageTag string
+	Title                      string `json:",omitempty"`
+	DisplayTitle               string `json:",omitempty"`
 	StartPositionTicks         int64
 	ChapterIndex               *int
 	EndPositionTicks           int64 `json:",omitempty"`
@@ -43,6 +45,7 @@ type source struct {
 	DefaultAudioStreamIndex, DefaultSubtitleStreamIndex *int
 }
 type info struct {
+	Chapters      []chapter
 	MediaSources  []source
 	PlaySessionId string
 }
@@ -257,6 +260,10 @@ func (c *client) metadata(id string) (item, error) {
 		err := c.call(c.ctx, c.path()+"/Items/"+url.PathEscape(id)+"?Fields=MediaSources,MediaStreams,Overview,UserData,Genres,People,OriginalTitle,Chapters", nil, &it)
 		for i := range it.MediaSources {
 			it.MediaSources[i].DirectStreamUrl = ""
+			src := &it.MediaSources[i]
+			if len(src.Chapters) > 0 && (src.ItemId == "" || src.ItemId == it.Id) {
+				src.Chapters = playbackChapters(*src, it.Chapters)
+			}
 		}
 		return it, err
 	})

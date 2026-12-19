@@ -11,6 +11,10 @@ struct TimelineChecks {
         let line = Timeline(server:markers,file:[Chapter(at:36.03,title:"Opening")],duration:600,head:30,tail:25)
         precondition(line.intro == 36..<96 && line.credits == 540..<580)
         precondition(line.chapters.count == 4 && line.chapters[0].name == "片头开始")
+        let chapterNames=Timeline(server:[Chapter(at:15,title:"00:00:15.000",marker:"IntroStart"),Chapter(at:90,title:"正片",marker:"IntroEnd")],
+            file:[Chapter(at:15.02,title:"星海序曲")],duration:600)
+        precondition(chapterNames.chapters[0].name=="片头开始 · 星海序曲")
+        precondition(chapterNames.chapters[1].name=="片头结束 · 正片")
         let plain = Timeline(duration:1200,head:30)
         precondition(plain.chapters.isEmpty && plain.intro == 0..<30 && plain.credits == 1140..<1200)
         let numbered = Timeline(server:[Chapter(at:0,title:"Chapter 1"),Chapter(at:60,title:"正片")],duration:600)

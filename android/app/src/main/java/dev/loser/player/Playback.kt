@@ -10,6 +10,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import android.view.SurfaceView
 import androidx.media3.common.*
 import androidx.media3.common.text.CueGroup
+import androidx.media3.extractor.metadata.id3.ChapterFrame
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.Subtitle
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +88,9 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
     private var readySince=0L
     private var released=false
     var embedded=emptyList<Chapter>()
+        private set
+    private var originalAspect=0f
+    private var picture=Picture()
     private var handle=0L
     private var exo:ExoPlayer?=null
     private val key=data.n("Key")
@@ -134,14 +139,21 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
                     error="Exo · "+failure.errorCodeName
                 }
                 override fun onVideoSizeChanged(videoSize:VideoSize){
-                    if(videoSize.height>0)aspect.setAspectRatio(videoSize.width*videoSize.pixelWidthHeightRatio/videoSize.height)
+                    if(!released && videoSize.height>0){
+                        originalAspect=videoSize.width*videoSize.pixelWidthHeightRatio/videoSize.height
+                        applyPicture()
+                    }
                 }
                 override fun onIsPlayingChanged(isPlaying:Boolean){refreshText()}
                 override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int){refreshText()}
                 override fun onPlaybackParametersChanged(playbackParameters:PlaybackParameters){refreshText()}
                 override fun onCues(group:CueGroup){if(!released && sidecar==null)subtitles.setCues(group.cues)}
+                override fun onMetadata(metadata:Metadata){if(!released)readChapters(metadata)}
                 override fun onTracksChanged(tracks:Tracks){
                     if(released)return
+                    for(group in tracks.groups)for(index in 0 until group.length){
+                        group.getTrackFormat(index).metadata?.let(::readChapters)
+                    }
                     if(tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO,true)){
                         decoderFailure=true;videoFailure=true;error="Exo 不支持当前视频格式"
                         return
@@ -172,6 +184,40 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
     private fun prop(key:String)=if(handle==0L)"" else Native.property(handle,key)?.toString(Charsets.UTF_8).orEmpty()
     private fun seconds(key:String)=prop(key).toDoubleOrNull()?.takeIf{it.isFinite()}
     private fun cmd(vararg args:String){if(handle!=0L) Native.command(handle,Array(args.size){args[it].toByteArray()})}
+    // Use metadata already read by Media3. Never open a second file/decoder for chapters.
+    private fun readChapters(metadata:Metadata){
+        val rows=ArrayList<Chapter>()
+        for(i in 0 until metadata.length()){
+            val entry=metadata[i] as? ChapterFrame ?:continue
+            if(entry.startTimeMs<0 || rows.size>=2048)continue
+            val title=(0 until entry.subFrameCount).asSequence().mapNotNull{entry.getSubFrame(it) as? TextInformationFrame}
+                .firstOrNull{it.id=="TIT2"}?.values?.firstOrNull()?.trim().orEmpty()
+            rows+=Chapter(entry.startTimeMs.toLong(),title,end=entry.endTimeMs.toLong())
+        }
+        if(rows.isNotEmpty())embedded=(embedded+rows).distinctBy{it.at}.take(2048).sortedBy{it.at}
+    }
+    fun setPicture(choice:Picture){
+        picture=choice
+        applyPicture()
+    }
+    private fun applyPicture(){
+        if(mpv){
+            // mpv renders subtitles into the full EGL surface. Do not crop the surface itself.
+            aspect.resizeMode=AspectRatioFrameLayout.RESIZE_MODE_FIT
+            aspect.setAspectRatio(0f)
+            cmd("set","keepaspect",if(picture.stretch)"no" else "yes")
+            cmd("set","video-aspect-override",picture.ratio.mpv)
+            cmd("set","panscan",if(picture.zoom)"1" else "0")
+            cmd("redraw")
+        }else{
+            aspect.resizeMode=when{
+                picture.stretch -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                picture.zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            aspect.setAspectRatio(picture.aspect(originalAspect))
+        }
+    }
     fun dimensions(w:Int,h:Int){if(w>0 && h>0)cmd("redraw")}
     fun tick(){
         exo?.let{p->

@@ -105,6 +105,10 @@ observe();at(270);show_chapters(5)
 check("片头开始",true);check("片头结束",true);check("章节 1",false);check("序幕",true)
 assert(drawn:find("序幕")<drawn:find("中场") and drawn:find("中场")<drawn:find("结局"))
 click(700,378);seek(108)
+start({chapters={ch(20,"00:00:20.000","IntroStart"),ch(30,"正片","IntroEnd"),ch(900,"Chapter 4","CreditsStart")}},true,2)
+embedded={{time=20.01,title="OP"}}
+observe();at(30);show_chapters(3)
+check("片头开始 · OP",true);check("片头结束 · 正片",true);check("片尾开始",true);check("Chapter 4",false)
 local many={}
 for i=1,24 do many[i]=ch((i-1)*50,"段落 #"..i) end
 start({chapters=many},true,2);at(750);show_chapters(24)

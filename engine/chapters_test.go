@@ -96,3 +96,15 @@ func TestChapterFallbackSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaybackChapterNames(t *testing.T) {
+	list := []chapter{{Name: "00:00:00.000", MarkerType: "IntroStart"}, {Name: "Chapter 2", StartPositionTicks: 100000000, Title: "正片"}, {Name: "Chapter 3", StartPositionTicks: 500000000}, {Name: "01:04", StartPositionTicks: 640000000, MarkerType: "CreditsStart"}}
+	names := []chapter{{Name: "同名主题曲", StartPositionTicks: 10000}, {Name: "版本二", StartPositionTicks: 100000000}, {Name: "彩蛋", StartPositionTicks: 650000000}, {MarkerType: "IntroEnd", StartPositionTicks: 100000000}}
+	got := playbackChapters(source{Chapters: list}, names)
+	if len(got) != 4 || got[0].Name != "同名主题曲" || got[0].MarkerType != "IntroStart" || got[1].Name != "正片" || got[1].MarkerType != "IntroEnd" || got[2].Name != "" || got[3].Name != "" || got[3].MarkerType != "CreditsStart" || list[0].Name != "00:00:00.000" {
+		t.Fatalf("invalid chapters %+v", got)
+	}
+	if len(playbackChapters(source{Chapters: []chapter{}}, names)) != 0 {
+		t.Fatal("borrowed chapters from another cut")
+	}
+}

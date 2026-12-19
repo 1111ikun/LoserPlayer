@@ -7,13 +7,56 @@ import Network
 final class Decoder {
     private let queue = DispatchQueue(label:"player.decoder",qos:.userInitiated)
     private var handle:UnsafeMutableRawPointer?
-    private let layer:CAMetalLayer
-    init(layer:CAMetalLayer) { self.layer = layer }
+    private let layer:CALayer
+    private let metal:Bool
+    private var refresh:DispatchSourceTimer?
+    private var imageQueued=false
+    init(layer:CALayer) {
+        self.layer=layer
+        self.metal=layer is CAMetalLayer
+    }
+    // All render API calls share the decoder queue. Do not accumulate frame
+    // buffers if UI delivery slows, and leave GPU-backed devices on gpu-next.
+    private func drawFrame(){
+        guard let handle, !imageQueued else { return }
+        let w=lp_player_number(handle,"dwidth"), h=lp_player_number(handle,"dheight")
+        guard w.isFinite,h.isFinite,w>0,h>0 else { return }
+        let scale=min(1,960/max(w,h))
+        let width=max(16,(Int(w*scale)+15)/16*16)
+        let height=max(1,Int(Double(width)*min(h/w,10)))
+        let count=width*height*4
+        let rgb=UnsafeMutableRawPointer.allocate(byteCount:count,alignment:64)
+        guard lp_player_frame(handle,Int32(width),Int32(height),rgb) != 0 else {
+            rgb.deallocate()
+            return
+        }
+        let data=Data(bytesNoCopy:rgb,count:count,deallocator:.custom{ptr,_ in ptr.deallocate()})
+        guard let provider=CGDataProvider(data:data as CFData),
+              let image=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:width*4,
+                 space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),
+                 provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent) else { return }
+        imageQueued=true
+        DispatchQueue.main.async { [self] in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.contents=image
+            CATransaction.commit()
+            queue.async { [self] in imageQueued=false }
+        }
+    }
     func start(_ media:Record,_ ticks:Int64) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                handle = lp_player_create(Unmanaged.passUnretained(layer).toOpaque(),
-                    media.int("Key"),media.int("Size"),Double(ticks)/1e7,media.flag("Software") ? 1 : 0,media.flag("SDR") ? 1 : 0)
+                handle = lp_player_create(metal ? Unmanaged.passUnretained(layer).toOpaque() : nil,
+                    media.int("Key"),media.int("Size"),Double(ticks)/1e7,media.flag("Software") ? 1 : 0,media.flag("SDR") ? 1 : 0,
+                    Bundle.main.url(forResource:"SubtitleFonts",withExtension:nil)?.path ?? "")
+                if handle != nil && !metal {
+                    let timer=DispatchSource.makeTimerSource(queue:queue)
+                    timer.setEventHandler { [weak self] in self?.drawFrame() }
+                    timer.schedule(deadline:.now(),repeating:.milliseconds(32))
+                    timer.resume()
+                    refresh=timer
+                }
                 continuation.resume(returning:handle != nil)
             }
         }
@@ -27,6 +70,8 @@ final class Decoder {
     }
     func stop() {
         queue.async { [self] in
+            refresh?.cancel()
+            refresh=nil
             lp_player_destroy(handle)
             handle = nil
             let retained = layer
@@ -104,7 +149,7 @@ final class Decoder {
         original?.start == 0 && !skipped && timeline.intro?.contains(time)==true
     }
     var inCredits:Bool { timeline.credits?.contains(time)==true }
-    func start(_ request:PlayRequest,login:Int64,layer:CAMetalLayer) async {
+    func start(_ request:PlayRequest,login:Int64,layer:CALayer) async {
         guard original == nil && !stopped else { return }
         original = request
         let item = request.item

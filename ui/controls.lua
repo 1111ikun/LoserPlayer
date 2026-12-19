@@ -266,10 +266,11 @@ local function chapter_list(dur)
                 local name=(v.Name or v.title or ""):gsub("^%s+",""):gsub("%s+$","")
                 local kind=(v.MarkerType or ""):lower():gsub("[%s_%-]","")
                 local marker=marker_labels[kind]
-                if marker and (name=="" or name:lower()==kind) then name=marker end
-                local generic=name=="" or name:lower():match("^chapter%s*%d+$") or name:match("^章节%s*%d+$")
-                local rank=(marker and 8 or 0)+(server and 1 or 0)+(generic and 0 or 4)+(name~="" and 2 or 0)
-                rows[#rows+1]={at=at,name=name,rank=rank}
+                if name:lower()==kind or name:lower():match("^chapter[%s.#_%-]*%d+$")
+                    or name:match("^章节%s*%d+$") or name:match("^%d+:[%d:]+[.,]?%d*$")
+                    or name:match("^%d+$") then name="" end
+                local rank=(marker and 8 or 0)+(server and 1 or 0)+(name~="" and 4 or 0)
+                rows[#rows+1]={at=at,name=name,marker=marker,rank=rank}
             end
         end
     end
@@ -285,7 +286,22 @@ local function chapter_list(dur)
         if not prev or row.at-prev.at>.05 then
             timeline[#timeline+1]=row
         elseif row.rank>prev.rank then
+            if row.name=="" then row.name=prev.name end
             timeline[#timeline]=row
+        elseif prev.name=="" then
+            prev.name=row.name
+        end
+    end
+    for _,row in ipairs(timeline) do
+        local label=row.marker
+        local key=row.name:lower()
+        if not label then
+            if key=="op" or key=="opening" or key=="intro" then label="片头"
+            elseif key=="ed" or key=="ending" or key=="outro" or key=="credits" then label="片尾" end
+        end
+        if label then
+            if key=="introdb" or label:sub(1,#row.name)==row.name then row.name=label
+            else row.name=label.." · "..row.name end
         end
     end
     return timeline

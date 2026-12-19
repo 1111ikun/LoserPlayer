@@ -42,6 +42,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
         "线路"->{for(i in 0..3)line(4.5f+i*5,19f,4.5f+i*5,16f-i*4);stroke(4,9,10,3,10,6);stroke(7,3,10,3)}
         "内核"->{rect(5f,5f,14f,14f);rect(9f,9f,6f,6f,1f);for(i in listOf(9,15)){stroke(2,i,5,i);stroke(19,i,22,i);stroke(i,2,i,5);stroke(i,19,i,22)}}
         "小窗"->{rect(2f,4f,20f,16f);drawRoundRect(tint,Offset(11f,11f),Size(8f,6f),CornerRadius(1f))}
+        "画面"->{rect(2f,4f,20f,16f,3f);stroke(6,11,6,8,10,8);stroke(14,16,18,16,18,13)}
         "章节"->{rect(4f,3f,16f,18f);stroke(8,3,8,12,11,10,14,12,14,3);stroke(8,17,16,17)}
         "选集"->for(x in listOf(3f,14f))for(y in listOf(3f,14f))rect(x,y,7f,7f,1.7f)
         "信息"->{drawCircle(tint,9.4f,Offset(12f,12f),style=pen);drawCircle(tint,1.2f,Offset(12f,7.5f));stroke(12,11,12,17)}
@@ -152,6 +153,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
                 Tool("音轨"){act("音轨")}
                 Tool("字幕"){act("字幕")}
                 Tool("倍速",String.format(Locale.ROOT,"%.2f",speed).trimEnd('0').trimEnd('.')+"×"){act("倍速")}
+                Tool("画面"){act("画面")}
                 Tool("线路"){act("线路")}
                 if(canSwitch)Tool("内核","切到 "+if(kernel.startsWith("mpv"))"Exo" else "mpv"){act("内核")}
                 if(allowPip)Tool("小窗"){act("小窗")}

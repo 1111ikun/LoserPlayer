@@ -6,9 +6,9 @@
 
 | 设备 | 安装文件 | 平台 |
 | --- | --- | --- |
-| 手机 | `LoserPlayer-1.0.0-android-mobile.apk` | Android 7.0 起，ARM64 |
-| 平板 | `LoserPlayer-1.0.0-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
-| Android TV、电视盒子 | `LoserPlayer-1.0.0-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
+| 手机 | `LoserPlayer-1.0.1-android-mobile.apk` | Android 7.0 起，ARM64 |
+| 平板 | `LoserPlayer-1.0.1-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
+| Android TV、电视盒子 | `LoserPlayer-1.0.1-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
 
 三个应用的包名分别是 `dev.loser.player.mobile`、`dev.loser.player.pad` 和 `dev.loser.player.tv`，可以共存，各自保存配置和进度统计。包内没有预置服务器或账户。首次登录请填写原版 Emby 或 MG 的服务地址、用户名和密码。推荐使用 HTTPS。如果填写 HTTP，登录页会要求确认明文传输的风险。
 
@@ -39,11 +39,17 @@
 - 打开“信息”看视频解码器、音频解码器、丢帧与当前分段。硬解标记来自系统或 mpv 上报的解码器。它不能证明显示器进入了杜比视界。音频由 FFmpeg 补充 E-AC-3 等系统无法直接解码的格式，视频仍可硬解。
 - 解码初始化失败时系统先按可用能力回退。遇到视频解码器运行中报错，尝试兼容基础层或跳过该解码器。自动模式下仍无法解码时尝试另一内核。手动换核保留会话、进度、倍速、暂停状态及选轨，失败时尝试恢复原内核。
 
+## 调整画面
+
+- 手机、平板播放时轻触屏幕，点底栏的“画面”。TV 按方向键调出控制栏，在顶部选“画面”。选中后立即预览，按返回或“收起”关闭面板。每个客户端独立记住选择，换集或更换内核后继续使用。
+- 默认保留原始比例，也可指定宽屏 16:9、经典 4:3 或影院 2.35:1。想完整显示所选比例时，关闭“裁切黑边并铺满”。画面和屏幕宽高比不同时，可能留下黑边。
+- “裁切黑边并铺满”按当前比例放大，可能裁掉边缘。“拉伸铺满屏幕”保留整幅内容，可能产生形变。视频本身压进去的黑边无法靠识别宽高比自动去除。要恢复默认，选择“原始比例”并关闭裁切。
+
 ## 怎样使用章节
 
 - **手机与平板**轻触画面，点右上方的“章节”。**TV** 按方向键调出控制条，选顶部“章节”，也可以直接按遥控器菜单键。上下选择章节，确认后跳到该章起点，返回键先收起侧栏。
-- 列表按时间排列，显示章节名和起点，当前章高亮。没有章节的影片显示“章节 0”，下方留空。设置里的片头时长不会生成虚拟章节。
-- 两端读取 Emby 的 [ChapterInfo](https://dev.emby.media/reference/pluginapi/MediaBrowser.Model.Entities.ChapterInfo.html) 及 [PlaybackInfo](https://dev.emby.media/reference/RestAPI/MediaInfoService/postItemsByIdPlaybackinfo.html) 数据，优先采用当前播放版本的章节。mpv 能补充视频内封章节。Exo 直接起播时只读服务端章节。如果只见普通章节且视频可能有内封信息，可在播放控制栏切换到 mpv。
+- 列表按时间排列，显示章节名和起点，当前章高亮。片头、片尾标记和章节标题可以同时显示，例如“片头结束 · 正片”。只有时间点时显示章节序号。没有章节时显示“暂无章节”。设置里的片头时长不会生成虚拟章节。
+- 三个客户端读取 Emby 的 [ChapterInfo](https://dev.emby.media/reference/pluginapi/MediaBrowser.Model.Entities.ChapterInfo.html) 及 [PlaybackInfo](https://dev.emby.media/reference/RestAPI/MediaInfoService/postItemsByIdPlaybackinfo.html) 数据，优先采用当前播放版本的章节。mpv 能补充视频内封章节。Exo 还可读取内核已解析的 ID3 章节。如果只见普通章节且视频可能有内封信息，可在播放控制栏切换到 mpv。
 - 在“我的 → 播放设置”中分别设置片头和片尾。能识别出明确时间的部分优先按章节执行，缺失的部分独立使用下表的设置。普通等间隔分段可手动跳转，不能据此确定片头片尾。
 - 已知片头区间时，进入片头再出现按钮，保留序幕。续播不再跳片头。进入片尾时，只有已取得后续集的剧集才显示“播放下一集”。已知片尾结束后有彩蛋时，跳片尾会保留后续内容。若来源没有标出彩蛋边界，建议保持手动跳过。
 

@@ -39,6 +39,13 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private lateinit var caption:SubtitleView
     private var hasSurface=false
     private var backend:Backend?=null
+    private var picture by mutableStateOf(Picture())
+    private fun changePicture(choice:Picture){
+        picture=choice
+        backend?.setPicture(choice)
+        preferences.edit().putString("pictureRatio",choice.ratio.name).putBoolean("pictureCrop",choice.zoom).apply()
+        controls()
+    }
     private var key=0L
     private var generation=0
     private var media by mutableStateOf(json())
@@ -155,6 +162,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             isActive=true
         }
         view=SurfaceView(this).also{it.holder.addCallback(this);it.isFocusable=false}
+        picture=Picture.saved(preferences.getString("pictureRatio",null),preferences.getBoolean("pictureCrop",false))
         aspect=AspectRatioFrameLayout(this).apply{addView(view,FrameLayout.LayoutParams(-1,-1))}
         caption=SubtitleView(this)
         val layer=FrameLayout(this).apply{addView(aspect,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));addView(caption,FrameLayout.LayoutParams(-1,-1))}
@@ -250,7 +258,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             val current=media.copy().put("Audio",trackOrdinal("AudioTracks",audio)).put("Subtitle",trackOrdinal("SubTracks",sub))
                 .put("SubDelay",subDelay).put("AudioDelay",audioDelay).put("Software",media.b("Software") || forceSoft)
             startedAt=now()
-            backend=Backend(this,view,aspect,caption,current,activeMpv,position,speed,paused,forceBase,blockedCodec)
+            backend=Backend(this,view,aspect,caption,current,activeMpv,position,speed,paused,forceBase,blockedCodec).also{it.setPicture(picture)}
             loading=true;lastTick=now()
         }catch(e:Exception){recover(e.explain(),true)}
     }
@@ -367,7 +375,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 if(rollback!=null){say("已切换到 "+kernel(activeMpv));rollback=null}
                 else if(diagnosis.isNotEmpty()){diagnosis=diagnosis.substringBefore("，")+"，当前使用 "+kernel(activeMpv);say(diagnosis)}
             }
-            if(!before || oldLength!=length)updateTimeline()
+            if(!before || oldLength!=length || (b.embedded.isNotEmpty() && fileChapters!==b.embedded))updateTimeline()
             b.overlay(shown && menu.isEmpty() && !mini)
             videoDecoder=b.videoName;audioDecoder=b.audioName;videoMode=b.route.description;dropped=b.dropped
             bufferEnd=bufferUntil(position,length,b.ahead,diskExtra,media.n("Size"))
@@ -598,6 +606,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     Pill("返回"){finish()}
                     Text(detail.display(),Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=16.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Pill("画面"){menu="画面"}
                     Pill("章节"){menu="章节"}
                     if(detail.s("Type")=="Episode")Pill("选集"){menu="选集"}
                     Pill("信息"){menu="信息"}
@@ -641,9 +650,10 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         if(menu=="选集"){EpisodePicker();return}
         val active=when(menu){
             "章节"->timeline.active(position)
+            "画面"->picture.ratio.ordinal
             else->-1
         }
-        val count=when(menu){"章节"->timeline.points.size;else->-1}
+        val count=when(menu){"章节"->timeline.points.size;"画面"->PictureRatio.entries.size;else->-1}
         val state=rememberLazyListState()
         val selected=remember(menu,count){FocusRequester()}
         val target=remember(menu,count){active.coerceAtLeast(0)}
@@ -659,13 +669,38 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         }
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-                Heading(menu+if(count>=0)"  $count" else "")
+                Heading(menu+if(menu=="章节" && count>0)"  $count" else "")
                 Pill("收起",modifier=Modifier.focusRequester(close)){done()}
             }
             LazyColumn(Modifier.weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(7.dp)){
                 when(menu){
-                    "章节"->itemsIndexed(timeline.points){i,ch->
-                        entry(duration(ch.at)+"     "+ch.display(i),active==i,i){seek(ch.at);done()}
+                    "章节"->{
+                        if(timeline.points.isEmpty())item{Hint("暂无章节")}
+                        itemsIndexed(timeline.points){i,ch->
+                            val m=if(i==target)Modifier.focusRequester(selected) else Modifier
+                            Row(m.fillMaxWidth().action(active==i){seek(ch.at);done()}.padding(horizontal=14.dp,vertical=12.dp),
+                                horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+                                Text(ch.display(i),Modifier.weight(1f),color=if(active==i)Lime else Color.White,
+                                    fontSize=15.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text(duration(ch.at),color=if(active==i)Lime else Gray,fontSize=14.sp)
+                            }
+                        }
+                    }
+                    "画面"->{
+                        itemsIndexed(PictureRatio.entries){i,ratio->
+                            entry(ratio.label,ratio==picture.ratio,i){changePicture(picture.select(ratio))}
+                        }
+                        item{
+                            entry("裁切黑边并铺满    "+if(picture.zoom)"已开启" else "已关闭",picture.zoom){
+                                val shape=if(picture.stretch)PictureRatio.Original else picture.ratio
+                                changePicture(Picture(shape,!picture.zoom))
+                            }
+                        }
+                        item{Hint(when{
+                            picture.stretch->"拉伸到屏幕四边，人物和物体的比例可能改变。"
+                            picture.zoom->"保持所选比例放大，画面边缘可能被裁切。"
+                            else->"保留完整画面。选择原始比例可还原片源宽高比。"
+                        })}
                     }
                     "信息"->item{
                         Column(Modifier.fillMaxWidth().focusable().padding(8.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){

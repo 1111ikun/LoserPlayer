@@ -223,15 +223,6 @@ func dispatch(q command) (any, error) {
 	return nil, errors.New("未知的请求")
 }
 
-// An explicit empty array belongs to this cut. Only fall back to detail
-// metadata when PlaybackInfo omits the list.
-func playbackChapters(src source, item []chapter) []chapter {
-	if src.Chapters != nil {
-		return src.Chapters
-	}
-	return item
-}
-
 func (c *client) play(q command) (any, error) {
 	prefs, err := readSettings()
 	if err != nil {
@@ -309,7 +300,11 @@ func (c *client) play(q command) (any, error) {
 		p.AudioDelay, p.SubDelay = prior.options.AudioDelay, prior.options.SubDelay
 		p.SleepMinutes, p.EpisodeLimit, p.QuotaGiB, p.Keys = prefs.SleepMinutes, prefs.EpisodeLimit, prefs.QuotaGiB, prefs.Keys
 		p.AutoIntro, p.AutoCredits = prefs.AutoIntro, prefs.AutoCredits
-		p.Chapters = playbackChapters(src, q.Chapters)
+		detail := q.Chapters
+		if len(data.Chapters) > 0 && (src.ItemId == "" || src.ItemId == q.ID) {
+			detail = playbackChapters(source{Chapters: data.Chapters}, detail)
+		}
+		p.Chapters = playbackChapters(src, detail)
 		p.ChapterItemID = src.ItemId
 		if p.ChapterItemID == "" {
 			p.ChapterItemID = q.ID

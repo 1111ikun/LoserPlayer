@@ -19,6 +19,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
@@ -183,6 +185,9 @@ internal object Api {
     }
     private val slots=Semaphore(6)
     private val decodes=Semaphore(if(BuildConfig.TV)2 else 4)
+    // A focused row can become visible before its prefetch finishes. Serialize
+    // duplicate TV lookups outside the six network slots, with bounded locking.
+    private val artworkLocks=if(BuildConfig.TV)Array(128){Mutex()} else null
     fun clearImages()=cache.evictAll()
     suspend fun raw(query:Json):Any=withContext(Dispatchers.IO){
         ready.await()
@@ -255,6 +260,11 @@ internal object Api {
     suspend fun poster(item:Json,wide:Boolean,hero:Boolean=false):Bitmap? =
         imageRequest(item,wide,hero)?.let{poster(it)}
     suspend fun poster(request:ArtRequest):Bitmap? {
+        val locks=artworkLocks ?:return loadPoster(request)
+        cached(request)?.let{return it}
+        return locks[request.cacheKey.hashCode() and (locks.size-1)].withLock{loadPoster(request)}
+    }
+    private suspend fun loadPoster(request:ArtRequest):Bitmap? {
         val (loginId,id,kind,tag,offset,alt)=request
         val k=request.cacheKey
         cache.get(k)?.let{return it}

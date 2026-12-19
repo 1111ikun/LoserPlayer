@@ -12,10 +12,24 @@ internal data class Chapter(val at:Long,val name:String,val type:String="Chapter
         "creditsend","outroend"->"片尾结束"
         else->""
     }
-    fun display(index:Int) = name.takeUnless{it.isBlank() || (label.isNotEmpty() && it.equals(type,true))} ?: label.ifBlank{"章节 ${index+1}"}
+    val title get()=name.trim().takeUnless{it.isBlank() || numbered.matches(it) || it.equals(type,true)}.orEmpty()
+    fun display(index:Int):String {
+        val text=title
+        val key=label.ifBlank{when {
+            opening.matches(text) || text.equals("intro",true)->"片头"
+            closing.matches(text)->"片尾"
+            else->""
+        }}
+        return when {
+            key.isBlank()->text.ifBlank{"章节 "+(index+1)}
+            text.isBlank() || key==text || key.startsWith(text) || text.equals("IntroDB",true)->key
+            else->"$key  ·  $text"
+        }
+    }
 }
 internal fun Json.chapters()=list("Chapters").filter{it.has("StartPositionTicks") && it.n("StartPositionTicks")>=0}.map {
-    Chapter(it.n("StartPositionTicks")/10000,it.s("Name").trim(),it.s("MarkerType"),it.n("EndPositionTicks")/10000)
+    Chapter(it.n("StartPositionTicks")/10000,sequenceOf("Name","Title","DisplayTitle").map{key->it.s(key).trim()}
+        .firstOrNull{value->value.isNotEmpty() && !numbered.matches(value) && !value.equals(it.s("MarkerType"),true)}.orEmpty(),it.s("MarkerType"),it.n("EndPositionTicks")/10000)
 }
 
 internal data class Window(val start:Long,val end:Long,val explicit:Boolean) {
@@ -28,7 +42,7 @@ internal data class Timeline(val points:List<Chapter>,val intro:Window?,val cred
 
 private val opening=Regex("""(op[0-9]*|opening( credits)?|片头曲?|片頭曲?|オープニング)([\s\p{Punct}]+\d+)?""",RegexOption.IGNORE_CASE)
 private val closing=Regex("""(ed[0-9]*|ending( credits)?|end credits|credits|outro|片尾曲?|エンディング)([\s\p{Punct}]+\d+)?""",RegexOption.IGNORE_CASE)
-private val numbered=Regex("""(chapter|章节)\s*\d+""",RegexOption.IGNORE_CASE)
+private val numbered=Regex("""(?:(?:chapter|章节|章節)[\s.#_-]*\d+|第\d+章|\d+(?::\d{2}){1,2}(?:[.,]\d+)?|\d+)""",RegexOption.IGNORE_CASE)
 
 private fun markers(rows:List<Chapter>,d:Long):Pair<Window?,Window?> {
     var op:Chapter?=null
@@ -71,11 +85,15 @@ internal fun timeline(server:List<Chapter>,file:List<Chapter>,d:Long,head:Long,t
     val a=clean(server)
     val b=clean(file)
     val points=ArrayList<Chapter>()
-    fun rank(c:Chapter)=(if(c.label.isNotEmpty())8 else 0)+(if(c.name.isBlank())0 else if(numbered.matches(c.name))2 else 6)
+    fun rank(c:Chapter)=(if(c.label.isNotEmpty())8 else 0)+(if(c.title.isEmpty())0 else 6)
     for(r in (a+b).sortedBy{it.at}) {
         val prev=points.lastOrNull()
         if(prev==null || r.at-prev.at>50)points+=r
-        else if(rank(r)>rank(prev))points[points.lastIndex]=r
+        else {
+            val best=if(rank(r)>rank(prev))r else prev
+            val other=if(best===r)prev else r
+            points[points.lastIndex]=best.copy(name=best.title.ifBlank{other.title})
+        }
     }
     if(d<=0)return Timeline(points,null,null)
     val (si,sc)=markers(a,d)

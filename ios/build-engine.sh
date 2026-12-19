@@ -11,7 +11,8 @@ case "$sdk" in
     ;;
   *) echo "Unsupported SDK" >&2; exit 1 ;;
 esac
-mkdir -p "build/$sdk"
+mkdir -p "build/$sdk" build/SubtitleFonts
+cp ../ui/wqy-zenhei.ttc build/SubtitleFonts/
 out="$PWD/build/$sdk/libloser.a"
 export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
 if [[ $arch = x86_64 ]]; then export GOARCH=amd64; fi

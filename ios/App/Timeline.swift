@@ -6,20 +6,30 @@ struct Chapter: Identifiable, Equatable {
     let title:String
     let marker:String
     var id:Double { at }
-    var name:String {
-        if !title.isEmpty && title.lowercased() != marker { return title }
+    var label:String {
         switch marker {
         case "introstart": return "片头开始"
         case "introend": return "片头结束"
         case "creditsstart","outrostart": return "片尾开始"
         case "creditsend","outroend": return "片尾结束"
-        default: return title.isEmpty ? "章节" : title
+        default:
+            switch title.lowercased(){
+            case "op","opening","intro": return "片头"
+            case "ed","ending","credits","end credits","outro": return "片尾"
+            default: return ""
+            }
         }
+    }
+    var name:String {
+        if label.isEmpty { return title.isEmpty ? "章节" : title }
+        if title.isEmpty || title.lowercased()==marker || title=="IntroDB" || label.hasPrefix(title) { return label }
+        return label+" · "+title
     }
     init(at:Double,end:Double = 0,title:String,marker:String = "") {
         self.at = at
         self.end = end
-        self.title = title
+        let clean = title.trimmingCharacters(in:.whitespacesAndNewlines)
+        self.title = clean.range(of:#"^(?:chapter|章节|章節)?[ ._#-]*[0-9]+(?::[0-9]{2}){0,2}(?:[.,][0-9]+)?$"#,options:[.caseInsensitive,.regularExpression]) == nil ? clean : ""
         self.marker = marker.lowercased().filter { $0.isLetter }
     }
 }
@@ -31,9 +41,9 @@ struct Timeline {
         guard duration > 0 else { return }
         for point in (server+file).filter({ $0.at>=0 && $0.at<duration }).sorted(by:{ $0.at<$1.at }) {
             if let prior = chapters.last, point.at-prior.at < 0.05 {
-                if (prior.marker.isEmpty || prior.marker=="chapter") && (!point.marker.isEmpty || prior.title.isEmpty) {
-                    chapters[chapters.count-1] = point
-                }
+                let base = !prior.label.isEmpty || point.label.isEmpty ? prior : point
+                chapters[chapters.count-1] = Chapter(at:base.at,end:base.end,
+                    title:prior.title.isEmpty ? point.title : prior.title,marker:base.marker)
             } else { chapters.append(point) }
         }
         for rows in [server,file] {

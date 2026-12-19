@@ -329,6 +329,10 @@ class MainActivity:ComponentActivity(){
 
 @Composable internal fun Poster(item:Json,wide:Boolean=false,hero:Boolean=false,modifier:Modifier=Modifier,fit:Boolean=false){
     val request=remember(item,wide,hero,Api.login){Api.imageRequest(item,wide,hero)}
+    if(tv && !fit && !hero){
+        TvPoster(request,item.s("Name"),modifier)
+        return
+    }
     // Lazy lists can reuse a whole card in one frame. Serve decoded images
     // synchronously so revisiting a row does not flash an empty placeholder.
     var bitmap by remember(request){mutableStateOf(request?.let{Api.cached(it)})}
@@ -345,11 +349,8 @@ class MainActivity:ComponentActivity(){
     }
 }
 @Composable private fun CardItem(r:Router,item:Json,wide:Boolean=false,modifier:Modifier=Modifier){
-    var focus by remember{mutableStateOf(false)}
-    if(focus && tv && item.s("Type") in listOf("Movie","Episode"))LaunchedEffect(item){
-        delay(420);runCatching{Api.call("warm-detail","ID" to item.s("Id"))}
-    }
-    Column(modifier.onFocusChanged{focus=it.hasFocus}.action(color=Color.Transparent){r.open(item)}.padding(4.dp)){
+    val cell=if(tv)modifier.tvCard(item){r.open(item)} else modifier.action(color=Color.Transparent){r.open(item)}
+    Column(cell.padding(4.dp)){
         Box {
             Poster(item,wide,modifier=Modifier.fillMaxWidth().aspectRatio(if(wide)1.78f else .68f).clip(RoundedCornerShape(11.dp)))
             val d=item.n("RunTimeTicks")
@@ -369,19 +370,21 @@ class MainActivity:ComponentActivity(){
             "Person"->item.s("Role")
             else->listOfNotNull(item.n("ProductionYear").takeIf{it>0}?.toString(),item.optDouble("CommunityRating",0.0).takeIf{it>0}?.let{"★ %.1f".format(it)}).joinToString("   ")
         }}
-        if(hint.isNotBlank())Text(hint,fontSize=12.sp,color=Gray,maxLines=1,overflow=TextOverflow.Ellipsis)
+        if(tv || hint.isNotBlank())Text(hint,fontSize=12.sp,color=Gray,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
-@Composable private fun Shelf(r:Router,title:String,items:List<Json>,wide:Boolean=false){
+@Composable internal fun Shelf(r:Router,title:String,items:List<Json>,wide:Boolean=false){
     if(items.isEmpty())return
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         Box(Modifier.padding(horizontal=Inset)){Heading(title)}
-        LazyRow(contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            itemsIndexed(items,key={index,item->"$index-"+item.s("Id")},contentType={_,_->"card"}){_,it->CardItem(r,it,wide,Modifier.width(if(wide)if(tv || pad)222.dp else 187.dp else if(tv || pad)145.dp else 120.dp))}
+        val width=if(wide)if(tv || pad)222.dp else 187.dp else if(tv || pad)145.dp else 120.dp
+        if(tv)TvRow(items,width){item,m->CardItem(r,item,wide,m)}
+        else LazyRow(contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            itemsIndexed(items,key={index,item->"$index-"+item.s("Id")},contentType={_,_->"card"}){_,it->CardItem(r,it,wide,Modifier.width(width))}
         }
     }
 }
-@Composable private fun LibraryTile(r:Router,lib:Json,modifier:Modifier=Modifier){
+@Composable internal fun LibraryTile(r:Router,lib:Json,modifier:Modifier=Modifier){
     Box(modifier.fillMaxWidth().aspectRatio(16/9f).action{r.go(Page("library",lib.s("Name"),lib.s("Id")))}){
         Poster(lib,true,modifier=Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Bg.copy(alpha=.93f)))))
@@ -404,15 +407,9 @@ class MainActivity:ComponentActivity(){
         runCatching{list=Api.browse("latest").list("Items")}.onFailure{error=it.explain()}
         loading=false
     }
-    // Warm only the next visible TV row once the foreground art has had
-    // priority. Do not spawn all the per-library requests on the first frame.
-    if(tv)LaunchedEffect(list,libs){
-        delay(350)
-        val next=list.take(6).map{it to false}+libs.take(4).map{it to true}
-        for((item,wide) in next){
-            ensureActive()
-            runCatching{Api.poster(item,wide)}
-        }
+    if(tv){
+        TvHome(r,list,resume,libs,loading,error)
+        return
     }
     val banners=remember(list){list.take(6)}
     val rail=currentPad!=PadLayout.Compact

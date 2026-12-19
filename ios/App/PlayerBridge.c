@@ -2,6 +2,7 @@
 #include "libloser.h"
 #include <Libmpv/mpv/client.h>
 #include <Libmpv/mpv/stream_cb.h>
+#include <Libmpv/mpv/render.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +18,7 @@ void lp_cancel(int64_t key) { LPCancel(key); }
 // Each demuxer gets an independent cursor. The Go session owns the only
 // connection to the media source and applies the selected route on redirects.
 typedef struct { int64_t key, length, position; } Cursor;
-typedef struct { mpv_handle *mpv; Cursor source; } Player;
+typedef struct { mpv_handle *mpv; mpv_render_context *render; Cursor source; } Player;
 
 static int64_t read_video(void *context, char *dest, uint64_t count) {
     Cursor *c = context;
@@ -46,22 +47,23 @@ static int open_video(void *context, char *uri, mpv_stream_cb_info *info) {
 void lp_player_destroy(void *handle) {
     Player *player = handle;
     if (!player) return;
+    if (player->render) mpv_render_context_free(player->render);
     if (player->mpv) mpv_terminate_destroy(player->mpv);
     free(player);
 }
 
-void *lp_player_create(void *layer, int64_t key, int64_t size, double start, int software, int sdr) {
-    if (!layer || size <= 0) return NULL;
+void *lp_player_create(void *layer, int64_t key, int64_t size, double start, int software, int sdr, const char *fonts) {
+    if (size <= 0) return NULL;
     Player *player = calloc(1, sizeof(*player));
     if (!player) return NULL;
     player->source = (Cursor){key, size, 0};
     mpv_handle *mpv = player->mpv = mpv_create();
     if (!mpv) { free(player); return NULL; }
     int64_t window = (intptr_t)layer;
-    if (mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &window) < 0) goto failed;
+    if (layer && mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &window) < 0) goto failed;
     const char *settings[][2] = {
-        {"config","no"},{"terminal","no"},{"idle","yes"},{"vo","gpu-next"},
-        {"gpu-api","vulkan"},{"gpu-context","moltenvk"},{"hwdec", software ? "no" : "videotoolbox"},
+        {"config","no"},{"terminal","no"},{"idle","yes"},{"vo",layer ? "gpu-next" : "libmpv"},
+        {"hwdec", !layer || software ? "no" : "videotoolbox"},
         {"vd-lavc-software-fallback","3"},{"sub-auto","no"},{"audio-file-auto","no"},
         {"access-references","no"},{"load-unsafe-playlists","no"},{"embeddedfonts","yes"},
         {"sub-ass-override","no"},{"cache","yes"},{"cache-on-disk","no"},
@@ -70,6 +72,14 @@ void *lp_player_create(void *layer, int64_t key, int64_t size, double start, int
     };
     for (size_t i=0; i<sizeof(settings)/sizeof(*settings); i++)
         mpv_set_option_string(mpv, settings[i][0], settings[i][1]);
+    if (fonts && *fonts) {
+        mpv_set_option_string(mpv, "sub-fonts-dir", fonts);
+        mpv_set_option_string(mpv, "sub-font", "WenQuanYi Zen Hei");
+    }
+    if (layer) {
+        mpv_set_option_string(mpv, "gpu-api", "vulkan");
+        mpv_set_option_string(mpv, "gpu-context", "moltenvk");
+    }
     if (start > 0) {
         char timestamp[64];
         snprintf(timestamp, sizeof(timestamp), "%.3f", start);
@@ -81,11 +91,35 @@ void *lp_player_create(void *layer, int64_t key, int64_t size, double start, int
     }
     if (mpv_initialize(mpv) < 0 ||
         mpv_stream_cb_add_ro(mpv, "lpmedia", &player->source, open_video) < 0) goto failed;
+    if (!layer) {
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void *)MPV_RENDER_API_TYPE_SW},
+            {0, NULL}
+        };
+        if (mpv_render_context_create(&player->render, mpv, params) < 0) goto failed;
+    }
     const char *cmd[] = {"loadfile","lpmedia://video",NULL};
     if (mpv_command_async(mpv, 1, cmd) >= 0) return player;
 failed:
     lp_player_destroy(player);
     return NULL;
+}
+
+// Simulator hosts without a Metal GPU can present decoded frames through
+// Core Animation. The caller owns the aligned RGBX buffer and its lifetime.
+int lp_player_frame(void *handle, int w, int h, void *pixels) {
+    Player *p = handle;
+    if (!p || !p->render || w < 1 || h < 1 || !pixels) return 0;
+    if (!(mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME)) return 0;
+    int size[2] = {w, h};
+    size_t stride = w * 4;
+    int block = 0;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_SW_SIZE, size}, {MPV_RENDER_PARAM_SW_FORMAT, "rgb0"},
+        {MPV_RENDER_PARAM_SW_STRIDE, &stride}, {MPV_RENDER_PARAM_SW_POINTER, pixels},
+        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block}, {0, NULL}
+    };
+    return mpv_render_context_render(p->render, params) >= 0;
 }
 
 int lp_player_events(void *handle) {

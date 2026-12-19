@@ -2,19 +2,28 @@ import SwiftUI
 import AVFoundation
 
 private final class VideoCanvas:UIView {
-    override class var layerClass:AnyClass { CAMetalLayer.self }
-    var onReady:((CAMetalLayer)->Void)?
+    override class var layerClass:AnyClass {
+        #if targetEnvironment(simulator)
+        return CALayer.self
+        #else
+        return MTLCreateSystemDefaultDevice() == nil ? CALayer.self : CAMetalLayer.self
+        #endif
+    }
+    var onReady:((CALayer)->Void)?
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let surface = layer as? CAMetalLayer, let screen = window?.screen, bounds.width>0, bounds.height>0 else { return }
-        surface.contentsScale = screen.nativeScale
-        surface.drawableSize = CGSize(width:bounds.width*screen.nativeScale,height:bounds.height*screen.nativeScale)
+        guard let screen = window?.screen, bounds.width>0, bounds.height>0 else { return }
+        let surface=layer
+        surface.contentsScale=screen.nativeScale
+        if let metal=surface as? CAMetalLayer {
+            metal.drawableSize=CGSize(width:bounds.width*screen.nativeScale,height:bounds.height*screen.nativeScale)
+        } else { surface.contentsGravity = .resizeAspect }
         if let launch = onReady { onReady = nil; launch(surface) }
     }
     override func didMoveToWindow() { super.didMoveToWindow(); setNeedsLayout() }
 }
 private struct VideoSurface:UIViewRepresentable {
-    let launch:(CAMetalLayer)->Void
+    let launch:(CALayer)->Void
     func makeUIView(context:Context) -> VideoCanvas {
         let view = VideoCanvas()
         view.backgroundColor = .black
@@ -207,8 +216,17 @@ private struct PlaybackList:View {
                 switch title {
                 case "章节":
                     if player.timeline.chapters.isEmpty { Text("暂无章节").foregroundColor(.secondary) }
-                    ForEach(player.timeline.chapters) { point in
-                        Button(clockTime(point.at)+"    "+point.name) { player.seek(point.at); dismiss() }
+                    ForEach(Array(player.timeline.chapters.enumerated()),id:\.offset) { i,point in
+                        Button {
+                            player.seek(point.at)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(point.name=="章节" ? "章节 \(i+1)" : point.name)
+                                Spacer()
+                                Text(clockTime(point.at)).monospacedDigit().foregroundColor(.secondary)
+                            }
+                        }
                     }
                 case "音轨","字幕":
                     let audio = title=="音轨"
