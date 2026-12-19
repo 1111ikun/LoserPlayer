@@ -19,7 +19,7 @@ struct LoserPlayerApp: App {
             .environmentObject(account)
             .tint(Color.lime)
             .preferredColorScheme(.dark)
-            .task { await account.restore() }
+            .task(id:account.starting) { await account.restore() }
         }
     }
 }
@@ -37,6 +37,7 @@ struct LoserPlayerApp: App {
     private var active = ""
     func restore() async {
         guard starting else { return }
+        error = ""
         defer { starting = false }
         do {
             if !ready {

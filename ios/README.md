@@ -10,6 +10,8 @@
 2. 按下方步骤生成并打开工程。在应用目标的 **Signing & Capabilities** 中选择自己的 Team，启用 **Automatically manage signing**。若应用标识已被占用，将 `dev.loser.player.ios` 改成自己唯一的 Bundle Identifier。
 3. 选择连接的 iPhone 作为运行目标，点击 Run。后续覆盖安装请沿用相同的 Team 和应用标识。
 
+如果登录页提示缺少钥匙串权限，请在 Xcode 中检查签名团队与应用标识，再重新构建。应用通过签名关联自己的钥匙串，无法取得密钥时会暂停登录，保留原有的加密数据。详见 [Apple 钥匙串权限排查](https://developer.apple.com/forums/thread/114456)。
+
 [Apple 个人团队说明](https://developer.apple.com/help/account/basics/about-your-developer-account/)中列出了免费账号的使用限制，包括配置描述文件的有效期。按 [Apple 真机运行指南](https://developer.apple.com/documentation/xcode/running-your-app-in-simulator-or-on-a-device) 完成设备验证。签名证书和私钥请留在自己的 Mac 上。
 
 ## 使用
@@ -40,6 +42,8 @@ open LoserPlayer.xcodeproj
 bash ios/build.sh iphoneos
 bash ios/build.sh iphonesimulator
 ```
+
+模拟器请使用上面的 `iphonesimulator` 命令构建，保留 Xcode 自动生成的应用标识和模拟器签名。
 
 也可在 GitHub Actions 的 **Build iPhone app** 中手动选择分支构建。工作流生成未签名的 iPhone 安装包，完成后下载名为 `iPhone` 的产物。不会自动发布到 App Store 或 TestFlight。
 

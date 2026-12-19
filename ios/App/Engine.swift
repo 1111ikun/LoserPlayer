@@ -40,6 +40,17 @@ enum Engine {
     private static let decodes = DispatchQueue(label: "artwork", qos: .userInitiated, attributes: .concurrent)
     private static let imageSlots = DispatchSemaphore(value: 6)
 
+    private static func keychainError(_ status: OSStatus) -> PlayerError {
+        switch status {
+        case errSecInteractionNotAllowed:
+            return PlayerError("请解锁手机后重试")
+        case errSecMissingEntitlement:
+            return PlayerError("当前安装包缺少钥匙串权限，请使用正确的签名重新安装")
+        default:
+            return PlayerError("无法访问钥匙串（\(status)），请稍后重试")
+        }
+    }
+
     private static func storageKey() throws -> Data {
         let query: Record = [
             kSecClass as String: kSecClassGenericPassword,
@@ -50,15 +61,19 @@ enum Engine {
         lookup[kSecReturnData as String] = true
         var found: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &found)
-        if status == errSecSuccess, let existing = found as? Data, existing.count == 32 { return existing }
-        guard status == errSecItemNotFound else { throw PlayerError("请解锁手机后重试") }
+        if status == errSecSuccess {
+            guard let existing = found as? Data, existing.count == 32 else { throw PlayerError("无法读取本地密钥") }
+            return existing
+        }
+        guard status == errSecItemNotFound else { throw keychainError(status) }
         var raw = Data(count:32)
         let result = raw.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard result == errSecSuccess else { throw PlayerError("无法创建本地密钥") }
         var entry = query
         entry[kSecValueData as String] = raw
         entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        guard SecItemAdd(entry as CFDictionary,nil) == errSecSuccess else { throw PlayerError("无法保存本地密钥") }
+        let added = SecItemAdd(entry as CFDictionary,nil)
+        guard added == errSecSuccess else { throw keychainError(added) }
         return raw
     }
 
