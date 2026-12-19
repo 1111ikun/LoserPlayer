@@ -25,6 +25,7 @@ export global NetworkUI {
     in-out property<[EdgeRow]> edges;
     in-out property<[ProxyLabel]> nodes;
     in-out property<string> search;
+    in-out property<string> transfer:"本地直连";
     in-out property<string> link;
     in-out property<string> alias;
     in-out property<bool> manual;
@@ -75,7 +76,12 @@ component SourceTab inherits Rectangle {
         placeholder:NetworkUI.manual?"例如 socks5://127.0.0.1:7890":"粘贴订阅链接，推荐使用 HTTPS";
         submit=>{NetworkUI.action("import",0);}}
     Action{x:parent.width - 102px;y:51px;width:102px;height:43px;label:NetworkUI.manual?"添加节点":"导入订阅";enabled:!NetworkUI.busy && NetworkUI.link!="";strong:true;tapped=>{NetworkUI.action("import",0);}}
-    Label{x:0;y:102px;height:24px;text:"链接加密保存。直连失败时尝试 CF 优选。测试仅访问当前服务器的公开信息。";}
+    Label{x:0;y:102px;width:480px;height:36px;text:"订阅加密保存。更新失败时可选 CF 优选或已有节点重试。";}
+    Rectangle{x:parent.width - 298px;y:102px;width:298px;height:36px;border-radius:8px;background:pick.has-hover?#32443a:#22302e;
+        Label{x:13px;width:parent.width - 36px;text:"本次订阅线路  ·  "+NetworkUI.transfer;color:#b0ecad;}
+        Label{x:parent.width - 20px;width:20px;text:"›";font-size:20px;color:#b0ecad;}
+        pick:=TouchArea{enabled:!NetworkUI.busy;mouse-cursor:pointer;clicked=>{NetworkUI.action("transfer",0);}}
+    }
     Rectangle{y:144px;height:1px;background:#303a43;}
     Label{y:159px;height:28px;color:#e0ecef;text:"已添加的订阅与节点";font-size:16px;font-weight:700;}
     if NetworkUI.sources.length>0: Rectangle{y:200px;height:46px;

@@ -1,0 +1,187 @@
+package main
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func releaseFixture(t *testing.T, name string, payload []byte) (ed25519.PublicKey, []byte) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := releaseFile{Name: name, Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
+	desc := releaseDescription{Repository: releasesRepo, Version: "0.10.0", Files: map[string]releaseFile{"Windows": row, "Android Mobile": row, "Android TV": row}}
+	b, err := json.Marshal(desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := json.Marshal(releaseEnvelope{Data: b, Signature: ed25519.Sign(key, b)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub, env
+}
+func TestReleaseSelection(t *testing.T) {
+	names := map[string]string{"Windows": "LoserPlayer-0.10.0-win-x64.zip", "Android Mobile": "LoserPlayer-0.10.0-alpha6-android-mobile.apk", "Android TV": "LoserPlayer-0.10.0-android-tv.apk"}
+	for platform, name := range names {
+		pub, b := releaseFixture(t, name, []byte("payload"))
+		for client := range names {
+			out, e := readRelease(b, pub, client, "0.9.9")
+			if (e == nil) != (platform == client) || out.Available != (platform == client) {
+				t.Fatal(platform, client, out, e)
+			}
+		}
+		for _, old := range []string{"0.10.0", "0.10.1", "2.0.0"} {
+			if o, e := readRelease(b, pub, platform, old); e != nil || o.Available {
+				t.Fatal("downgrade", e)
+			}
+		}
+		var env releaseEnvelope
+		json.Unmarshal(b, &env)
+		env.Data[2] ^= 1
+		bad, _ := json.Marshal(env)
+		if _, e := readRelease(bad, pub, platform, "0.9.9"); e == nil {
+			t.Fatal("signature not checked")
+		}
+	}
+	for _, v := range []string{"0.9.9/..", "01.3.2", "v1.2.3", "1.3", "1.+3.4", "1.2.3-beta"} {
+		if _, ok := releaseVersion(v); ok {
+			t.Fatal("invalid version accepted", v)
+		}
+	}
+	for _, f := range []string{"../LoserPlayer-0.10.0-win-x64.zip", "LoserPlayer-0.10.0-../../x-android-tv.apk", "LoserPlayer-0.10.0-alpha1-android-mobile.apk"} {
+		if releaseMatch(f, "Android TV", "0.10.0") {
+			t.Fatal("unsafe file", f)
+		}
+	}
+}
+func TestReleaseDownload(t *testing.T) {
+	const name = "LoserPlayer-0.10.0-win-x64.zip"
+	const good = "valid package"
+	pub, manifest := releaseFixture(t, name, []byte(good))
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != "" || r.Header.Get("X-Emby-Authorization") != "" || r.Header.Get("Referer") != "" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected header")
+		}
+		switch r.URL.Path {
+		case "/latest/download/LoserPlayer.json":
+			w.Write(manifest)
+		case "/download/v0.10.0/" + name:
+			switch attempts.Add(1) {
+			case 1:
+				fmt.Fprint(w, "short")
+			case 2:
+				fmt.Fprint(w, "wrong package")
+			default:
+				fmt.Fprint(w, good)
+			}
+		default:
+			t.Error("unexpected url")
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	prefix := srv.URL + "/"
+	ctx := context.Background()
+	info, e := getRelease(ctx, srv.Client(), prefix, pub, "Windows", "0.9.0")
+	if e != nil || !info.Available {
+		t.Fatal(e)
+	}
+	for i := 0; i < 4; i++ {
+		job := &updateJob{}
+		path, e := downloadRelease(ctx, srv.Client(), prefix, info, dir, job)
+		files, _ := os.ReadDir(dir)
+		if i < 2 {
+			if e == nil || len(files) != 0 {
+				t.Fatal("unsafe partial or corrupt download", i)
+			}
+		} else if e != nil || job.done.Load() != info.Size || !matchesFile(path, info) || len(files) != 1 {
+			t.Fatal(e)
+		}
+	}
+	if attempts.Load() != 3 {
+		t.Fatal("verified cache not reused")
+	}
+	if _, e := dispatch(command{Op: "update", Kind: "install", ID: "bogus"}); e == nil {
+		t.Fatal("install allowed without download")
+	}
+}
+func TestReleaseRedirect(t *testing.T) {
+	from, _ := http.NewRequest("GET", "https://github.com/test", nil)
+	for _, target := range []string{"http://github.com/x", "https://github.com.attacker.invalid", "https://x@github.com", "https://github.com:444", "https://gh-proxy.com/https://github.com/", "https://127.0.0.1/"} {
+		req, _ := http.NewRequest("GET", target, nil)
+		if releaseRedirect(req, []*http.Request{from}) == nil {
+			t.Fatal(target)
+		}
+	}
+	next, _ := http.NewRequest("GET", "https://release-assets.githubusercontent.com/test", nil)
+	next.Header.Set("Referer", "test")
+	if releaseRedirect(next, []*http.Request{from}) != nil || next.Header.Get("Referer") != "" {
+		t.Fatal("cannot follow release redirect")
+	}
+}
+func TestTransferRoutesIndependent(t *testing.T) {
+	isolate(t)
+	const panel = "http://panel.invalid:8912"
+	var hits traffic
+	via := addProxy(t, panel, testProxy(t, "isolated", &hits))
+	options := updateOptions()
+	if len(options) != 3 || options[2].ID != via {
+		t.Fatal("missing node option")
+	}
+	c, _, _, closeRoute, e := releaseClient(context.Background(), via)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer closeRoute()
+	resp, e := releaseGet(context.Background(), c, "http://update.invalid:8888/fetch")
+	if e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if _, e := dispatch(command{Op: "network", Server: panel, Kind: "feed", Via: via, Password: "http://feed.invalid:8889/sub"}); e != nil {
+		t.Fatal(e)
+	}
+	log := hits.read()
+	if !strings.Contains(log, "isolated update.invalid:8888 /fetch") || !strings.Contains(log, "isolated feed.invalid:8889 /sub") {
+		t.Fatal("bypassed node", log)
+	}
+	if _, _, _, _, e := releaseClient(context.Background(), "removed-node"); e == nil {
+		t.Fatal("missing node failed open")
+	}
+	rules := netDo(t, command{Server: panel, Kind: "get"}).(map[string]any)["Rules"]
+	if rules != (routeRules{}) {
+		t.Fatal("transfer mutated media routes")
+	}
+}
+func TestReleaseZipTraversal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.zip")
+	f, _ := os.Create(path)
+	writer := zip.NewWriter(f)
+	entry, _ := writer.Create("LoserPlayer-0.10.0-win-x64/../cache/settings.json")
+	entry.Write([]byte("bad"))
+	writer.Close()
+	f.Close()
+	if _, e := unpackWindows(path, "0.10.0", dir); e == nil {
+		t.Fatal("unsafe path")
+	}
+	list, _ := os.ReadDir(dir)
+	if len(list) != 1 {
+		t.Fatal("zip escaped stage")
+	}
+}

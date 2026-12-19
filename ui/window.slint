@@ -1,3 +1,5 @@
+import { UpdateUI, TransferUI, TransferPicker, UpdateDialog } from "updates.slint";
+export { UpdateUI, TransferUI }
 import { HistoryUI, HistoryPage, WatchRow, NodeRow } from "history.slint";
 export { HistoryUI, WatchRow, NodeRow }
 import { Label, Action, Field, Round } from "common.slint";
@@ -150,9 +152,9 @@ export component WindowUI inherits Window {
     in property<string> ui-font: "WenQuanYi Zen Hei";
     default-font-family: root.ui-font;
     init => { Palette.color-scheme = ColorScheme.dark; }
-    title:"Loser Player   /   预览版 0.7.8";
+    title:"Loser Player   /   预览版 0.7.9";
     forward-focus:keys;
-    keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape && root.dialog=="synopsis" {root.dialog="";return accept;}if e.text==Key.Escape && root.dialog=="network" {NetworkUI.action("close",0);return accept;}if e.text==Key.Escape && root.dialog=="playback" {root.configure("close");return accept;}if e.text==Key.Escape && root.dialog=="history" {root.dialog="";return accept;}if e.text==Key.Escape && root.drawer {root.close-detail();return accept;}if e.text==Key.Escape && root.dialog=="" && root.has-back {root.nav("back");return accept;}return reject;}}
+    keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape && TransferUI.visible {TransferUI.choose(-1);return accept;}if e.text==Key.Escape && root.dialog=="update" {UpdateUI.action("close");return accept;}if e.text==Key.Escape && root.dialog=="synopsis" {root.dialog="";return accept;}if e.text==Key.Escape && root.dialog=="network" {NetworkUI.action("close",0);return accept;}if e.text==Key.Escape && root.dialog=="playback" {root.configure("close");return accept;}if e.text==Key.Escape && root.dialog=="history" {root.dialog="";return accept;}if e.text==Key.Escape && root.drawer {root.close-detail();return accept;}if e.text==Key.Escape && root.dialog=="" && root.has-back {root.nav("back");return accept;}return reject;}}
     icon: @image-url("mark.svg");
     preferred-width:1320px; preferred-height:825px;
     min-width:960px; min-height:610px;
@@ -303,6 +305,7 @@ export component WindowUI inherits Window {
             width:478px; height:parent.height; x:0;clip:true;
             Image {source:@image-url("orbit.svg");image-fit:ImageFit.cover;}
             Brand { x:34px; y:32px; }
+            Action {x:331px;y:32px;width:115px;height:38px;label:"检查更新";enabled:!root.busy;tapped=>{UpdateUI.action("open");}}
             Action {x:330px;y:374px;width:116px;height:45px;label:"网络与代理";enabled:!root.busy;tapped=>{NetworkUI.action("open",-1);}}
             Action {x:216px; y:374px; width:104px; height:45px;label:"播放设置";enabled:!root.busy;tapped=>{root.configure("open");}}
             Action {x:34px; y:374px; width:172px; height:45px;label:"服务器与账号备份";enabled:!root.busy;tapped=>{root.manage("accounts",-1);}}
@@ -440,6 +443,7 @@ export component WindowUI inherits Window {
         NavItem{x:15px;y:281px;width:root.left-pad - 46px;name:"播放统计";icon:@image-url("info.svg");hit=>{HistoryUI.load(0);}}
         if root.can-play: NavItem {x:15px;y:330px;width:root.left-pad - 46px;name:root.playing?"正在播放":"上次选择";
             icon:@image-url("signal.svg");active:root.playing;hit=>{root.drawer=true;}}
+        if !root.playing && parent.height>=656px: NavItem{x:15px;y:parent.height - 276px;width:root.left-pad - 46px;name:"检查更新";icon:@image-url("update.svg");hit=>{UpdateUI.action("open");}}
         if !root.playing: NavItem{x:15px;y:parent.height - 224px;width:root.left-pad - 46px;name:"网络与代理";icon:@image-url("network.svg");hit=>{NetworkUI.action("open",-1);}}
         NavItem{x:15px;y:parent.height - 172px;width:root.left-pad - 46px;name:"播放设置";icon:@image-url("settings.svg");hit=>{root.configure("open");}}
         if !root.playing: NavItem{x:15px;y:parent.height - 120px;width:root.left-pad - 46px;name:"我的服务器";icon:@image-url("person.svg");hit=>{root.manage("accounts",-1);}}
@@ -605,6 +609,7 @@ export component WindowUI inherits Window {
             Action{x:32px;y:85px;width:145px;height:35px;label:"缓存与流量";active:root.preference-tab==0;tapped=>{root.preference-tab=0;}}
             Action{x:187px;y:85px;width:145px;height:35px;label:"播放与追剧";active:root.preference-tab==1;tapped=>{root.preference-tab=1;}}
             Action{x:342px;y:85px;width:155px;height:35px;label:"跳过与快捷键";active:root.preference-tab==2;tapped=>{root.preference-tab=2;}}
+            Action{x:506px;y:85px;width:174px;height:35px;label:"检查更新";enabled:!root.playing && !root.setting-busy;tapped=>{UpdateUI.action("open");}}
             if root.preference-tab==0: Rectangle{
             Label{x:32px;y:133px;height:21px;text:"按所选片源换算后，只采用最大的值。填 0 或留空可忽略该项，全部为 0 时预读全片的 20%。";}
             Label{x:32px;y:156px;width:200px;height:21px;text:"大小（MiB）";}
@@ -665,7 +670,7 @@ export component WindowUI inherits Window {
         }
     }
     if root.dialog=="network": NetworkDialog {}
-    if root.dialog!="" && root.dialog!="playback" && root.dialog!="network" && root.dialog!="history" && root.dialog!="synopsis": Rectangle {
+    if root.dialog!="" && root.dialog!="update" && root.dialog!="playback" && root.dialog!="network" && root.dialog!="history" && root.dialog!="synopsis": Rectangle {
         background:#000000b0;
         TouchArea {}
         Rectangle {
@@ -728,4 +733,6 @@ export component WindowUI inherits Window {
             Label{x:32px;y:parent.height - (root.dialog=="accounts"?132px:82px);width:450px;height:54px;text:root.busy?"请稍候…":root.notice;wrap:word-wrap;color:#aedeb9;}
         }
     }
+    if root.dialog=="update": UpdateDialog {}
+    if TransferUI.visible: TransferPicker {}
 }

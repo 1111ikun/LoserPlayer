@@ -1,0 +1,46 @@
+name: Publish signed player packages
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: player-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/heads/publish-${{ github.ref_name }}
+          path: dist
+          persist-credentials: false
+      - name: Verify release signature, platform, version, checksums and exact file list
+        run: python3 tools/release.py verify
+      - name: Publish all assets as one GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "Loser Player $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" \
+            dist/LoserPlayer.json dist/LoserPlayer-*-win-x64.zip dist/LoserPlayer-*-android-{mobile,tv}.apk
+      - name: Remove only the published staging ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="publish-$GITHUB_REF_NAME"
+          if [[ "$(git -C dist rev-parse HEAD)" = "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha)" ]]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch"
+          fi

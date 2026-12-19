@@ -8,6 +8,7 @@ struct Editor {
     return_dialog: SharedString,
     request: usize,
     editing_form: bool,
+    via: String,
 }
 
 thread_local! {
@@ -273,6 +274,13 @@ fn cancel(ui: &WindowUI) {
         false,
     );
 }
+pub(super) fn transfer(ui: &WindowUI, via: String, name: String, retry: &str) {
+    edit(|s| s.via = via);
+    ui.global::<NetworkUI>().set_transfer(name.into());
+    if !retry.is_empty() {
+        handle(ui, retry, 0);
+    }
+}
 fn handle(ui: &WindowUI, action: &str, index: i32) {
     let n = ui.global::<NetworkUI>();
     if action == "close" || action == "cancel" {
@@ -292,7 +300,12 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
     let mut id = String::new();
     let mut video = index == 1;
     match action {
+        "transfer" => {
+            updates::picker(ui, false, "", "");
+            return;
+        }
         "open" => {
+            transfer(ui, String::new(), "本地直连".into(), "");
             if ui.get_playing() || ui.get_busy() && !state(|s| s.loading) {
                 return;
             }
@@ -466,13 +479,18 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
         q["text"] = json!(n.get_test_file().trim());
         follow_edges(ui, ticket);
     }
+    if matches!(kind, "feed" | "refresh") {
+        q["via"] = json!(edit(|s| s.via.clone()));
+    }
     if matches!(kind, "test-nodes" | "feed" | "refresh") {
         follow_edges(ui, ticket);
     }
     if action == "import" {
         q["password"] = json!(n.get_link().as_str());
         q["text"] = json!(n.get_alias().as_str());
-        n.set_link("".into());
+        if kind == "node" {
+            n.set_link("".into());
+        }
     }
     n.set_busy(true);
     notice(
@@ -501,10 +519,27 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             let data = match result {
                 Ok(data) => data,
                 Err(e) => {
-                    notice(&n, &e, true);
+                    if matches!(kind.as_str(), "feed" | "refresh") {
+                        let msg = format!("{}失败 · {e}", n.get_transfer());
+                        notice(&n, &msg, true);
+                        updates::picker(
+                            &ui,
+                            false,
+                            if kind == "feed" { "import" } else { "refresh" },
+                            &msg,
+                        );
+                    } else {
+                        notice(&n, &e, true);
+                    }
                     return;
                 }
             };
+            if matches!(kind.as_str(), "feed" | "refresh") {
+                if kind == "feed" {
+                    n.set_link("".into());
+                }
+                transfer(&ui, String::new(), "本地直连".into(), "");
+            }
             notice(&n, &text(&data, "Notice"), false);
             match kind.as_str() {
                 "edges" => results(&n, &data),

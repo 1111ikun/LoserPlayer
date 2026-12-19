@@ -14,6 +14,7 @@ import (
 )
 
 type command struct {
+	Via                                                               string
 	AudioDelay, SubDelay                                              float64
 	PickedSubtitle, PickedAudio                                       bool
 	Chapters                                                          []chapter
@@ -86,6 +87,8 @@ func lookup(key int64) *stream {
 }
 func dispatch(q command) (any, error) {
 	switch q.Op {
+	case "update":
+		return updateCommand(q)
 	case "network":
 		return networkCommand(q)
 	case "clear-cache":

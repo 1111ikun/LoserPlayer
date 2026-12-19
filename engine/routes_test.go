@@ -55,6 +55,9 @@ func testProxy(t *testing.T, tag string, log *traffic) string {
 			t.Error("panel login leaked")
 		}
 		switch q.URL.Path {
+		case "/sub":
+			body := "http://127.0.0.1:9999#demo"
+			fmt.Fprintf(rw, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 		case "/emby/System/Info/Public":
 			fmt.Fprint(rw, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n{\"Id\":\"a\"}")
 		case "/mg/start":

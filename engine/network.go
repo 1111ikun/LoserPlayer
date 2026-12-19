@@ -145,7 +145,7 @@ func prepareSource(ctx context.Context, q command, db *networkDB, r routeRules, 
 	var err error
 
 	if q.Kind != "node" {
-		src.Nodes, *usedIP, err = subscription(ctx, link, src.ID, []string{r.PageIP, r.VideoIP}, func(p edgeProgress) { publishEdgeProgress(q.Key, p) })
+		src.Nodes, *usedIP, err = subscription(ctx, db, q.Via, link, src.ID, []string{r.PageIP, r.VideoIP}, func(p edgeProgress) { publishEdgeProgress(q.Key, p) })
 		if err != nil {
 			return src, err
 		}
@@ -390,6 +390,10 @@ func networkCommand(q command) (any, error) {
 	}
 	if usedIP != "" {
 		note = "已通过 CF 优选 " + usedIP + " 更新 · " + note
+	} else if q.Kind == "feed" || q.Kind == "refresh" {
+		if n, ok := db.find(q.Via); ok {
+			note = "已通过 " + n.Name + " 更新 · " + note
+		}
 	}
 	return next.view(u, note, focus), nil
 }

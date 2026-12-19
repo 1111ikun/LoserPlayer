@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+mod installer;
 mod mpv;
 mod net;
 mod play;
@@ -20,6 +21,9 @@ fn ui_font() -> &'static str {
 slint::include_modules!();
 mod app;
 fn main() -> Result<(), slint::PlatformError> {
+    if installer::process_args() {
+        return Ok(());
+    }
     #[cfg(windows)]
     unsafe {
         // Run before the first HWND. Older Windows releases fall back to winit.

@@ -222,6 +222,7 @@ mod episodes;
 mod history;
 mod network;
 mod settings;
+mod updates;
 
 fn load_continue(ui: &WindowUI) {
     let weak = ui.as_weak();
@@ -1127,6 +1128,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     detail::init(&ui);
     episodes::init(&ui);
     settings::init(&ui);
+    updates::init(&ui);
     history::init(&ui);
     network::init(&ui);
     accounts::init(&ui);

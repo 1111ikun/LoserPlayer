@@ -35,13 +35,16 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
     var key by remember{mutableLongStateOf(0)}
     var draft by remember{mutableStateOf("")}
     var remove by remember{mutableStateOf("")}
+    var transfer by remember{mutableStateOf(TransferRoute())}
+    var pick by remember{mutableStateOf(false)}
+    var retry by remember{mutableStateOf<Pair<String,String>?>(null)}
     val video=mode=="Video"
     val listState=rememberLazyListState()
     val canStop=busy.isNotEmpty() && busy!="get" && busy!="apply"
     fun cancel(task:Long){
         appScope.launch { runCatching{ Api.call("network","Kind" to "cancel","Key" to task) } }
     }
-    fun request(kind:String,id:String="",next:Json=rules){
+    fun request(kind:String,id:String="",next:Json=rules,route:TransferRoute=transfer){
         if(busy.isNotEmpty())return
         val task=System.nanoTime()
         val owner=Api.login
@@ -59,14 +62,14 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
             "apply"->"正在保存…"
             "test-nodes"->"正在通过节点连接服务器…"
             "edges"->"正在测试 IPv4 下载速度…"
-            "refresh","feed"->"正在更新订阅…"
+            "refresh","feed"->route.name+"  ·  正在更新订阅…"
             else->"处理中…"
         }
         val work=if(kind=="apply")appScope else scope
         work.launch(Dispatchers.Main.immediate){
             try{
                 suspend fun send()=Api.call("network","Key" to task,"LoginID" to owner,"Server" to server,
-                    "Kind" to kind,"Rules" to edited,"Password" to credential,"ID" to id,"Source" to target)
+                    "Kind" to kind,"Via" to route.id,"Rules" to edited,"Password" to credential,"ID" to id,"Source" to target)
                 val out=if(kind=="apply" || kind=="get")routeWrites.withLock{send()} else send()
                 note=out.s("Notice")
                 when(kind){
@@ -83,6 +86,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                         if(kind=="get" || draft==edited.s("VideoOrigin"))draft=rules.s("VideoOrigin")
                         if(kind=="apply")note="线路已自动保存"
                         if(kind=="feed" || kind=="node"){link="";section=1}
+                        if(kind=="feed" || kind=="refresh")transfer=TransferRoute()
                         if(kind in listOf("remove","refresh"))checks=emptyMap()
                         remove=""
                     }
@@ -91,6 +95,11 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
             catch(e:Exception){
                 if(kind=="apply"){rules=before;draft=before.s("VideoOrigin")}
                 note=e.explain()
+                if(kind in listOf("feed","refresh") && !note.contains("取消")){
+                    note=route.name+"失败 · "+note
+                    retry=kind to id
+                    pick=true
+                }
                 failed=true
             }finally{busy=""}
         }
@@ -158,6 +167,12 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
             scope.launch{listState.scrollToItem(0)}
         }
     }
+    if(pick)TransferPicker(false,retry?.let{note}.orEmpty(),{pick=false;retry=null}){chosen->
+        transfer=chosen
+        pick=false
+        retry?.let{(kind,id)->request(kind,id,route=chosen)}
+        retry=null
+    }
     Column(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalArrangement=Arrangement.spacedBy(6.dp)){
             Strip {
@@ -202,9 +217,10 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
             if(section==1){
                 item{
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        Field("订阅 URL 或节点分享链接",link){link=it}
+                        Field("订阅 URL 或节点分享链接",link){if(busy.isEmpty())link=it}
+                        Pill("本次订阅线路  ·  "+transfer.name+"   ›",true){if(busy.isEmpty())pick=true}
                         Strip{Pill("添加订阅"){request("feed")};Pill("添加单个节点"){request("node")}}
-                        Hint("链接明文显示，保存时加密。直连失败后自动尝试 CF 优选。测试仅请求当前服务器的公开信息。")
+                        Hint("链接明文显示，保存时加密。更新失败后可选 CF 优选或已有节点重试。")
                     }
                 }
             }

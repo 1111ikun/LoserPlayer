@@ -93,35 +93,46 @@ func feedCandidates(preferred []string, dynamic []string) []edgeResult {
 	return out
 }
 
-func subscription(parent context.Context, link, id string, preferred []string, notify edgeNotify) ([]proxyNode, string, error) {
+// Each request owns its adapter. Never borrow the active media transport or
+// fall back to another route on errors, even if a node was just removed.
+func transferTransport(db *networkDB, via string) (*http.Transport, func(), error) {
+	if via == "" {
+		tr := baseTransport()
+		return tr, tr.CloseIdleConnections, nil
+	}
+	node, ok := db.find(via)
+	if !ok {
+		return nil, nil, errors.New("更新节点已移除，请重新选择")
+	}
+	proxy, err := node.adapter()
+	if err != nil {
+		return nil, nil, errors.New("更新节点配置无效")
+	}
+	tr := routeTransport(proxy, "")
+	return tr, func() { tr.CloseIdleConnections(); _ = proxy.Close() }, nil
+}
+
+func subscription(parent context.Context, db *networkDB, via, link, id string, preferred []string, notify edgeNotify) ([]proxyNode, string, error) {
 	u, err := url.Parse(link)
 	if err != nil || !allowedTarget(nil, u) || u.Fragment != "" || len(link) > 8192 {
 		return nil, "", errors.New("请输入有效的 HTTP(S) 订阅地址")
 	}
-	return fetchSubscription(parent, u, id, preferred, notify, edgeCandidates, func(ip string) *http.Transport {
-		if ip == "" {
-			return baseTransport()
-		}
-		return routeTransport(nil, ip)
-	})
+	if via == "cf" {
+		return cfSubscription(parent, u, id, preferred, notify, edgeCandidates, func(ip string) *http.Transport { return routeTransport(nil, ip) })
+	}
+	tr, closeRoute, err := transferTransport(db, via)
+	if err != nil {
+		return nil, "", err
+	}
+	defer closeRoute()
+	nodes, _, err := feedRequest(parent, u, tr, id, 12*time.Second)
+	return nodes, "", err
 }
-func fetchSubscription(parent context.Context, u *url.URL, id string, preferred []string, notify edgeNotify, candidates func(context.Context, string) []string, transport func(string) *http.Transport) ([]proxyNode, string, error) {
-	ctx, cancel := context.WithTimeout(parent, 26*time.Second)
-	defer cancel()
-	normal := transport("")
-	defer normal.CloseIdleConnections()
-	nodes, retry, err := feedRequest(ctx, u, normal, id, 10*time.Second)
-	if ctx.Err() != nil {
-		return nil, "", errors.New("操作已取消或超时")
-	}
-	target, allowed := feedTarget(u)
-	if err == nil || !retry || !allowed {
-		return nodes, "", err
-	}
 
-	notify.status("直连失败，正在验证订阅域名的 CF 优选线路…")
-	// Only /cdn-cgi/trace is requested during selection. Keep credentials
-	// out of the probe and verify certificate, SNI, hostname and location.
+type edgeLookup func(context.Context, string) []string
+type edgeDialer func(string) *http.Transport
+
+func verifiedTransferIPs(ctx context.Context, target *url.URL, preferred []string, candidates edgeLookup, transport edgeDialer) []edgeResult {
 	rows := feedCandidates(preferred, candidates(ctx, target.Hostname()))
 	screen, stop := context.WithTimeout(ctx, 6*time.Second)
 	verified, _ := screenEdges(screen, rows, 6, func(row edgeResult) (edgeResult, error) {
@@ -131,7 +142,21 @@ func fetchSubscription(parent context.Context, u *url.URL, id string, preferred 
 	}, func(int, int) {})
 	stop()
 	slices.SortStableFunc(verified, func(a, b edgeResult) int { return a.MS - b.MS })
-	for _, row := range verified[:min(2, len(verified))] {
+	return verified[:min(2, len(verified))]
+}
+
+func cfSubscription(parent context.Context, u *url.URL, id string, preferred []string, notify edgeNotify, candidates edgeLookup, transport edgeDialer) ([]proxyNode, string, error) {
+	target, allowed := feedTarget(u)
+	if !allowed {
+		return nil, "", errors.New("订阅地址不支持 CF 优选，请改用节点或直连")
+	}
+	ctx, cancel := context.WithTimeout(parent, 23*time.Second)
+	defer cancel()
+	notify.status("正在验证订阅域名的 CF 优选线路…")
+	verified := verifiedTransferIPs(ctx, target, preferred, candidates, transport)
+	normal := transport("")
+	defer normal.CloseIdleConnections()
+	for _, row := range verified {
 		if ctx.Err() != nil {
 			break
 		}
@@ -149,8 +174,5 @@ func fetchSubscription(parent context.Context, u *url.URL, id string, preferred 
 	if parent.Err() != nil {
 		return nil, "", errors.New("操作已取消")
 	}
-	if len(verified) == 0 {
-		return nil, "", fmt.Errorf("%w，未找到通过域名验证的 CF 线路", err)
-	}
-	return nil, "", fmt.Errorf("%w，CF 优选重试也未成功", err)
+	return nil, "", errors.New("CF 优选未能获取订阅，请换用节点或直连")
 }

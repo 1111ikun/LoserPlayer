@@ -80,7 +80,7 @@ func TestNodeTestingIsIsolated(t *testing.T) {
 	}
 }
 
-func TestFeedFallback(t *testing.T) {
+func TestFeedRequiresExplicitFallback(t *testing.T) {
 	const pin = "104.16.0.2"
 	for _, status := range []int{200, 401, 403, 404, 429, 503} {
 		var direct, probes, retry atomic.Int32
@@ -118,7 +118,16 @@ func TestFeedFallback(t *testing.T) {
 			}))
 			return tr
 		}
-		nodes, ip, e := fetchSubscription(context.Background(), u, "feed", []string{pin}, func(p edgeProgress) {
+		normal := factory("")
+		nodes, _, e := feedRequest(context.Background(), u, normal, "feed", time.Second)
+		normal.CloseIdleConnections()
+		if direct.Load() != 1 || probes.Load() != 0 || retry.Load() != 0 || (e == nil) != (status == 200) {
+			t.Fatalf("unexpected automatic retry %d", status)
+		}
+		if status == 200 {
+			continue
+		}
+		nodes, ip, e := cfSubscription(context.Background(), u, "feed", []string{pin}, func(p edgeProgress) {
 			if strings.Contains(p.Notice, "neverlog") {
 				t.Error("secret in notice")
 			}
@@ -126,12 +135,8 @@ func TestFeedFallback(t *testing.T) {
 		if direct.Load() != 1 {
 			t.Fatal("missing direct attempt")
 		}
-		if status == 503 {
-			if e != nil || len(nodes) != 1 || ip != pin || probes.Load() != 1 || retry.Load() != 1 {
-				t.Error("pinned retry failed", e, probes.Load(), retry.Load())
-			}
-		} else if probes.Load() != 0 || retry.Load() != 0 || (e == nil) != (status == 200) || ip != "" {
-			t.Error("unexpected retry", status, e)
+		if e != nil || len(nodes) != 1 || ip != pin || probes.Load() != 1 || retry.Load() != 1 {
+			t.Error("pinned retry failed", e, probes.Load(), retry.Load())
 		}
 	}
 }

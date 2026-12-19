@@ -1,4 +1,4 @@
-Loser Player Android 0.7.8-alpha4
+Loser Player Android 0.7.9-alpha5
 Internal testing build.
 
 AndroidX, Jetpack Compose, Compose for TV and AndroidX Media3

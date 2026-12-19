@@ -18,13 +18,13 @@ import kotlinx.coroutines.*
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(13.dp)){
         Brand()
         Hint(Api.server)
-        for ((kind,title) in listOf("history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份")){
+        for ((kind,title) in listOf("history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
             Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network")Api.server else ""))}.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){
                 Text(title);Text("›",color=Lime)
             }
         }
         Pill("退出登录",click=signOut)
-        Hint("0.7.8  ·  Android α4")
+        Hint(BuildConfig.VERSION_NAME+"  ·  "+if(tv)"Android TV" else "Android 手机")
     }
 }
 

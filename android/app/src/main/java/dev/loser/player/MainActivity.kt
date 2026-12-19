@@ -196,6 +196,7 @@ class MainActivity:ComponentActivity(){
                     "home" ->Home(r)
                     "detail","series" ->Detail(r,p)
                     "season"->SeasonGrid(r,p)
+                    "updates"->Updates()
                     "settings"->Settings()
                     "history"->History()
                     "backup"->Backup()
@@ -306,7 +307,7 @@ class MainActivity:ComponentActivity(){
                 Lead(if(busy)"连接中…" else "登录",Modifier.fillMaxWidth()){connect()}
                 Strip{Pill("播放设置"){r.go(Page("settings","播放设置"))}
                     Pill("网络与代理"){if(url.isBlank())error="请先填写服务器地址" else r.go(Page("network","网络与代理",url.trim()))}}
-                Hint(BuildConfig.VERSION_NAME+"  ·  Android 试用版")
+                Pill("检查更新   ·   "+BuildConfig.VERSION_NAME){r.go(Page("updates","播放器更新"))}
             }
         }
     }
