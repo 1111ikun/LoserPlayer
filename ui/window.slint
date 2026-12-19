@@ -152,7 +152,7 @@ export component WindowUI inherits Window {
     in property<string> ui-font: "WenQuanYi Zen Hei";
     default-font-family: root.ui-font;
     init => { Palette.color-scheme = ColorScheme.dark; }
-    title:"Loser Player   /   预览版 0.7.9";
+    title:"Loser Player   /   预览版 0.7.10";
     forward-focus:keys;
     keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape && TransferUI.visible {TransferUI.choose(-1);return accept;}if e.text==Key.Escape && root.dialog=="update" {UpdateUI.action("close");return accept;}if e.text==Key.Escape && root.dialog=="synopsis" {root.dialog="";return accept;}if e.text==Key.Escape && root.dialog=="network" {NetworkUI.action("close",0);return accept;}if e.text==Key.Escape && root.dialog=="playback" {root.configure("close");return accept;}if e.text==Key.Escape && root.dialog=="history" {root.dialog="";return accept;}if e.text==Key.Escape && root.drawer {root.close-detail();return accept;}if e.text==Key.Escape && root.dialog=="" && root.has-back {root.nav("back");return accept;}return reject;}}
     icon: @image-url("mark.svg");

@@ -11,8 +11,8 @@ android {
         applicationId 'dev.loser.player'
         minSdk 24
         targetSdk 35
-        versionCode 7905
-        versionName '0.7.9-alpha5'
+        versionCode 7906
+        versionName '0.7.10-alpha6'
     }
     flavorDimensions += 'device'
     productFlavors {

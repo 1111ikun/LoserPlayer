@@ -25,7 +25,11 @@ import (
 // The release signing key is independent of the SSH and Android signing keys.
 // Only a signed description is accepted, even from GitHub itself. Neither
 // the front end nor an update manifest can specify an arbitrary URL or path.
-const releasesRepo = "7817333-lab/LoserPlayer"
+const releasesRepo = "1111ikun/LoserPlayer"
+
+// GitHub repository IDs survive owner renames. Only the built-in path above
+// is used for HTTP. The v0.7.9 Repository field is a legacy identifier.
+const releasesRepoID = 1503262019
 const releasesKey = "ppFDvhSa98edYDQBkgeTlTZrKsRNVZWtX/3AFoJgH7A="
 const releaseMirror = "https://gh-proxy.com"
 const maxReleaseBytes = 384 << 20
@@ -35,8 +39,9 @@ type releaseFile struct {
 	Size         int64
 }
 type releaseDescription struct {
-	Repository, Version, Notes string
-	Files                      map[string]releaseFile
+	RepositoryID   int64
+	Version, Notes string
+	Files          map[string]releaseFile
 }
 type releaseInfo struct {
 	releaseFile
@@ -106,7 +111,7 @@ func readRelease(b []byte, pub ed25519.PublicKey, platform, current string) (rel
 	if len(pub) != ed25519.PublicKeySize || json.Unmarshal(b, &env) != nil || !ed25519.Verify(pub, env.Data, env.Signature) {
 		return out, errors.New("更新清单签名不正确，已停止更新")
 	}
-	if json.Unmarshal(env.Data, &desc) != nil || desc.Repository != releasesRepo || len(desc.Notes) > 4096 {
+	if json.Unmarshal(env.Data, &desc) != nil || desc.RepositoryID != releasesRepoID || len(desc.Notes) > 4096 {
 		return out, errors.New("更新清单与此播放器不匹配")
 	}
 	next, valid := releaseVersion(desc.Version)

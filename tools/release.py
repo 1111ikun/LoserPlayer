@@ -25,6 +25,10 @@ def field(path, pattern):
 
 
 REPO = field("engine/update.go", r'^const releasesRepo = "([\w.-]+/[\w.-]+)"')
+REPO_ID = int(field("engine/update.go", r'^const releasesRepoID = (\d+)$'))
+# 0.7.9 checks this signed field verbatim. The old name must never be used
+# to push or download. New clients authenticate the stable repository ID.
+LEGACY_REPO = "7817333-lab/LoserPlayer" if REPO_ID == 1503262019 else REPO
 KEY = base64.b64decode(field("engine/update.go", r'^const releasesKey = "([A-Za-z0-9+/=]+)"'))
 VERSION = field("engine/client.go", r'^const version = "(\d+\.\d+\.\d+)"')
 ANDROID = field("android/app/build.gradle", r"versionName '([\d.]+(?:-alpha\d+)?)'")
@@ -74,7 +78,8 @@ def prepare(args):
         raise SystemExit("Signing key does not match the public key in the player")
     if not 0 < len(args.notes.encode()) <= 4096:
         raise SystemExit("Release notes must fit in 4096 bytes")
-    data = json.dumps(dict(Repository=REPO, Version=VERSION, Notes=args.notes, Files=assets()),
+    data = json.dumps(dict(Repository=LEGACY_REPO, RepositoryID=REPO_ID, SourceRepository=REPO,
+                           Version=VERSION, Notes=args.notes, Files=assets()),
                       separators=(",", ":"), ensure_ascii=False).encode()
     with TemporaryDirectory() as work:
         message = Path(work) / "message"
@@ -98,10 +103,13 @@ def verify():
         subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
                         "-inkey", pub, "-in", msg, "-sigfile", sig], check=True)
     desc = json.loads(data)
-    if desc.get("Repository") != REPO or desc.get("Version") != VERSION or desc.get("Files") != assets():
+    if (desc.get("Repository") != LEGACY_REPO or desc.get("RepositoryID") != REPO_ID
+            or desc.get("SourceRepository") != REPO or desc.get("Version") != VERSION
+            or desc.get("Files") != assets()):
         raise SystemExit("Manifest does not match this release")
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        if os.environ["GITHUB_REF_NAME"] != TAG or os.environ["GITHUB_REPOSITORY"].lower() != REPO.lower():
+        if (os.environ["GITHUB_REF_NAME"] != TAG or os.environ["GITHUB_REPOSITORY"].lower() != REPO.lower()
+                or os.environ["GITHUB_REPOSITORY_ID"] != str(REPO_ID)):
             raise SystemExit("Wrong repository or tag")
         if sorted(p.name for p in DIST.iterdir() if p.name != ".git") != sorted([MANIFEST, *FILES.values()]):
             raise SystemExit("Unexpected files in release input")

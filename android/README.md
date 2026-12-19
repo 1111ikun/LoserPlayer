@@ -1,15 +1,15 @@
-# Loser Player 安卓内测版 0.7.9-alpha5
+# Loser Player 安卓内测版 0.7.10-alpha6
 
 ## 选择安装包
 
 | 设备 | 安装文件 | 平台 |
 | --- | --- | --- |
-| 手机、平板 | `LoserPlayer-0.7.9-alpha5-android-mobile.apk` | Android 7.0 起，ARM64 |
-| Android TV、电视盒子 | `LoserPlayer-0.7.9-alpha5-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
+| 手机、平板 | `LoserPlayer-0.7.10-alpha6-android-mobile.apk` | Android 7.0 起，ARM64 |
+| Android TV、电视盒子 | `LoserPlayer-0.7.10-alpha6-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
 
 两个应用的包名分别是 `dev.loser.player.mobile` 和 `dev.loser.player.tv`，可以共存，各自保存配置和进度统计。包内没有预置服务器或账户。首次登录请填写原版 Emby 或 MG 的服务地址、用户名和密码。推荐使用 HTTPS。如果填写 HTTP，登录页会要求确认明文传输的风险。
 
-开启“在本机保存登录”后，启动时优先用上次服务器、用户 ID 和令牌恢复身份。服务端要求重新验证时再输入密码。主动退出登录会移除本机的当前账号。手机和 TV 的 UA 分别为 `LoserPlayer/0.7.9 (Android Mobile)` 和 `LoserPlayer/0.7.9 (Android TV)`。
+开启“在本机保存登录”后，启动时优先用上次服务器、用户 ID 和令牌恢复身份。服务端要求重新验证时再输入密码。主动退出登录会移除本机的当前账号。手机和 TV 的 UA 分别为 `LoserPlayer/0.7.10 (Android Mobile)` 和 `LoserPlayer/0.7.10 (Android TV)`。
 
 ## 播放器更新
 

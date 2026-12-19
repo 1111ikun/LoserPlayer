@@ -23,7 +23,7 @@ func releaseFixture(t *testing.T, name string, payload []byte) (ed25519.PublicKe
 		t.Fatal(err)
 	}
 	row := releaseFile{Name: name, Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
-	desc := releaseDescription{Repository: releasesRepo, Version: "0.10.0", Files: map[string]releaseFile{"Windows": row, "Android Mobile": row, "Android TV": row}}
+	desc := releaseDescription{RepositoryID: releasesRepoID, Version: "0.10.0", Files: map[string]releaseFile{"Windows": row, "Android Mobile": row, "Android TV": row}}
 	b, err := json.Marshal(desc)
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +34,39 @@ func releaseFixture(t *testing.T, name string, payload []byte) (ed25519.PublicKe
 	}
 	return pub, env
 }
+func TestReleaseRepositoryIdentity(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := releaseFile{Name: "LoserPlayer-0.10.0-win-x64.zip", Size: 1, SHA256: strings.Repeat("a", 64)}
+	for _, tc := range []struct {
+		id     int64
+		source string
+		ok     bool
+	}{
+		{releasesRepoID, releasesRepo, true},
+		{releasesRepoID, "renamed/LoserPlayer", true},
+		{0, releasesRepo, false},
+		{releasesRepoID + 1, releasesRepo, false},
+	} {
+		data, err := json.Marshal(map[string]any{
+			"Repository": "legacy/LoserPlayer", "RepositoryID": tc.id, "SourceRepository": tc.source,
+			"Files": map[string]releaseFile{"Windows": file}, "Version": "0.10.0",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(releaseEnvelope{Data: data, Signature: ed25519.Sign(key, data)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readRelease(raw, pub, "Windows", "0.7.9"); (err == nil) != tc.ok || got.Available != tc.ok {
+			t.Fatalf("repo %d %s: %v", tc.id, tc.source, err)
+		}
+	}
+}
+
 func TestReleaseSelection(t *testing.T) {
 	names := map[string]string{"Windows": "LoserPlayer-0.10.0-win-x64.zip", "Android Mobile": "LoserPlayer-0.10.0-alpha6-android-mobile.apk", "Android TV": "LoserPlayer-0.10.0-android-tv.apk"}
 	for platform, name := range names {
