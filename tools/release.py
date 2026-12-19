@@ -31,9 +31,9 @@ REPO_ID = int(field("engine/update.go", r'^const releasesRepoID = (\d+)$'))
 LEGACY_REPO = "7817333-lab/LoserPlayer" if REPO_ID == 1503262019 else REPO
 KEY = base64.b64decode(field("engine/update.go", r'^const releasesKey = "([A-Za-z0-9+/=]+)"'))
 VERSION = field("engine/client.go", r'^const version = "(\d+\.\d+\.\d+)"')
-ANDROID = field("android/app/build.gradle", r"versionName '([\d.]+(?:-alpha\d+)?)'")
+ANDROID = field("android/app/build.gradle", r"versionName '(\d+\.\d+\.\d+)'")
 TAG = "v" + VERSION
-if ANDROID.partition("-")[0] != VERSION or field("Cargo.toml", r'^version = "([^"]+)"') != VERSION:
+if ANDROID != VERSION or field("Cargo.toml", r'^version = "([^"]+)"') != VERSION:
     raise SystemExit("Version mismatch between Go, Cargo and Android")
 FILES = {
     "Windows": f"LoserPlayer-{VERSION}-win-x64.zip",
@@ -76,6 +76,7 @@ def prepare(args):
     pub = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
     if pub != bytes.fromhex("302a300506032b6570032100") + KEY:
         raise SystemExit("Signing key does not match the public key in the player")
+    args.notes = args.notes.strip()
     if not 0 < len(args.notes.encode()) <= 4096:
         raise SystemExit("Release notes must fit in 4096 bytes")
     data = json.dumps(dict(Repository=LEGACY_REPO, RepositoryID=REPO_ID, SourceRepository=REPO,

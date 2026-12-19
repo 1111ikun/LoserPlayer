@@ -1,5 +1,4 @@
-Loser Player Android 0.7.10-alpha6
-Internal testing build.
+Loser Player Android 1.0.0
 
 AndroidX, Jetpack Compose, Compose for TV and AndroidX Media3
 https://android.googlesource.com/platform/frameworks/support/

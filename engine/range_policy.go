@@ -194,16 +194,12 @@ func (s *stream) describeRange(kind storageKind) string {
 		return "兼容分段 · ≤32 MiB"
 	}
 	switch kind {
-	case legacyLocal:
-		return "旧版本地 · 智能分段"
-	case legacyCloud:
-		return "旧版网盘 · 长 Range"
-	case storageLocal:
+	case storageLocal, legacyLocal:
 		return "本地节点 · 智能分段"
 	case storageFull:
-		return "网盘 full · 128 MiB"
-	case storageCloud:
-		return "网盘 · 长 Range"
+		return "网盘节点 · 128 MiB 分段"
+	case storageCloud, legacyCloud:
+		return "网盘节点 · 长分段"
 	default:
 		return "通用 Emby · 智能分段"
 	}

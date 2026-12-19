@@ -1,14 +1,14 @@
-# 源码构建 / 测试
+# 源码构建与测试
 
-源代码只有这个目录，没有依赖 MediaStationGo 仓库。src/ 是 Rust 客户端、libmpv 回调和播放上报，ui/ 是 Slint 视图和视频窗口中文 Lua 控件，engine/ 是 Go 网络模块和本地缓存，tools/fixture/ 是只监听 127.0.0.1 的可选测试服务。
+播放器独立构建。`src/` 包含 Rust 客户端、libmpv 回调和播放上报，`ui/` 包含 Slint 视图与 Lua 控件，`engine/` 负责网络、统计和本地缓存。`tools/fixture/` 提供只监听 127.0.0.1 的开发测试服务。
 
 ## Android 手机和电视
 
-见 [安卓构建与测试说明](android/README.md)。手机、TV 共用原生引擎及章节逻辑，安卓源码压缩包已包含构建所需的同级 engine 目录。
+手机和电视共用原生引擎及章节逻辑。保留相邻的 `android/` 和 `engine/` 目录，参阅 [Android 构建步骤](android/README.md#构建) 与 [Android 客户端架构](docs/Android-Research.md)。
 
 ## Windows x64
 
-准备 Rust stable（x86_64-pc-windows-gnu）、MinGW-w64 x64 GCC、Go 1.26.5。本次使用 Rust 1.100.1、Go 1.26.5、x86_64-w64-mingw32；DLL 依赖见 THIRD-PARTY.md。把校验过的 libmpv-2.dll 放在工程根目录，或从测试版解压目录复制。使用 PowerShell，在本目录执行：
+Windows 构建需要 Rust stable（x86_64-pc-windows-gnu）、MinGW-w64 x64 GCC 和 Go 1.26.5。按 [第三方组件](THIRD-PARTY.md) 核对 libmpv-2.dll 的校验值后将其放到工程根目录。也可以使用 Windows 发行包中的同一文件。在本目录打开 PowerShell 运行以下命令。
 
 ```powershell
 rustup target add x86_64-pc-windows-gnu
@@ -76,7 +76,7 @@ LP_TEST_MEDIA="$PWD/short.mp4" LP_TEST_SUB=ass LP_TEST_PROXY=split go -C engine 
 
 开发测试服务支持环境变量 LP_SLOW_FIXTURE=1 模拟慢列表与图片，LP_SLOW_DETAIL=1 将详情延迟 2.1 秒，LP_SLOW_HOME=1 将首页接口延迟 3.1 秒。
 
-## 0.7.0 回归测试
+## 缓存、播放统计与网络回归测试
 
 附加测试覆盖长 Range 兼容回退、缓存冲突、严格分配额度、片源授权复用、切换线路取消阻塞、优选流量分类、追剧偏好和月度汇总。大文件专项只在显式启用时执行，请把 TMPDIR 指到支持稀疏文件且有充足空间的卷。测试只写页面标记，使用实际分配和回读逻辑。
 
@@ -94,22 +94,22 @@ Go 测试及 DLL 构建需开启 cgo，SQLite 由驱动直接编入 DLL。普通
 
 公网 Cloudflare 测试每轮可能消耗约 200 MB 样本流量。窗口测试可用短片和多个样例目录，依次检查选集、正常播完、末集退出、滚动位置恢复、播放中清理及统计更新。
 
-## 0.7.1 回归测试
+## 分段请求与节点识别
 
 `go -C engine test -race ./...` 覆盖未知 Emby、自适应分段、网盘长 Range、full 目录、显式旧版标记、跳转和跨域鉴权、首请求数、暂停释放和网盘退避。Windows 额外运行 `TestProfileAndHistoryFiles`，使用独立测试目录核对账号及订阅的加解密，并检查统计文件是否含有模拟令牌、订阅地址或代理密码。
 
-## 0.7.2 优选回归测试
+## Cloudflare 优选
 
 使用 `go -C engine test -race -count=1 -run 'Test(Edge|CFProxy|Pinned|DynamicEdge|DownloadRanking|MediaIsolation)'` 运行离线测试，覆盖 IPv4 候选抽样、握手丢失、HTTP 实际端口、域名证书、下载计时、错误网页、断流、限流、进度隔离、代理失败及流量预算。下载计时采用 Go 的虚拟测试时钟。模拟前八次下载失败后，必须继续补测并按带宽排出有效结果。
 
 在 Windows 的“网络与代理”中手动核对握手筛选、域名校验、逐个下载和进度提示。停止后可以使用已显示的结果。不要把测试机上得到的某个 IP 写成默认值。使用自定义文件时保持 HTTPS 与原始证书校验。
 
-## 0.7.3 首页与详情回归
+## 首页与详情
 
 Go 的 TestViewOrderOnEmbyAndMG 检查个人顺序、MG 原生顺序、新增库和无配置账号。Rust 的 shelves_ignore_completion_order_and_keep_click_targets 检查三行请求的六种完成顺序，含空库和点击目标。full_synopsis_preserves_all_paragraphs 覆盖长文、空白值和换行。界面验证时可以延迟第一行的响应，确认第二行先完成也不会排到第一行。在最小窗口 960 × 610 和默认窗口下测试简介弹窗，按 End 应能看到最后一行，Esc 应保留详情页和原滚动位置。
 
 
-## 0.7.5 Emby 章节与切集回归
+## Emby 章节与切集
 
 - 用 `luajit tools/fixture/chapters.lua` 验证播放窗口的章节、滚动、空列表、精确跳转、片头前剧情、片尾后彩蛋、只有一侧有标记、用户时长、续播、最后一集与电影。
 - 用 `go -C engine test -buildvcs=false -run TestChapter .` 核对选中版本、空数组、标准字段、预览图编号和设置持久化。4 次新播放只需要 4 次授权和 4 次初始视频 GET。

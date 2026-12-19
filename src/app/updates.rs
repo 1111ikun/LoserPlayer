@@ -116,10 +116,6 @@ fn handle(ui: &WindowUI, cmd: &str) {
                 }
             });
             u.set_current(env!("CARGO_PKG_VERSION").into());
-            u.set_file("".into());
-            u.set_notes("".into());
-            u.set_available(false);
-            u.set_ready(false);
             u.set_label("本地直连".into());
             ui.set_dialog("update".into());
             "check"
@@ -132,6 +128,11 @@ fn handle(ui: &WindowUI, cmd: &str) {
         _ => return,
     }
     .to_owned();
+    if kind == "check" {
+        u.set_notes("".into());
+        u.set_available(false);
+        u.set_ready(false);
+    }
     let ticket = SERIAL.fetch_add(1, Ordering::Relaxed);
     let q = edit(|s| {
         s.ticket = ticket;
@@ -145,7 +146,7 @@ fn handle(ui: &WindowUI, cmd: &str) {
         match kind.as_str() {
             "download" => "正在下载并校验安装包…",
             "install" => "正在准备更新，即将重启…",
-            _ => "正在检查 GitHub 发布版本…",
+            _ => "正在检查更新…",
         }
         .into(),
     );
@@ -192,13 +193,15 @@ fn handle(ui: &WindowUI, cmd: &str) {
             u.set_ready(kind == "download");
             u.set_label(text(&data, "Route").into());
             u.set_notes(text(&data, "Notes").into());
-            u.set_file(
-                format!("{}   ·   {}", text(&data, "Name"), size(num(&data, "Size"))).into(),
-            );
             u.set_status(if kind == "download" {
-                "签名和文件校验通过，可以安装。".into()
+                "更新已下载，可以安装。".into()
             } else if u.get_available() {
-                format!("发现新版本 {}", text(&data, "Version")).into()
+                format!(
+                    "发现新版本 {}   ·   {}",
+                    text(&data, "Version"),
+                    size(num(&data, "Size"))
+                )
+                .into()
             } else {
                 "已是最新版本".into()
             });

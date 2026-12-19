@@ -79,7 +79,7 @@ import kotlinx.coroutines.*
             Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")
             Heading("跳过与追剧")
             toggles.forEach{(k,t)->Toggle(t,flags[k]==true){flags[k]=it}}
-            Hint("明确章节优先。片头与片尾分别回退到下面的设置，续播不跳片头。")
+            Hint("优先使用影片标记的片头和片尾。缺少标记时使用以下设置，续播不跳片头。")
             numbers.chunked(2).forEachIndexed{index,pair->
                 if(index==2){
                     Heading("缓存与统计")

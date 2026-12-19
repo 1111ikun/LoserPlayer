@@ -152,7 +152,7 @@ export component WindowUI inherits Window {
     in property<string> ui-font: "WenQuanYi Zen Hei";
     default-font-family: root.ui-font;
     init => { Palette.color-scheme = ColorScheme.dark; }
-    title:"Loser Player   /   预览版 0.7.10";
+    title:"Loser Player";
     forward-focus:keys;
     keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape && TransferUI.visible {TransferUI.choose(-1);return accept;}if e.text==Key.Escape && root.dialog=="update" {UpdateUI.action("close");return accept;}if e.text==Key.Escape && root.dialog=="synopsis" {root.dialog="";return accept;}if e.text==Key.Escape && root.dialog=="network" {NetworkUI.action("close",0);return accept;}if e.text==Key.Escape && root.dialog=="playback" {root.configure("close");return accept;}if e.text==Key.Escape && root.dialog=="history" {root.dialog="";return accept;}if e.text==Key.Escape && root.drawer {root.close-detail();return accept;}if e.text==Key.Escape && root.dialog=="" && root.has-back {root.nav("back");return accept;}return reject;}}
     icon: @image-url("mark.svg");
@@ -310,21 +310,21 @@ export component WindowUI inherits Window {
             Action {x:216px; y:374px; width:104px; height:45px;label:"播放设置";enabled:!root.busy;tapped=>{root.configure("open");}}
             Action {x:34px; y:374px; width:172px; height:45px;label:"服务器与账号备份";enabled:!root.busy;tapped=>{root.manage("accounts",-1);}}
             Text {x:38px; y:443px; height:54px; text:"好戏，即刻开场。"; font-size:34px; font-weight:800; color:#f4f8f7;}
-            Label { x:40px; y:506px; height:22px; text:"LOSER   /   PLAYER      +      原画直放     05";font-size:12px;color:#a6c3bb; }
+            Label { x:40px; y:506px; height:22px; text:"原画播放    ·    多音轨    ·    多字幕";font-size:12px;color:#a6c3bb; }
         }
         form := Rectangle {
             x:529px; width:352px;
             Label { y:57px;height:20px; text:"连接媒体服务";color:#b7eb74;font-weight:600; }
             Text { x:0; y:85px; height:42px; text:"登录你的媒体库"; color:#f5f8fc; font-size:27px; font-weight:800; }
             Label {y:146px; height:22px; text:"服务器地址";}
-            addr := Field { y:175px; value <=> root.server;placeholder:"https://example.com/test";submit => {name.focus();}}
+            addr := Field { y:175px; value <=> root.server;placeholder:"输入完整地址，包含 http:// 或 https://";submit => {name.focus();}}
             Label {y:236px; height:22px; text:"用户名";}
             name := Field { y:264px; value <=> root.username;placeholder:"输入用户名";submit => {pass.focus();}}
             Label {y:324px; height:22px; text:"密码";}
             pass := Field { y:352px; value <=> root.password;secret:true;placeholder:"输入密码";submit => {root.login();}}
             CheckBox {y:406px;text:"在此电脑保存账号";checked<=>root.remember;}
             Action {y:448px; height:46px; strong:true;enabled:!root.busy;label:root.busy ? "连接中…" : "连接并登录";tapped => { root.login(); }}
-            Label {y:507px;height:62px;wrap:word-wrap;vertical-alignment:top;text:root.status == "" ? "支持反代子路径，不保存密码。" : root.status;
+            Label {y:507px;height:62px;wrap:word-wrap;vertical-alignment:top;text:root.status == "" ? "勾选后会保存登录状态，不保存密码。" : root.status;
                 color:root.status == "" ? #8fa0af : #ffb595;}
         }
     }
@@ -567,11 +567,11 @@ export component WindowUI inherits Window {
                     }
                     if root.has-run: Rectangle{
                         height:263px;background:#191d20;border-radius:10px;
-                        Label{x:22px;y:14px;height:30px;font-size:18px;font-weight:700;color:white;text:root.playing?"实时播放指标":"上次播放指标";}
+                        Label{x:22px;y:14px;height:30px;font-size:18px;font-weight:700;color:white;text:root.playing?"播放信息":"上次播放信息";}
                         Label{x:parent.width - 598px;y:14px;width:570px;height:30px;text:root.cache-summary;color:#8ae595;horizontal-alignment:right;}
                         for m[i] in root.metrics: Meter{
                             x:22px+floor(i/6)*(parent.width - 18px)/3;y:57px+mod(i,6)*32px;width:(parent.width - 124px)/3;
-                            name:["播放信息","视频首字节","播放就绪（近似）","文件大小","已接收","有效流量","重复流量","缓存回读","视频 GET / 302","下载速度","缓冲时长","当前 Range","入口跳转","等待连接","尾段响应 / 读完","播放线路","线路流量","上次缓存回读"][i];
+                            name:["播放授权","视频首字节","起播用时","文件大小","已接收","有效流量","重复流量","缓存读取","请求 / 跳转","下载速度","缓冲时长","读取范围","入口跳转","等待连接","尾段响应 / 读取","播放线路","线路流量","上次缓存读取"][i];
                             number:m;accent:i==2||i==6;
                         }
                     }
@@ -709,7 +709,7 @@ export component WindowUI inherits Window {
             if root.dialog=="add": Rectangle{
                 x:32px;y:84px;width:parent.width - 64px;height:310px;
                 Label{y:0;height:23px;text:"服务器地址";}
-                Field{y:28px;value<=>root.server;placeholder:"https://example.com/test";submit=>{alias-field.focus();}}
+                Field{y:28px;value<=>root.server;placeholder:"输入完整地址，包含 http:// 或 https://";submit=>{alias-field.focus();}}
                 Label{y:92px;height:23px;text:"备注名称（可选）";}
                 alias-field:=Field{y:120px;value<=>root.alias;placeholder:"例如 家里的媒体库";submit=>{add-user.focus();}}
                 Label{y:184px;height:23px;text:"用户名";}

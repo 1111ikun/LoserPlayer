@@ -23,7 +23,7 @@ func releaseFixture(t *testing.T, name string, payload []byte) (ed25519.PublicKe
 		t.Fatal(err)
 	}
 	row := releaseFile{Name: name, Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
-	desc := releaseDescription{RepositoryID: releasesRepoID, Version: "0.10.0", Files: map[string]releaseFile{"Windows": row, "Android Mobile": row, "Android TV": row}}
+	desc := releaseDescription{RepositoryID: releasesRepoID, Version: "0.10.0", Notes: "更新内容", Files: map[string]releaseFile{"Windows": row, "Android Mobile": row, "Android TV": row}}
 	b, err := json.Marshal(desc)
 	if err != nil {
 		t.Fatal(err)
@@ -73,12 +73,12 @@ func TestReleaseSelection(t *testing.T) {
 		pub, b := releaseFixture(t, name, []byte("payload"))
 		for client := range names {
 			out, e := readRelease(b, pub, client, "0.9.9")
-			if (e == nil) != (platform == client) || out.Available != (platform == client) {
+			if (e == nil) != (platform == client) || out.Available != (platform == client) || (out.Notes != "") != out.Available {
 				t.Fatal(platform, client, out, e)
 			}
 		}
 		for _, old := range []string{"0.10.0", "0.10.1", "2.0.0"} {
-			if o, e := readRelease(b, pub, platform, old); e != nil || o.Available {
+			if o, e := readRelease(b, pub, platform, old); e != nil || o.Available || o.Notes != "" {
 				t.Fatal("downgrade", e)
 			}
 		}
@@ -101,6 +101,16 @@ func TestReleaseSelection(t *testing.T) {
 		}
 	}
 }
+func TestStablePackages(t *testing.T) {
+	for platform, suffix := range map[string]string{
+		"Windows": "win-x64.zip", "Android Mobile": "android-mobile.apk", "Android TV": "android-tv.apk",
+	} {
+		if !releaseMatch("LoserPlayer-"+version+"-"+suffix, platform, version) {
+			t.Errorf("cannot update %s", platform)
+		}
+	}
+}
+
 func TestReleaseDownload(t *testing.T) {
 	const name = "LoserPlayer-0.10.0-win-x64.zip"
 	const good = "valid package"

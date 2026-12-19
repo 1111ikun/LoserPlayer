@@ -102,7 +102,7 @@ component EdgeTab inherits Rectangle {
     Action{x:0;y:0;width:107px;height:39px;label:"页面域名";active:!root.video;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("target",0);}}
     Action{x:115px;y:0;width:107px;height:39px;label:"播放域名";active:root.video;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("target",1);}}
     if !root.video: Label{x:238px;y:0;height:39px;width:parent.width - 368px;text:NetworkUI.origin;color:#d2dfe6;font-size:15px;}
-    if root.video: Field{x:235px;y:0;height:39px;width:parent.width - 365px;placeholder:"https://video.example.com";enabled:!NetworkUI.busy;value<=>NetworkUI.video-url;edited=>{NetworkUI.action("edit-host",0);}}
+    if root.video: Field{x:235px;y:0;height:39px;width:parent.width - 365px;placeholder:"播放地址（含协议和域名）";enabled:!NetworkUI.busy;value<=>NetworkUI.video-url;edited=>{NetworkUI.action("edit-host",0);}}
     Action{x:parent.width - 119px;y:0;width:119px;height:39px;label:"开始优选";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("edges",0);}}
     property<bool> direct: root.video ? (NetworkUI.video-id=="direct" || (NetworkUI.video-id=="" && NetworkUI.page-id=="")) : NetworkUI.page-id=="";
     Label{x:0;y:49px;height:35px;width:root.pin==""?354px:249px;color:root.pin==""?#aabaca:#89dc9c;
@@ -162,7 +162,7 @@ export component NetworkDialog inherits Rectangle {
         if NetworkUI.tab==-1: Rectangle{x:50px;y:155px;width:parent.width - 100px;height:180px;
             Label{x:0;y:0;height:37px;font-size:20px;font-weight:700;color:#e4ecf4;text:"为哪台服务器设置网络？";}
             Label{y:46px;height:24px;text:"请输入服务器根地址，稍后在登录页填写账号和密码。";}
-            Field{x:0;y:89px;height:46px;width:parent.width - 131px;enabled:!NetworkUI.busy;value<=>NetworkUI.server;placeholder:"https://media.example.com";submit=>{NetworkUI.action("get",0);}}
+            Field{x:0;y:89px;height:46px;width:parent.width - 131px;enabled:!NetworkUI.busy;value<=>NetworkUI.server;placeholder:"输入完整服务器地址";submit=>{NetworkUI.action("get",0);}}
             Action{x:parent.width - 118px;y:89px;height:46px;width:118px;label:"继续";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("get",0);}}
         }
         if NetworkUI.tab>=0 && NetworkUI.tab<3: Rectangle{x:28px;y:78px;width:parent.width - 56px;height:46px;background:#0f171e;border-radius:10px;

@@ -124,12 +124,16 @@ func readRelease(b []byte, pub ed25519.PublicKey, platform, current string) (rel
 	if !releaseMatch(file.Name, platform, desc.Version) || file.Size <= 0 || file.Size > maxReleaseBytes || e != nil || len(sum) != sha256.Size {
 		return out, errors.New("没有适用于当前设备的有效安装包")
 	}
-	out = releaseInfo{releaseFile: file, Current: current, Version: desc.Version, Notes: desc.Notes}
+	out = releaseInfo{releaseFile: file, Current: current, Version: desc.Version}
 	for i := range next {
 		if next[i] != now[i] {
 			out.Available = next[i] > now[i]
 			break
 		}
+	}
+	// Notes belong to the offered update, never to the installed version.
+	if out.Available {
+		out.Notes = strings.TrimSpace(desc.Notes)
 	}
 	return out, nil
 }
@@ -202,7 +206,7 @@ func updateCommand(q command) (any, error) {
 		return info, nil
 	}
 	if !info.Available || q.ID != info.SHA256 {
-		return nil, errors.New("发布版本已变更，请重新检查更新")
+		return nil, errors.New("可用版本已变化，请重新检查更新")
 	}
 	dir, e := updateFolder()
 	if e != nil {
@@ -278,7 +282,7 @@ func releaseGet(ctx context.Context, c *http.Client, link string) (*http.Respons
 	if r.StatusCode != http.StatusOK {
 		r.Body.Close()
 		if r.StatusCode == 404 {
-			return nil, errors.New("未找到公开发布的更新文件（HTTP 404）")
+			return nil, errors.New("暂时找不到更新文件，请稍后重试")
 		}
 		return nil, fmt.Errorf("更新服务返回 HTTP %d", r.StatusCode)
 	}

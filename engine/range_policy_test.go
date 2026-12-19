@@ -21,7 +21,7 @@ func TestPerPlaybackRangePolicies(t *testing.T) {
 		{"stream-node-primary", "", "", []string{"bytes=0-1048575", "bytes=1048576-9437183", "bytes=9437184-32505855", "bytes=32505856-66060287"}, "本地节点"},
 		{"stream-node-secondary", "", "", []string{"bytes=0-536870911"}, "网盘"},
 		{"", "local", "", []string{"bytes=0-1048575", "bytes=1048576-9437183"}, "本地节点"},
-		{"", "cloud", "full", []string{"bytes=0-134217727"}, "网盘 full"},
+		{"", "cloud", "full", []string{"bytes=0-134217727"}, "网盘节点 · 128 MiB"},
 		{"", "cloud", "off", []string{"bytes=0-536870911"}, "网盘"},
 		{"", "", "", []string{"bytes=0-1048575", "bytes=1048576-9437183"}, "通用 Emby"},
 	} {
@@ -110,7 +110,7 @@ func TestLegacyURLNotHost(t *testing.T) {
 	}
 }
 func TestLegacyQueryBeatsCloudHeader(t *testing.T) {
-	for _, q := range []struct{ tag, want, label string }{{"legacy-cloud", "bytes=0-536870911", "旧版网盘"}, {"legacy-local", "bytes=0-1048575", "旧版本地"}} {
+	for _, q := range []struct{ tag, want, label string }{{"legacy-cloud", "bytes=0-536870911", "网盘节点"}, {"legacy-local", "bytes=0-1048575", "本地节点"}} {
 		var n atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/stream" {

@@ -7,7 +7,6 @@ export global UpdateUI {
     in-out property<string> label;
     in-out property<string> status;
     in-out property<string> notes;
-    in-out property<string> file;
     in-out property<string> step;
     in-out property<string> size;
     in-out property<float> progress;
@@ -52,10 +51,11 @@ export component TransferPicker inherits Rectangle {
 
 export component UpdateDialog inherits Rectangle {
     property<bool> busy: UpdateUI.step!="";
+    property<bool> show-notes: UpdateUI.available && UpdateUI.notes!="";
     background:#05090ed6;
     TouchArea{}
     Rectangle {
-        width:614px;height:457px;background:#161e25;border-radius:18px;border-width:1px;border-color:#35434e;
+        width:614px;height:root.show-notes ? 432px : 330px;background:#161e25;border-radius:18px;border-width:1px;border-color:#35434e;
         Image{x:28px;y:30px;width:28px;height:28px;source:@image-url("update.svg");colorize:#a8ed95;}
         Label{x:70px;y:23px;width:300px;height:42px;text:"播放器更新";color:#f1f7f8;font-size:23px;font-weight:700;}
         Round{x:552px;y:25px;enabled:UpdateUI.step!="install";icon:@image-url("close.svg");hit=>{UpdateUI.action("close");}}
@@ -65,21 +65,20 @@ export component UpdateDialog inherits Rectangle {
             Label{x:parent.width - 22px;width:20px;text:"›";font-size:20px;color:#b0ecad;}
             pick:=TouchArea{enabled:!root.busy;mouse-cursor:pointer;clicked=>{UpdateUI.action("route");}}
         }
-        Rectangle{x:28px;y:126px;width:558px;height:199px;background:#10171e;border-radius:11px;
+        Rectangle{x:28px;y:126px;width:558px;height:parent.height - 258px;background:#10171e;border-radius:11px;
             Label{x:19px;y:9px;width:520px;height:53px;text:UpdateUI.status;wrap:word-wrap;font-weight:600;font-size:16px;color:UpdateUI.failed?#ffb995:#c4f4b9;}
-            Label{x:19px;y:61px;width:520px;height:26px;text:UpdateUI.file;}
-            ScrollView{x:19px;y:94px;width:521px;height:91px;horizontal-scrollbar-policy:always-off;
+            if root.show-notes: ScrollView{x:19px;y:63px;width:521px;height:95px;horizontal-scrollbar-policy:always-off;
                 content-width:self.visible-width;content-height:max(self.visible-height,notes.preferred-height);
                 notes:=Text{width:488px;height:self.preferred-height;text:UpdateUI.notes;wrap:word-wrap;font-size:14px;color:#abbaca;line-height-factor:1.28;}
             }
         }
-        if UpdateUI.step=="download": Rectangle{x:29px;y:347px;width:385px;height:7px;border-radius:4px;background:#33414a;
+        if UpdateUI.step=="download": Rectangle{x:29px;y:parent.height - 110px;width:385px;height:7px;border-radius:4px;background:#33414a;
             Rectangle{x:0;width:parent.width*UpdateUI.progress;border-radius:4px;background:#a0e88b;}
         }
-        Label{x:29px;y:331px;width:556px;height:40px;horizontal-alignment:UpdateUI.step=="download"?right:left;
-            text:UpdateUI.step=="download"?UpdateUI.size:"通过 GitHub Releases 更新，保留账号、设置与视频缓存。";}
-        Action{x:28px;y:386px;width:116px;height:43px;enabled:UpdateUI.step!="install";label:root.busy?"取消更新":"关闭";tapped=>{UpdateUI.action(root.busy?"cancel":"close");}}
-        Action{x:UpdateUI.available?291px:444px;y:386px;width:142px;height:43px;enabled:!root.busy;strong:!UpdateUI.available;label:"检查更新";tapped=>{UpdateUI.action("check");}}
-        if UpdateUI.available: Action{x:444px;y:386px;width:142px;height:43px;enabled:!root.busy;strong:true;label:UpdateUI.ready?"安装并重启":"下载更新";tapped=>{UpdateUI.action(UpdateUI.ready?"install":"download");}}
+        Label{x:29px;y:parent.height - 126px;width:556px;height:40px;horizontal-alignment:UpdateUI.step=="download"?right:left;
+            text:UpdateUI.step=="download"?UpdateUI.size:"更新后将保留账号、设置和视频缓存。";}
+        Action{x:28px;y:parent.height - 71px;width:116px;height:43px;enabled:UpdateUI.step!="install";label:root.busy?"取消更新":"关闭";tapped=>{UpdateUI.action(root.busy?"cancel":"close");}}
+        Action{x:UpdateUI.available?291px:444px;y:parent.height - 71px;width:142px;height:43px;enabled:!root.busy;strong:!UpdateUI.available;label:"检查更新";tapped=>{UpdateUI.action("check");}}
+        if UpdateUI.available: Action{x:444px;y:parent.height - 71px;width:142px;height:43px;enabled:!root.busy;strong:true;label:UpdateUI.ready?"安装并重启":"下载更新";tapped=>{UpdateUI.action(UpdateUI.ready?"install":"download");}}
     }
 }

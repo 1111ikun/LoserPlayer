@@ -1,21 +1,23 @@
-# Loser Player 安卓内测版 0.7.10-alpha6
+# Loser Player 安卓使用指南
+
+从 [发布页](https://github.com/1111ikun/LoserPlayer/releases/latest) 下载安装包。
 
 ## 选择安装包
 
 | 设备 | 安装文件 | 平台 |
 | --- | --- | --- |
-| 手机、平板 | `LoserPlayer-0.7.10-alpha6-android-mobile.apk` | Android 7.0 起，ARM64 |
-| Android TV、电视盒子 | `LoserPlayer-0.7.10-alpha6-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
+| 手机、平板 | `LoserPlayer-1.0.0-android-mobile.apk` | Android 7.0 起，ARM64 |
+| Android TV、电视盒子 | `LoserPlayer-1.0.0-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
 
 两个应用的包名分别是 `dev.loser.player.mobile` 和 `dev.loser.player.tv`，可以共存，各自保存配置和进度统计。包内没有预置服务器或账户。首次登录请填写原版 Emby 或 MG 的服务地址、用户名和密码。推荐使用 HTTPS。如果填写 HTTP，登录页会要求确认明文传输的风险。
 
-开启“在本机保存登录”后，启动时优先用上次服务器、用户 ID 和令牌恢复身份。服务端要求重新验证时再输入密码。主动退出登录会移除本机的当前账号。手机和 TV 的 UA 分别为 `LoserPlayer/0.7.10 (Android Mobile)` 和 `LoserPlayer/0.7.10 (Android TV)`。
+开启“在本机保存登录”后，启动时优先用上次服务器、用户 ID 和令牌恢复身份。服务端要求重新验证时再输入密码。主动退出登录会移除本机的当前账号。
 
 ## 播放器更新
 
 在登录页点“检查更新”，或进入“我的 → 播放器更新”。进入页面时直连 GitHub 检查发布版本，失败时可以改用 CF 优选或已有节点。线路只在这次更新中生效。选择 CF 优选时，第三方 `gh-proxy.com` 能看到网络地址及公开发布路径，不会收到订阅地址、播放链接或登录数据。
 
-选择“下载更新”后可查看进度或取消。应用会核对发布签名、SHA-256、手机或电视包名、版本编号和 APK 签名。点“安装更新”后由 Android 系统确认。首次可能要在系统设置允许此来源，返回后再次点击安装。部分电视限制第三方安装，可通过设备允许的安装渠道手动安装同一签名的包。旧版首次需要手动升级。
+选择“下载更新”后可查看进度或取消。应用会核对发布签名、SHA-256、手机或电视包名、版本编号和 APK 签名。点“安装更新”后由 Android 系统确认。首次可能要在系统设置允许此来源，返回后再次点击安装。部分电视限制第三方安装，可通过设备允许的安装渠道手动安装同一签名的包。
 
 ## 开始播放
 
@@ -26,7 +28,7 @@
 - 首页“继续观看”显示剧名和季集号。媒体库显示服务器配置的封面。进入剧集会默认展开普通季，可以左右滑动选集。“全部”提供竖向网格，按需每批最多 20 集。用正序或倒序切换方向，播放中的“选集”侧栏也能换季和倒序。
 - 点选某一集，在下方选版本、音轨和字幕。可以自动选择、指定内封或外挂字幕，也可以关闭字幕。再次点选当前集可打开该集详情。码率先读服务端数据，缺失时以大小和时长估算并标记“约”。
 - 手机轻触画面显示控制栏，中央可暂停、前进和后退。绿色是播放进度，浅蓝是已缓冲区间，刻度是章节。拖动时预览时间，松手才跳转。缓存时间包含播放器队列及磁盘上连续可读的部分，后者使用平均码率换算，遇到可变码率会有偏差。
-- 升级保留旧设置。如果之前指定了 mpv，想优先硬解可在“我的 → 播放设置”中选“自动”，关闭“兼容内核使用软件解码”和“兼容内核转换为 SDR”，保存设置。也可以直接选择“系统 Exo”。
+- 优先硬解时，可在“我的 → 播放设置”中选“自动”，关闭“兼容内核使用软件解码”和“兼容内核转换为 SDR”，保存设置。也可以直接选择“系统 Exo”。
 
 ## 杜比视界与硬件解码
 
@@ -52,7 +54,7 @@
 
 ## 请求分段
 
-本地节点与未标记的 Emby 冷启动通常先请求 1 MiB，MKV 为 4 MiB。大文件连续读取成功后，按总大小和码率逐步增加分段，最大 512 MiB。拖动跳转后缩小分段，已缓存区域不重复填充。旧版分流仍按显式标记选择策略。网盘非 full 使用最多 512 MiB 的长 Range，明确标记 full 的节点最多 128 MiB。没有文件大小提示时第一次请求也有上限。实际读取量取决于缓存目标和播放行为。
+本地节点与未标记的 Emby 冷启动通常先请求 1 MiB，MKV 为 4 MiB。大文件连续读取成功后，按总大小和码率逐步增加分段，最大 512 MiB。拖动跳转后缩小分段，已缓存区域不重复填充。网盘非 full 使用最多 512 MiB 的长 Range，明确标记 full 的节点最多 128 MiB。没有文件大小提示时第一次请求也有上限。实际读取量取决于缓存目标和播放行为。
 
 ## 数据和网络
 
@@ -79,13 +81,6 @@ bash build-native.sh arm64-v8a armeabi-v7a
 
 脚本先编译 Go 网络、缓存和统计引擎，再校验两套 ARM 依赖包的 SHA-256 并构建 JNI 和渲染层。仅执行 Gradle 不会重编原生库。首次构建需下载依赖。无签名 APK 在 `app/build/outputs/apk/{mobile,tv}/release/`。本地调试可改用 `:app:assembleMobileDebug` 和 `:app:assembleTvDebug`。模拟器可先执行 `bash build-native.sh x86_64`，再为调试任务加 `-PtestX86`，此脚本的 x86_64 默认只构建 Exo 路径。
 
-本次 APK 由同一把独立内测密钥签名。源码包不包含签名材料、服务器数据或预编译的原生库。自行签名会改变证书，直接覆盖已安装版本需使用相同签名。内测证书 SHA-256 为 `79bc9a4199fae45748c980589735d2cffc6c9229d1fc396f13cf42a9fc165628`。
+手机和电视安装包使用同一签名证书。源码包不包含签名材料、服务器数据或预编译的原生库。自行签名会改变证书，直接覆盖已安装版本需使用相同签名。发布证书 SHA-256 为 `79bc9a4199fae45748c980589735d2cffc6c9229d1fc396f13cf42a9fc165628`。
 
-播放器使用 [Media3 的自定义数据源](https://developer.android.com/media/media3/exoplayer/customization) 和 libmpv 的流回调接入同一套本地引擎。ARM 的 libmpv、FFmpeg 及相关依赖取自 [LinPlayer 的 libmpv-android-4 构建](https://github.com/zzzwannasleep/LinPlayer/releases/tag/libmpv-android-4)。Exo 音频扩展为 [Jellyfin Media3 FFmpeg](https://github.com/jellyfin/jellyfin-androidx-media)。组件出处和许可文本在 `app/src/main/assets/`。此版本供内部体验，尚未整理公开分发所需的全部第三方对应源码。
-
-## 验证范围
-
-- 本版共享引擎使用本地测试服务验证 HTTP、HTTPS 混合播放、带签名的地址、跳转、续播和字幕下载。下列界面测试来自前一版，本次沿用相同界面。
-
-- Android 14 x86_64 模拟器和本地模拟服务器测试了自动恢复、订阅导入、节点测试、线路自动保存、TV 轮播与详情、手机亮度和音量手势、Exo 字幕切换及部分缓存续播。
-- 发行包面向 ARM，使用内测签名。模拟器采用单独的 x86_64 测试版 mpv。ARM 手机、电视、4K 与原生杜比视界输出仍需要实机验证。模拟器上快速滚动仍有掉帧，首帧受网络、缓存覆盖和解码能力影响。
+播放器使用 [Media3 的自定义数据源](https://developer.android.com/media/media3/exoplayer/customization) 和 libmpv 的流回调接入同一套本地引擎。ARM 的 libmpv、FFmpeg 及相关依赖取自 [LinPlayer 的 libmpv-android-4 构建](https://github.com/zzzwannasleep/LinPlayer/releases/tag/libmpv-android-4)。Exo 音频扩展为 [Jellyfin Media3 FFmpeg](https://github.com/jellyfin/jellyfin-androidx-media)。组件出处和许可文本在 `app/src/main/assets/`。上述依赖的对应源码需从各上游项目获取，客户端源码包未包含全部第三方源码。

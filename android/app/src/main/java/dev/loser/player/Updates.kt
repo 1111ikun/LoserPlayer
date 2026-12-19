@@ -103,10 +103,11 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
         stopping=false
         progress=0
         error=""
+        if(kind=="check")info=json()
         note=when(kind){
             "download"->"正在下载并校验安装包…"
             "install"->"正在验证安装签名…"
-            else->"正在检查 GitHub 发布版本…"
+            else->"正在检查更新…"
         }
         scope.launch{
             try{
@@ -124,7 +125,7 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
                 }else{
                     info=result
                     note=when {
-                        kind=="download"->"安装包校验通过，可以安装。"
+                        kind=="download"->"更新已下载，可以安装。"
                         info.b("Available")->"发现新版本 "+info.s("Version")
                         else->"已是最新版本"
                     }
@@ -167,8 +168,7 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
                 LinearProgressIndicator(progress={ (progress.toFloat()/size).coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
                 Hint(bytes(progress)+" / "+bytes(size))
             }else if(busy!="")LinearProgressIndicator(Modifier.fillMaxWidth())
-            if(info.b("Available"))Hint(info.s("Name")+"  ·  "+bytes(info.n("Size")))
-            Hint(info.s("Notes"))
+            if(info.b("Available"))Hint(info.s("Notes"))
         }
         if(busy!=""){
             if(busy!="install")Pill(if(stopping)"正在取消…" else "取消"){stop()}
@@ -182,6 +182,6 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
                 Pill("线路  ·  "+route.name+"   ›",true){select=true}
             }
         }
-        Hint("仅影响本次播放器更新。下载后会校验文件和签名，安装需在系统界面确认。")
+        Hint("所选线路仅用于本次更新。安装前会验证签名，并由你确认安装。")
     }
 }

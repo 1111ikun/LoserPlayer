@@ -228,7 +228,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                 item{
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                         if(video){
-                            Field("播放域名，例如 https://video.example.com",draft){if(busy!="edges"){draft=it;results=emptyList()}}
+                            Field("播放地址（含协议和域名）",draft){if(busy!="edges"){draft=it;results=emptyList()}}
                             Strip{
                                 if(model.s("Last").isNotEmpty())Pill("使用上次播放源"){origin(model.s("Last"))}
                                 Pill("使用页面域名"){origin(model.s("Origin"))}
