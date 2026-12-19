@@ -1,0 +1,340 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package dev.loser.player
+
+import android.content.Context
+import android.net.Uri
+import android.app.ActivityManager
+import android.os.SystemClock
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import android.view.SurfaceView
+import androidx.media3.common.*
+import androidx.media3.common.text.CueGroup
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.Subtitle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.media3.datasource.*
+import androidx.media3.exoplayer.*
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.SubtitleView
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+
+// No loopback service. ExoPlayer and libmpv operate on the same authorized
+// playback session, with 64-bit offsets all the way to the Go disk cache.
+internal fun containerOrder(group:String,format:String?):Int =
+    group.substringAfterLast(':').toIntOrNull()
+        ?:format?.substringAfterLast(':')?.toIntOrNull()?:Int.MAX_VALUE
+
+internal class EngineSource(private val key:Long,private val size:Long):BaseDataSource(false){
+    private var address:Uri?=null
+    private var pos=0L
+    private var left=0L
+    private val buffer=ByteBuffer.allocateDirect(128*1024)
+    override fun getUri()=address
+    override fun open(spec:DataSpec):Long {
+        require(spec.uri.scheme=="lpmedia")
+        transferInitializing(spec)
+        if(spec.position !in 0..size)throw IOException("超出文件范围")
+        buffer.limit(0)
+        address=spec.uri;pos=spec.position
+        left=if(spec.length==C.LENGTH_UNSET.toLong())size-pos else minOf(size-pos,spec.length)
+        transferStarted(spec)
+        return left
+    }
+    override fun read(b:ByteArray,start:Int,length:Int):Int {
+        if(length==0)return 0
+        if(left<=0)return C.RESULT_END_OF_INPUT
+        // Matroska emits many small reads (sometimes 1 byte per call). Batch JNI
+        // crossings without fetching past this DataSpec or retaining data after seek.
+        if(!buffer.hasRemaining()){
+            buffer.clear()
+            val received=Native.read(key,pos,buffer,minOf(buffer.capacity().toLong(),left).toInt())
+            if(received<0)throw IOException("视频读取中断")
+            if(received==0)return C.RESULT_END_OF_INPUT
+            buffer.limit(received)
+        }
+        val n=minOf(buffer.remaining(),length)
+        buffer.get(b,start,n);pos+=n;left-=n;bytesTransferred(n)
+        return n
+    }
+    override fun close(){if(address!=null){address=null;transferEnded()}}
+}
+
+internal class Backend(private val ctx:Context,private val view:SurfaceView,private val aspect:AspectRatioFrameLayout,
+    private val subtitles:SubtitleView, val data:Json, val mpv:Boolean,start:Long, speed:Float, paused:Boolean, forceBase:Boolean,blocked:String){
+    var pos=start
+    var total=data.n("Duration")/10000
+    var ahead=0.0
+    var loaded=false
+    var buffering=true
+    var ended=false
+    var error=""
+    var decoderFailure=false
+    var videoFailure=false
+    var videoName=""
+    var audioName=""
+    var dropped=0
+    var forward=0L
+    var firstFrame=false
+    var codecName=""
+    val route=VideoRoute(view.display,forceBase,blocked)
+    private var lastInfo=0L
+    private var readySince=0L
+    private var released=false
+    var embedded=emptyList<Chapter>()
+    private var handle=0L
+    private var exo:ExoPlayer?=null
+    private val key=data.n("Key")
+    private val size=data.n("Size")
+    private var sidecar:Subtitle?=null
+    private var cueIndex=Int.MIN_VALUE
+    private val renderText=Runnable{refreshText()}
+    private var sentTrackDefaults=false
+    private val url=Uri.parse("lpmedia://video/stream."+when(data.s("Container").lowercase()){
+        "mkv","matroska"->"mkv"
+        "mp4","mov","m4v"->"mp4"
+        else->"bin"
+    })
+    init{
+        if(mpv){
+            aspect.setAspectRatio(0f)
+            handle=Native.create(view.holder.surface,view.width,view.height,key,size,start,data.b("Software"),data.b("SDR"))
+            check(handle!=0L){"兼容内核初始化失败"}
+            speed(speed);pause(paused)
+        }else{
+            val factory=DataSource.Factory {EngineSource(key,size)}
+            val sources=DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx,factory),route.extractors)
+            val ram=ctx.getSystemService(ActivityManager::class.java).memoryClass
+            val target=(ram/5).coerceIn(12,48)*1024*1024
+            val load=DefaultLoadControl.Builder().setBufferDurationsMs(6000,20000,650,1800).setTargetBufferBytes(target).build()
+            val player=ExoPlayer.Builder(ctx,SystemRenderers(ctx,route)).setMediaSourceFactory(sources).setLoadControl(load).build()
+            exo=player
+            player.addAnalyticsListener(object:AnalyticsListener{
+                override fun onVideoDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){
+                    codecName=decoderName
+                    val info=runCatching{
+                        sequenceOf(player.videoFormat?.sampleMimeType,MimeTypes.VIDEO_H265,MimeTypes.VIDEO_DOLBY_VISION)
+                            .filterNotNull().distinct().flatMap{MediaCodecUtil.getDecoderInfos(it,false,false).asSequence()}.firstOrNull{it.name==decoderName}
+                    }.getOrNull()
+                    val kind=when {info?.hardwareAccelerated==true->"硬解";info?.softwareOnly==true->"软解";else->"系统解码"}
+                    videoName="$kind · $decoderName"+if(route.profile>0 && info?.mimeType==MimeTypes.VIDEO_H265)" · HEVC" else ""
+                }
+                override fun onAudioDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){audioName=decoderName}
+                override fun onDroppedVideoFrames(eventTime:AnalyticsListener.EventTime,droppedFrames:Int,elapsedMs:Long){dropped+=droppedFrames}
+                override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long){firstFrame=true}
+            })
+            player.addListener(object:Player.Listener{
+                override fun onPlayerError(failure:PlaybackException){
+                    decoderFailure=failure.errorCode in 3000..5999 || failure.errorCode==PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK
+                    videoFailure=failure.errorCode in 4000..4999 && (failure as? ExoPlaybackException)?.rendererFormat?.sampleMimeType?.let{MimeTypes.isVideo(it)}!=false
+                    error="Exo · "+failure.errorCodeName
+                }
+                override fun onVideoSizeChanged(videoSize:VideoSize){
+                    if(videoSize.height>0)aspect.setAspectRatio(videoSize.width*videoSize.pixelWidthHeightRatio/videoSize.height)
+                }
+                override fun onIsPlayingChanged(isPlaying:Boolean){refreshText()}
+                override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int){refreshText()}
+                override fun onPlaybackParametersChanged(playbackParameters:PlaybackParameters){refreshText()}
+                override fun onCues(group:CueGroup){if(!released && sidecar==null)subtitles.setCues(group.cues)}
+                override fun onTracksChanged(tracks:Tracks){
+                    if(released)return
+                    if(tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO,true)){
+                        decoderFailure=true;videoFailure=true;error="Exo 不支持当前视频格式"
+                        return
+                    }
+                    if(tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO,true)){
+                        decoderFailure=true;error="Exo 不支持当前音轨"
+                        return
+                    }
+                    if(!sentTrackDefaults && tracks.groups.isNotEmpty()){
+                        sentTrackDefaults=true
+                        if(data.n("Audio")>0 && !track(false,data.n("Audio").toInt())){
+                            decoderFailure=true;error="Exo 无法选择指定的音轨"
+                        }
+                        val sub=data.n("Subtitle").toInt()
+                        if((sub>0 || sub == -1) && !track(true,sub)){
+                            decoderFailure=true;error="Exo 无法显示指定的字幕"
+                        }
+                    }
+                }
+            })
+            player.setVideoSurfaceView(view)
+            player.setMediaItem(MediaItem.fromUri(url),start)
+            player.setPlaybackSpeed(speed)
+            player.playWhenReady=!paused
+            player.prepare()
+        }
+    }
+    private fun prop(key:String)=if(handle==0L)"" else Native.property(handle,key)?.toString(Charsets.UTF_8).orEmpty()
+    private fun seconds(key:String)=prop(key).toDoubleOrNull()?.takeIf{it.isFinite()}
+    private fun cmd(vararg args:String){if(handle!=0L) Native.command(handle,Array(args.size){args[it].toByteArray()})}
+    fun dimensions(w:Int,h:Int){if(w>0 && h>0)cmd("redraw")}
+    fun tick(){
+        exo?.let{p->
+            pos=p.currentPosition.coerceAtLeast(0)
+            if(p.duration>0)total=p.duration
+            ahead=p.totalBufferedDuration/1000.0
+            buffering=p.playbackState==Player.STATE_BUFFERING
+            if(p.playbackState==Player.STATE_READY){
+                if(readySince==0L)readySince=SystemClock.elapsedRealtime()
+                if(!p.currentTracks.containsType(C.TRACK_TYPE_VIDEO) || firstFrame)loaded=true
+                else if(SystemClock.elapsedRealtime()-readySince>6000){
+                    decoderFailure=true;videoFailure=true;error="Exo 未能渲染首帧"
+                }
+            }else readySince=0
+            dropped=maxOf(dropped,p.videoDecoderCounters?.droppedBufferCount?:0)
+            if(p.playbackState==Player.STATE_ENDED)ended=true
+        }
+        if(handle==0L)return
+        val flags=Native.events(handle)
+        if(flags and 8!=0){decoderFailure=true;error="兼容播放失败，无法解码此文件";return}
+        if(flags and 4!=0)ended=true
+        if(flags and 1!=0){
+            if(!data.b("Software") && prop("current-tracks/video/dolby-vision-profile")=="5")cmd("set","hwdec","no")
+            val count=(prop("chapter-list/count").toIntOrNull()?:0).coerceIn(0,2048)
+            embedded=(0 until count).mapNotNull{i->
+                seconds("chapter-list/$i/time")?.let{Chapter(Math.round(it*1000),prop("chapter-list/$i/title").trim())}
+            }
+            val a=data.n("Audio").toInt()
+            val s=data.n("Subtitle").toInt()
+            if(a>0)track(false,a)
+            if(s>0||s == -1)track(true,s)
+            cmd("set","audio-delay",data.s("AudioDelay").ifBlank{"0"})
+            cmd("set","sub-delay",data.s("SubDelay").ifBlank{"0"})
+        }
+        if(flags and 2!=0){loaded=true;firstFrame=true}
+        if(loaded){
+            seconds("time-pos")?.let{pos=(it*1000).toLong().coerceAtLeast(0)}
+            seconds("duration")?.let{if(it>0) total=(it*1000).toLong()}
+            ahead=seconds("demuxer-cache-duration")?:0.0
+            val now=SystemClock.elapsedRealtime()
+            if(now-lastInfo>=1000){
+                lastInfo=now
+                val hw=prop("hwdec-current")
+                val kind=when(hw){"no"->"软解";""->"mpv";else->"硬解 · $hw"}
+                videoName=kind+" · "+prop("video-codec").ifEmpty{prop("video-format")}
+                audioName=prop("audio-codec-name")
+                dropped=(prop("decoder-frame-drop-count").toIntOrNull()?:0)+(prop("frame-drop-count").toIntOrNull()?:0)
+                forward=prop("demuxer-cache-state/fw-bytes").toLongOrNull()?:0
+            }
+            buffering=prop("paused-for-cache")=="yes"||prop("seeking")=="yes"
+        }
+    }
+    fun pause(p:Boolean){exo?.playWhenReady=!p;cmd("set","pause",if(p)"yes" else "no")}
+    fun speed(rate:Float){exo?.setPlaybackSpeed(rate);cmd("set","speed",rate.toString())}
+    fun seek(ms:Long){
+        pos=ms;buffering=true;ahead=0.0;forward=0;exo?.seekTo(ms)
+        cmd("seek",(ms/1000.0).toString(),"absolute+exact")
+    }
+    fun delay(sub:Boolean,value:Double){cmd("set",if(sub)"sub-delay" else "audio-delay",value.toString())}
+    private var lastControls:Boolean?=null
+    fun overlay(visible:Boolean){
+        if(lastControls==visible)return
+        lastControls=visible
+        subtitles.setBottomPaddingFraction(if(visible).31f else .08f)
+        if(mpv)cmd("set","sub-pos",if(visible)"73" else "100")
+    }
+    // Media3 groups by renderer. Restore the container order when one language
+    // maps to MediaCodec and another to the FFmpeg extension.
+    private fun ordered(type:Int)=exo?.currentTracks?.groups.orEmpty()
+        .filter{it.type==type && it.getTrackFormat(0).label!="外挂字幕"}
+        .sortedBy{containerOrder(it.mediaTrackGroup.id,it.getTrackFormat(0).id)}
+    fun tracks(sub:Boolean):List<String>{
+        val type=if(sub)"sub" else "audio"
+        if(mpv)return (0 until (prop("track-list/count").toIntOrNull()?:0).coerceIn(0,300)).mapNotNull{i->
+            if(prop("track-list/$i/type")!=type || prop("track-list/$i/external")=="yes")null else
+                listOf("title","lang","codec").map{prop("track-list/$i/$it")}.filter{it.isNotBlank()}.joinToString("  ")
+        }
+        val kind=if(sub)C.TRACK_TYPE_TEXT else C.TRACK_TYPE_AUDIO
+        return ordered(kind).flatMap{g->
+            (0 until g.length).map{j->g.getTrackFormat(j).run{listOfNotNull(label,language,sampleMimeType).joinToString("  ")}}
+        }.orEmpty()
+    }
+    fun track(sub:Boolean,index:Int):Boolean{
+        if(mpv){cmd("set",if(sub)"sid" else "aid",if(index<1)"no" else index.toString());return true}
+        val p=exo?:return false
+        val type=if(sub)C.TRACK_TYPE_TEXT else C.TRACK_TYPE_AUDIO
+        val b=p.trackSelectionParameters.buildUpon().clearOverridesOfType(type).setTrackTypeDisabled(type,index<=0)
+        if(index>0){
+            var number=index
+            var found=false
+            for(group in ordered(type)){
+                if(number<=group.length){
+                    if(!group.isTrackSupported(number-1,true))return false
+                    b.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup,number-1));found=true;break
+                }
+                number-=group.length
+            }
+            if(!found)return false
+        }
+        if(sub)clearText()
+        data.put(if(sub)"Subtitle" else "Audio",index)
+        p.trackSelectionParameters=b.build()
+        return true
+    }
+    // Attach external text to the existing clock. Calling setMediaItem here
+    // restarted the extractor and video decoder just after the first frame.
+    private fun clearText(){
+        if(sidecar==null)return
+        subtitles.removeCallbacks(renderText)
+        sidecar=null
+        cueIndex=Int.MIN_VALUE
+        subtitles.setCues(emptyList())
+    }
+    private fun refreshText(){
+        val text=sidecar?:return
+        val p=exo?:return
+        if(released)return
+        subtitles.removeCallbacks(renderText)
+        val time=p.currentPosition*1000L
+        val next=text.getNextEventTimeIndex(time)
+        if(cueIndex!=next){
+            cueIndex=next
+            subtitles.setCues(text.getCues(time))
+        }
+        if(next>=0 && p.isPlaying){
+            val wait=(text.getEventTime(next)-time)/1000.0/p.playbackParameters.speed
+            subtitles.postDelayed(renderText,wait.toLong().coerceIn(15,1000))
+        }
+    }
+    suspend fun external(path:String,active:()->Boolean):Boolean{
+        require(path.startsWith(ctx.cacheDir.path+"/") && File(path).isFile){"字幕缓存不可用"}
+        if(released || !active())return false
+        if(mpv){cmd("sub-add",path,"select");return true}
+        val mime=when(File(path).extension.lowercase()){
+            "vtt"->MimeTypes.TEXT_VTT
+            "ass","ssa"->MimeTypes.TEXT_SSA
+            "sup"->error("SUP 图形字幕请选择兼容内核")
+            else->MimeTypes.APPLICATION_SUBRIP
+        }
+        val parsed=withContext(Dispatchers.Default){
+            val format=Format.Builder().setSampleMimeType(mime).build()
+            val parser=DefaultSubtitleParserFactory().create(format)
+            val data=File(path).readBytes()
+            parser.parseToLegacySubtitle(data,0,data.size)
+        }
+        if(released || !active())return false
+        check(parsed.eventTimeCount>0){"字幕内容为空或无法解析"}
+        val p=exo?:return false
+        clearText()
+        sidecar=parsed
+        data.put("Subtitle",0)
+        p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build()
+        refreshText()
+        return true
+    }
+    fun release(){
+        released=true
+        clearText()
+        exo?.release();exo=null
+        subtitles.setCues(emptyList())
+        val value=handle
+        handle=0
+        if(value!=0L)Native.release(value)
+    }
+}

@@ -1,0 +1,26 @@
+Loser Player Android 0.7.8-alpha4
+Internal testing build.
+
+AndroidX, Jetpack Compose, Compose for TV and AndroidX Media3
+https://android.googlesource.com/platform/frameworks/support/
+https://github.com/androidx/media
+Kotlin and coroutines
+https://github.com/JetBrains/kotlin
+https://github.com/Kotlin/kotlinx.coroutines
+Apache License 2.0. See Apache-2.0.txt. Exact dependencies are in the source archive.
+
+libmpv, FFmpeg, libass and codec dependencies
+https://github.com/zzzwannasleep/LinPlayer/releases/tag/libmpv-android-4
+https://github.com/zzzwannasleep/LinPlayer/blob/a1af2838c2bf378d201cca467bb96b353c0da1a9/.github/workflows/libmpv-android.yml
+https://github.com/mpv-player/mpv
+https://github.com/mpv-android/mpv-android
+https://ffmpeg.org/
+https://github.com/libass/libass
+The source archive includes a native dependency fetcher with SHA-256 checks.
+WenQuanYi Zen Hei is included. See FONT-LICENSE.txt.
+See GO-NOTICES.txt and go-sqlite3.txt for Go dependencies, GPL-2 and GPL-3 for license texts.
+
+Jellyfin AndroidX Media3 FFmpeg audio decoder 1.6.1+2
+https://github.com/jellyfin/jellyfin-androidx-media
+https://central.sonatype.com/artifact/org.jellyfin.media3/media3-ffmpeg-decoder/1.6.1+2
+GNU General Public License v3.0. See GPL-3.

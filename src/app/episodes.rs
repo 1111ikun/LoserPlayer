@@ -1,0 +1,410 @@
+use super::*;
+
+const PAGE: usize = 24;
+
+#[derive(Default)]
+pub(super) struct Episodes {
+    series: String,
+    seasons: Vec<Value>,
+    rows: Vec<Value>,
+    focus: Value,
+    generation: Arc<AtomicUsize>,
+    offset: usize,
+    images: [bool; PAGE],
+    preferred: Option<usize>,
+}
+
+impl Episodes {
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.rows.iter().any(|r| r["Id"] == id)
+    }
+}
+
+pub(super) fn reset(ui: &WindowUI) {
+    state(|s| {
+        s.episodes.generation.fetch_add(1, Ordering::Relaxed);
+        s.episodes = Episodes::default();
+    });
+    ui.set_episode_cards(ModelRc::default());
+    ui.set_season_names(ModelRc::default());
+    ui.set_season_idx(0);
+    ui.set_episode_label("".into());
+    ui.set_episode_note("".into());
+    ui.set_episode_pos(0);
+    ui.set_another_page(false);
+    ui.set_earlier_page(false);
+    ui.set_episode_loading(false);
+    ui.set_episode_error(false);
+    ui.set_has_episodes(false);
+}
+
+fn choose_season(seasons: &[Value], focus: &Value) -> usize {
+    let id = text(focus, "SeasonId");
+    let number = focus["ParentIndexNumber"].as_i64();
+    seasons
+        .iter()
+        .position(|it| !id.is_empty() && it["Id"] == id)
+        .or_else(|| {
+            seasons
+                .iter()
+                .position(|it| number.is_some() && it["IndexNumber"].as_i64() == number)
+        })
+        .or_else(|| {
+            seasons.iter().position(|it| {
+                num(it, "IndexNumber") > 0 && num(&it["UserData"], "UnplayedItemCount") > 0
+            })
+        })
+        .or_else(|| {
+            seasons
+                .iter()
+                .position(|it| num(it, "IndexNumber") > 0 && it["UserData"]["Played"] != true)
+        })
+        .or_else(|| seasons.iter().position(|it| num(it, "IndexNumber") > 0))
+        .unwrap_or(0)
+}
+fn season_name(it: &Value) -> String {
+    let name = text(it, "Name");
+    if !name.is_empty() {
+        return name;
+    }
+    match num(it, "IndexNumber") {
+        0 => "特别篇".into(),
+        n => format!("第 {n} 季"),
+    }
+}
+
+pub(super) fn start(ui: &WindowUI, meta: &Value, series: &str) {
+    // Selecting a card in the current strip keeps the actual page and its artwork.
+    // Episode numbers aren't necessarily dense (missing episodes, specials, etc.).
+    if meta["Type"] == "Episode"
+        && !series.is_empty()
+        && state(|s| {
+            let ep = &mut s.episodes;
+            if ep.series != series {
+                return false;
+            }
+            let Some(i) = ep.rows.iter().position(|r| r["Id"] == meta["Id"]) else {
+                return false;
+            };
+            ep.focus = meta.clone();
+            ep.preferred = Some(i);
+            true
+        })
+    {
+        return;
+    }
+    reset(ui);
+    if series.is_empty() || !matches!(text(meta, "Type").as_str(), "Series" | "Episode") {
+        return;
+    }
+    ui.set_has_episodes(true);
+    ui.set_episode_loading(true);
+    ui.set_episode_note("正在加载季…".into());
+    let gen = state(|s| {
+        s.episodes.series = series.to_string();
+        s.episodes.focus = if meta["Type"] == "Episode" {
+            meta.clone()
+        } else {
+            s.continuing
+                .iter()
+                .find(|it| it["SeriesId"] == series && position(it) > 0)
+                .cloned()
+                .unwrap_or_default()
+        };
+        s.episodes.generation.clone()
+    });
+    let login = state(|s| s.login);
+    let weak = ui.as_weak();
+    let key = series.to_string();
+    thread::spawn(move || {
+        let data =
+            net::request(json!({"op":"browse","loginID":login,"kind":"detail-seasons","id":key}))
+                .unwrap_or_default();
+        let mut seasons: Vec<_> = data["Items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|x| !text(x, "Id").is_empty())
+            .cloned()
+            .collect();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if gen.load(Ordering::Relaxed) != 0 {
+                return;
+            }
+            if seasons.is_empty() {
+                // Servers without season objects can still expose /Shows/{id}/Episodes.
+                let sid = state(|s| text(&s.episodes.focus, "SeasonId"));
+                seasons
+                    .push(json!({"Id":sid, "Name":if sid.is_empty() {"全部剧集"}else{"本季剧集"}}));
+            }
+            ui.set_season_names(strings(seasons.iter().map(season_name).collect()));
+            let (idx, offset) = state(|s| {
+                let idx = choose_season(&seasons, &s.episodes.focus);
+                let n = num(&s.episodes.focus, "IndexNumber").clamp(1, 1_000_000) as usize;
+                s.episodes.seasons = seasons;
+                (idx, (n - 1) / PAGE * PAGE)
+            });
+            load_page(&ui, idx, offset);
+        });
+    });
+}
+
+fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
+    let Some((series, sid, gen)) = state(|s| {
+        let ep = &mut s.episodes;
+        let sid = text(ep.seasons.get(idx)?, "Id");
+        ep.offset = offset;
+        ep.images = [false; PAGE];
+        ep.rows.clear();
+        ep.preferred = None;
+        Some((ep.series.clone(), sid, ep.generation.clone()))
+    }) else {
+        return;
+    };
+    let ticket = gen.fetch_add(1, Ordering::Relaxed) + 1;
+    ui.set_season_idx(idx as i32);
+    ui.set_episode_pos(0);
+    ui.set_episode_loading(true);
+    ui.set_episode_error(false);
+    ui.set_episode_note("正在加载剧集…".into());
+    ui.set_episode_cards(ModelRc::default());
+    ui.set_episode_label("".into());
+    ui.set_earlier_page(offset > 0);
+    ui.set_another_page(false);
+    let login = state(|s| s.login);
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let page = net::request(
+            json!({"op":"browse","loginID":login,"kind":"season","id":sid,"series":series,"offset":offset}),
+        );
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if gen.load(Ordering::Relaxed) != ticket {
+                return;
+            }
+            ui.set_episode_loading(false);
+            let Ok(mut page) = page else {
+                ui.set_episode_note("剧集加载失败".into());
+                ui.set_episode_error(true);
+                return;
+            };
+            let total = num(&page, "TotalRecordCount").max(0) as usize;
+            let rows = page["Items"]
+                .as_array_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+            if rows.is_empty() {
+                if offset > 0 && total > 0 && offset >= total {
+                    load_page(&ui, idx, (total - 1) / PAGE * PAGE);
+                    return;
+                }
+                ui.set_episode_note("本季暂无可用剧集".into());
+                return;
+            }
+            let end = offset + rows.len();
+            ui.set_episode_note(
+                if total > 0 && total >= end {
+                    format!("{} – {}   /   共 {} 集", offset + 1, end, total)
+                } else {
+                    format!("{} – {} 集", offset + 1, end)
+                }
+                .into(),
+            );
+            ui.set_another_page(end < total || total == 0 && rows.len() == PAGE);
+            let focus = state(|s| text(&s.episodes.focus, "Id"));
+            let chosen = rows
+                .iter()
+                .position(|r| r["Id"] == focus)
+                .or_else(|| rows.iter().position(|r| position(r) > 0))
+                .or_else(|| rows.iter().position(|r| r["UserData"]["Played"] != true))
+                .unwrap_or(0);
+            let number = |i: usize| {
+                let n = num(&rows[i], "IndexNumber");
+                if n > 0 {
+                    n as usize
+                } else {
+                    offset + i + 1
+                }
+            };
+            let action = if position(&rows[chosen]) > 0 {
+                "继续播放"
+            } else {
+                "播放"
+            };
+            ui.set_episode_label(format!("{action} · 第 {} 集", number(chosen)).into());
+            let cards: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    let mut c = card(it);
+                    let title = text(it, "Name");
+                    let n = number(i);
+                    c.title = if title.is_empty()
+                        || title == format!("第{n}集")
+                        || title == format!("第 {n} 集")
+                    {
+                        format!("第 {n} 集")
+                    } else {
+                        format!("{n}.  {title}")
+                    }
+                    .into();
+                    c.info = episode_info(it).into();
+                    c
+                })
+                .collect();
+            ui.set_episode_cards(Rc::new(VecModel::from(cards)).into());
+            ui.set_episode_pos(chosen.saturating_sub(1) as i32);
+            state(|s| {
+                s.episodes.rows = rows;
+                s.episodes.preferred = Some(chosen);
+            });
+            let cols =
+                (ui.window().size().width as f32 / ui.window().scale_factor() / 238.) as usize;
+            load_images(&ui, chosen.saturating_sub(1), cols.max(2));
+        });
+    });
+}
+
+fn load_images(ui: &WindowUI, chosen: usize, cols: usize) {
+    let count = ui.get_episode_cards().row_count();
+    let first = chosen.min(count.saturating_sub(cols));
+    for i in first..count.min(first + cols + 2) {
+        let Some((it, guard)) = state(|s| {
+            let ep = &mut s.episodes;
+            let it = ep.rows.get(i)?;
+            if std::mem::replace(ep.images.get_mut(i)?, true) {
+                return None;
+            }
+            Some((it.clone(), ep.generation.clone()))
+        }) else {
+            continue;
+        };
+        let ticket = guard.load(Ordering::Relaxed);
+        art::request(
+            ui,
+            &it,
+            3,
+            if i < first + cols { 0 } else { 2 },
+            move || guard.load(Ordering::Relaxed) == ticket,
+            move |ui, img| {
+                let Some(img) = img else { return };
+                let cards = ui.get_episode_cards();
+                if let Some(mut c) = cards.row_data(i) {
+                    c.art = img;
+                    c.has_art = true;
+                    cards.set_row_data(i, c);
+                }
+            },
+        );
+    }
+}
+fn episode_info(it: &Value) -> String {
+    let mut parts = Vec::new();
+    if it["UserData"]["Played"] == true {
+        parts.push("已观看".to_string())
+    } else if position(it) > 0 {
+        parts.push("继续观看".to_string())
+    }
+    let mins = num(it, "RunTimeTicks") / 600_000_000;
+    if mins > 0 {
+        parts.push(format!("{mins} 分钟"))
+    }
+    if parts.is_empty() {
+        parts.push("查看详情".to_string())
+    }
+    parts.join("  ·  ")
+}
+
+pub(super) fn refresh_progress(ui: &WindowUI) {
+    let Some((i, row)) = state(|s| {
+        let (i, row) = s
+            .episodes
+            .rows
+            .iter_mut()
+            .enumerate()
+            .find(|(_, r)| r["Id"] == s.detail["Id"])?;
+        row["UserData"] = s.detail["UserData"].clone();
+        Some((i, row.clone()))
+    }) else {
+        return;
+    };
+    let cards = ui.get_episode_cards();
+    if let Some(mut existing) = cards.row_data(i) {
+        let updated = card(&row);
+        existing.elapsed = updated.elapsed;
+        existing.fraction = updated.fraction;
+        existing.info = episode_info(&row).into();
+        cards.set_row_data(i, existing);
+    }
+}
+
+pub(super) fn init(ui: &WindowUI) {
+    let w = ui.as_weak();
+    ui.on_episode_visible(move |start, cols| {
+        load_images(&w.unwrap(), start.max(0) as usize, cols.max(2) as usize);
+    });
+    let w = ui.as_weak();
+    ui.on_select_season(move |idx| {
+        let ui = w.unwrap();
+        if idx >= 0 {
+            load_page(&ui, idx as usize, 0)
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_episode_page(move |direction| {
+        let ui = w.unwrap();
+        if ui.get_episode_loading() {
+            return;
+        }
+        let offset = state(|s| s.episodes.offset);
+        let next = match direction {
+            -1 => offset.saturating_sub(PAGE),
+            1 => offset + PAGE,
+            _ => offset,
+        };
+        load_page(&ui, ui.get_season_idx() as usize, next);
+    });
+    let w = ui.as_weak();
+    ui.on_open_episode(move |idx, play_now| {
+        let ui = w.unwrap();
+        if ui.get_busy() || ui.get_playing() || ui.get_episode_loading() {
+            return;
+        }
+        let item = state(|s| {
+            let ep = &s.episodes;
+            let index = if idx < 0 { ep.preferred? } else { idx as usize };
+            ep.rows.get(index).cloned()
+        });
+        if let Some(it) = item {
+            if state(|s| s.detail["Id"] == it["Id"]) {
+                if play_now {
+                    launch(&ui, true);
+                } else {
+                    ui.set_detail_scroll(0.);
+                }
+            } else {
+                if ui.get_is_series() {
+                    remember_detail(&ui);
+                }
+                open_detail(&ui, it, Page::default(), play_now);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn follows_focus_then_unwatched_regular_season() {
+        let seasons = vec![
+            json!({"Id":"specials","IndexNumber":0}),
+            json!({"Id":"first","IndexNumber":1,"UserData":{"Played":true}}),
+            json!({"Id":"second","IndexNumber":2,"UserData":{"UnplayedItemCount":8}}),
+        ];
+        assert_eq!(choose_season(&seasons, &Value::Null), 2);
+        assert_eq!(choose_season(&seasons, &json!({"SeasonId":"first"})), 1);
+        assert_eq!(choose_season(&seasons, &json!({"ParentIndexNumber":0})), 0);
+        assert_eq!(choose_season(&seasons[..2], &Value::Null), 1);
+        assert_eq!(choose_season(&seasons[..1], &Value::Null), 0);
+    }
+}

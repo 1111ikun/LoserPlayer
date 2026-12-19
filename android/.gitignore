@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+**/build/
+*.properties.local
+local.properties
+*.jks
+*.keystore
+*.p12
+*.pass
+app/src/main/jniLibs/
+native-cache/

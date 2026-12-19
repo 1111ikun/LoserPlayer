@@ -1,0 +1,25 @@
+.build/
+target/
+dist/
+*.zip
+*.exe
+*.dll
+*.so
+*.h
+# Local state, toolchain, release artifacts and credentials
+*.apk
+*.aab
+*.log
+*.db
+*.sqlite*
+*.lpvault
+*.key
+*.pem
+*.p12
+*.jks
+*.keystore
+*.pass
+.env*
+.idea/
+.vscode/
+__pycache__/

@@ -1,0 +1,287 @@
+package dev.loser.player
+
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.util.LruCache
+import android.view.Surface
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.TimeZone
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+
+internal object Native {
+    init { System.loadLibrary("lpbridge") }
+    external fun setup(root:ByteArray,cache:ByteArray,zone:ByteArray,key:ByteArray,tv:Boolean):Boolean
+    external fun request(command:ByteArray, image:Boolean):ByteArray?
+    external fun read(key:Long,off:Long,bytes:ByteBuffer,length:Int):Int
+    external fun cancel(key:Long)
+    external fun hasMpv():Boolean
+    external fun create(surface:Surface,w:Int,h:Int,key:Long,size:Long,startMs:Long,software:Boolean,sdr:Boolean):Long
+    external fun events(ptr:Long):Int
+    external fun property(ptr:Long,key:String):ByteArray?
+    external fun command(ptr:Long,parts:Array<ByteArray>)
+    external fun release(ptr:Long)
+}
+
+internal typealias Json = JSONObject
+internal fun json(vararg entries:Pair<String,Any?>) = JSONObject().apply {
+    for ((key,value) in entries) if (value!=null && value!=JSONObject.NULL) put(key,value)
+}
+internal fun JSONObject.s(key:String):String = if(isNull(key)) "" else optString(key)
+internal fun JSONObject.n(key:String)=optLong(key,0)
+internal fun JSONObject.b(key:String)=optBoolean(key,false)
+internal fun JSONObject.obj(key:String)=optJSONObject(key)?:JSONObject()
+internal fun JSONObject.list(key:String)=optJSONArray(key).objects()
+internal fun JSONArray?.objects():List<Json> = if(this==null) emptyList() else (0 until length()).mapNotNull {optJSONObject(it)}
+internal fun JSONArray?.strings():List<String> = if(this==null) emptyList() else (0 until length()).map {optString(it)}
+internal fun JSONObject.copy()=JSONObject(toString())
+internal fun JSONObject.progress()=obj("UserData").n("PlaybackPositionTicks")
+internal fun JSONObject.display():String {
+    val title=s("Name")
+    return if(s("Type")=="Episode") listOf(s("SeriesName"),episodeCode(),episodeTitle()).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty{title} else title
+}
+internal fun playbackChapters(item:Json,src:Json):JSONArray? {
+    src.optJSONArray("Chapters")?.let {return it}
+    if (src.s("ItemId").isNotEmpty() && src.s("ItemId")!=item.s("Id"))return null
+    return item.optJSONArray("Chapters")
+}
+internal fun duration(ms: Long): String {
+    val s = ms.coerceAtLeast(0)/1000
+    return if(s>=3600) "%d:%02d:%02d".format(s/3600,s/60%60,s%60) else "%02d:%02d".format(s/60,s%60)
+}
+internal fun bytes(n:Long) = when {
+    n>=1073741824 -> "%.2f GiB".format(n/1073741824.0)
+    n>=1048576 -> "%.1f MiB".format(n/1048576.0)
+    n>=1024 -> "%.0f KiB".format(n/1024.0)
+    else -> "$n B"
+}
+internal fun Throwable.explain()=message?.take(190)?.ifBlank{null}?:"操作失败，请稍后重试"
+internal val appScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+
+class App:Application(){
+    override fun onCreate(){
+        super.onCreate()
+        Api.ready=appScope.async {
+            val fonts=File(noBackupFilesDir,"fonts")
+            val dest=File(fonts,"wqy-zenhei.ttc")
+            if(!dest.exists()){
+                fonts.mkdirs()
+                val out=AtomicFile(dest)
+                val stream=out.startWrite()
+                try{ assets.open(dest.name).use{it.copyTo(stream)};out.finishWrite(stream) }
+                catch(e:Exception){out.failWrite(stream);throw e}
+            }
+            val key=appKey()
+            try {
+                check(Native.setup(noBackupFilesDir.path.toByteArray(),cacheDir.path.toByteArray(),
+                    TimeZone.getDefault().id.toByteArray(),key,BuildConfig.TV)){"无法初始化播放器"}
+            } finally { key.fill(0) }
+        }
+    }
+    private fun appKey():ByteArray {
+        val name="LoserPlayerStorage.v1"
+        val file=AtomicFile(File(noBackupFilesDir,"data.wrap"))
+        val store=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+        val master=(store.getKey(name,null) as? SecretKey)?:KeyGenerator.getInstance("AES","AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder(name,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            generateKey()
+        }
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        if(file.baseFile.exists()) {
+            val old=file.readFully()
+            require(old.size==60){"本机密钥文件不完整"}
+            cipher.init(Cipher.DECRYPT_MODE,master,GCMParameterSpec(128,old,0,12))
+            return cipher.doFinal(old,12,old.size-12)
+        }
+        val key=ByteArray(32).also(SecureRandom()::nextBytes)
+        cipher.init(Cipher.ENCRYPT_MODE,master)
+        val encrypted=cipher.doFinal(key)
+        val dst=file.startWrite()
+        try {dst.write(cipher.iv);dst.write(encrypted);file.finishWrite(dst)}
+        catch(e:Exception){file.failWrite(dst);throw e}
+        return key
+    }
+    override fun onTrimMemory(level:Int){ super.onTrimMemory(level); if (level in 10..19 || level>=40)Api.clearImages() }
+}
+internal object Api {
+    lateinit var ready:Deferred<Unit>
+    @Volatile var login=0L
+    @Volatile var profile=""
+    @Volatile var server=""
+    private val cache = object:LruCache<String,Bitmap>(minOf(48*1024*1024,(Runtime.getRuntime().maxMemory()/6).toInt())){
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+    var restoreAttempted=false
+
+    // Start exactly one fresh, authorized play request at the point of the
+    // user action. Activity startup and screen rotation can run in parallel.
+    // Ownership moves to the Activity once, never through saved instance state.
+    data class Launch(val ticket:Long,val account:Long,val item:Json,val startedAt:Long,val result:Deferred<Json>)
+    private var pending:Launch?=null
+    private var nextTicket=0L
+    suspend fun authorize(context:Context,owner:Long,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?):Json {
+        val sources=item.list("MediaSources")
+        val version=sources.firstOrNull{it.s("Id")==src}?:sources.firstOrNull()?:json()
+        val limited=context.preferences.getBoolean("short",true) &&
+            context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+        return call("play","LoginID" to owner,"ID" to item.s("Id"),"Source" to version.s("Id"),
+            "Position" to ticks,"Title" to item.display(),"Audio" to audio,"Subtitle" to sub,
+            "Duration" to item.n("RunTimeTicks"),"Series" to item.s("SeriesId"),
+            "Chapters" to playbackChapters(item,version),"Metered" to limited)
+    }
+    fun beginLaunch(context:Context,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?):Long?{
+        if(pending!=null || login==0L)return null
+        val owner=login
+        val ticket=++nextTicket
+        val app=context.applicationContext
+        val start=android.os.SystemClock.elapsedRealtime()
+        val result=appScope.async{authorize(app,owner,item,src,ticks,audio,sub)}
+        pending=Launch(ticket,owner,item,start,result)
+        appScope.launch(Dispatchers.Main.immediate){
+            delay(15000)
+            discardLaunch(ticket)
+        }
+        return ticket
+    }
+    fun consumeLaunch(id:String,ticket:Long):Launch?{
+        val job=pending?.takeIf{it.ticket==ticket && it.account==login && it.item.s("Id")==id}?:return null
+        pending=null
+        return job
+    }
+    fun discardLaunch(ticket:Long){
+        val job=pending?.takeIf{it.ticket==ticket}?:return
+        pending=null
+        appScope.launch{
+            runCatching{
+                val handle=job.result.await().n("Key")
+                if(handle!=0L)call("close","Key" to handle)
+            }
+        }
+    }
+    fun clearSession(){
+        pending?.let{discardLaunch(it.ticket)}
+        lastPosition=null
+        clearImages()
+    }
+    private val slots=Semaphore(6)
+    private val decodes=Semaphore(if(BuildConfig.TV)2 else 4)
+    fun clearImages()=cache.evictAll()
+    suspend fun raw(query:Json):Any=withContext(Dispatchers.IO){
+        ready.await()
+        if(!query.has("LoginID")) query.put("LoginID",login)
+        val response=Native.request(query.toString().toByteArray(),false)?:error("播放器无响应")
+        val value=JSONTokener(String(response)).nextValue()
+        if(value is Json && value.has("error")) error(value.s("error"))
+        value
+    }
+    suspend fun call(op:String,vararg fields:Pair<String,Any?>):Json {
+        val reply=raw(json("Op" to op,*fields))
+        return when(reply){
+            is JSONObject ->reply
+            is JSONArray -> json("Items" to reply)
+            else ->json("Value" to reply)
+        }
+    }
+    suspend fun browse(kind:String,id:String="",series:String="",query:String="",offset:Int=0)=
+        call("browse","Kind" to kind,"ID" to id,"Series" to series,"Text" to query,"Offset" to offset)
+    private data class Recent(val account:Long,val id:String,val ticks:Long,val time:Long)
+    @Volatile private var lastPosition:Recent?=null
+    fun trackPosition(id:String,ticks:Long) {
+        lastPosition=Recent(login,id,ticks,android.os.SystemClock.elapsedRealtime())
+    }
+    suspend fun detail(id:String):Json {
+        return withPosition(call("detail","ID" to id))
+    }
+    fun withPosition(value:Json):Json {
+        val id=value.s("Id")
+        // The server may still be processing Stopped when the detail page resumes.
+        lastPosition?.takeIf{it.account==login && it.id==id && android.os.SystemClock.elapsedRealtime()-it.time<30000}?.let{
+            if(value.progress()!=it.ticks)return value.copy().also{copy->
+                copy.put("UserData",copy.obj("UserData").put("PlaybackPositionTicks",it.ticks))
+            }
+        }
+        return value
+    }
+    data class ArtRequest(val loginId:Long,val id:String,val kind:String,val tag:String,val offset:Int,
+        val alternative:Triple<String,String,String>?){
+        val cacheKey="$loginId/$id/$tag/$kind/$offset"
+    }
+    fun imageRequest(item:Json,wide:Boolean,hero:Boolean):ArtRequest? {
+        val loginId=login
+        val back=item.optJSONArray("BackdropImageTags")?.optString(0).orEmpty().ifBlank{item.optJSONArray("ParentBackdropImageTags")?.optString(0).orEmpty()}
+        val thumb=item.obj("ImageTags").s("Thumb")
+        val primary=item.obj("ImageTags").s("Primary").ifBlank{item.s("PrimaryImageTag")}
+        val own=item.s("Id")
+        val primaryId=item.s("PrimaryImageItemId").ifBlank{own}
+        val folder=item.s("Type") in listOf("CollectionFolder","Folder","UserView") || item.s("CollectionType").isNotEmpty()
+        val (id,kind,tag) = when {
+            folder && primary.isNotEmpty()->Triple(primaryId,"Primary",primary)
+            wide && item.s("Type")=="Episode" && primary.isNotBlank() && !hero -> Triple(primaryId,"Primary",primary)
+            wide && back.isNotEmpty() && (hero || item.s("Type")!="Episode") -> Triple(if(item.optJSONArray("BackdropImageTags")?.optString(0).isNullOrEmpty()) item.s("ParentBackdropItemId").ifBlank{item.s("Id")} else item.s("Id"),"Backdrop",back)
+            wide && thumb.isNotEmpty() ->Triple(item.s("Id"),"Thumb",thumb)
+            primary.isEmpty() && item.s("SeriesPrimaryImageTag").isNotEmpty() ->Triple(item.s("SeriesId"),"Primary",item.s("SeriesPrimaryImageTag"))
+            wide && item.s("ParentThumbItemId").isNotBlank() ->Triple(item.s("ParentThumbItemId"),"Thumb",item.s("ParentThumbImageTag"))
+            else ->Triple(primaryId,"Primary",primary)
+        }
+        if(id.isEmpty()) return null
+        val offset=if(hero)2 else if(wide)1 else 0
+        val alt=if(!folder)null else when{
+            kind!="Thumb" && thumb.isNotEmpty()->Triple(own,"Thumb",thumb)
+            kind!="Backdrop" && back.isNotEmpty()->Triple(own,"Backdrop",back)
+            kind!="Primary"->Triple(primaryId,"Primary",primary)
+            else ->Triple(own,"Thumb",thumb)
+        }
+        return ArtRequest(loginId,id,kind,tag,offset,alt)
+    }
+    fun cached(request:ArtRequest)=cache.get(request.cacheKey)
+    suspend fun poster(item:Json,wide:Boolean,hero:Boolean=false):Bitmap? =
+        imageRequest(item,wide,hero)?.let{poster(it)}
+    suspend fun poster(request:ArtRequest):Bitmap? {
+        val (loginId,id,kind,tag,offset,alt)=request
+        val k=request.cacheKey
+        cache.get(k)?.let{return it}
+        return slots.withPermit {withContext(Dispatchers.IO) {
+            if(loginId!=login)return@withContext null
+            cache.get(k)?.let{return@withContext it}
+            val q=json("LoginID" to loginId,"ID" to id,"Kind" to kind,"Text" to tag,"Offset" to offset)
+            val raw=Native.request(q.toString().toByteArray(),true)
+                ?:alt?.let{Native.request(q.put("ID",it.first).put("Kind",it.second).put("Text",it.third).toString().toByteArray(),true)}
+            if(raw==null)return@withContext null
+            decodes.withPermit {
+                cache.get(k)?.let{return@withContext it}
+                currentCoroutineContext().ensureActive()
+                val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                BitmapFactory.decodeByteArray(raw,0,raw.size,opts)
+                val limit=when{offset==2->1440;offset==1->640;BuildConfig.TV->480;else->640}
+                opts.inJustDecodeBounds=false
+                opts.inSampleSize=1
+                while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>limit*1.25) opts.inSampleSize*=2
+                BitmapFactory.decodeByteArray(raw,0,raw.size,opts)?.also{
+                    if(login==loginId){
+                        it.prepareToDraw()
+                        cache.put(k,it)
+                    }
+                }
+            }
+        }}
+    }
+}
+internal val Context.preferences get()=getSharedPreferences("player",Context.MODE_PRIVATE)

@@ -1,0 +1,865 @@
+use crate::{
+    mpv::{Player, Signal},
+    net::request,
+};
+use serde_json::{json, Value};
+use std::sync::mpsc::{channel, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+// Profile 5 uses IPT-PQ and cannot safely be treated as a plain HEVC base layer.
+// Do not disable hardware based on a generic Dolby tag or HDR transfer function.
+fn dv_profile(track: &Value) -> u8 {
+    let field = &track["DvProfile"];
+    field
+        .as_u64()
+        .and_then(|v| v.try_into().ok())
+        .or_else(|| field.as_str()?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+#[derive(Clone)]
+pub enum Control {
+    Toggle,
+    Jump(i32),
+    Stop,
+    Audio(i32),
+    Subtitle(i32),
+}
+#[derive(Default, Clone)]
+pub struct Sample {
+    pub stat: Value,
+    pub next: Option<Value>,
+    pub watched_ms: u64,
+    picked_audio: bool,
+    picked_sub: bool,
+    sub_delay: f64,
+    audio_delay: f64,
+    pub completed: bool,
+    pub ready_ms: Option<u128>,
+    pub pos: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub jump: i32,
+    pub buffered: f64,
+    pub notice: String,
+    pub rate: f64,
+    pub audio: Option<i64>,
+    pub subtitle: Option<i64>,
+    #[cfg(test)]
+    pub has_sub_text: bool,
+    #[cfg(test)]
+    pub graphic_sub: bool,
+    pub video: String,
+}
+struct Cleanup(i64);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = request(json!({"op":"close","key":self.0}));
+    }
+}
+fn ticks(x: f64) -> i64 {
+    (x.max(0.0) * 1e7).round() as i64
+}
+fn tr(v: &Value, k: &str) -> i32 {
+    v[k].as_i64().unwrap_or(0) as i32
+}
+fn track_setting(name: &str, index: i32) -> String {
+    let v = match index {
+        1.. => index.to_string(),
+        -1 | -2 => "no".into(),
+        _ => "auto".into(),
+    };
+    format!("{name}={v}")
+}
+
+type Download = (i32, Result<Value, String>);
+struct Sidecars {
+    tx: std::sync::mpsc::Sender<Download>,
+    files: Receiver<Download>,
+    loading: std::collections::HashSet<i32>,
+    loaded: std::collections::HashMap<i32, String>,
+}
+impl Sidecars {
+    fn new() -> Self {
+        let (tx, files) = channel();
+        Self {
+            tx,
+            files,
+            loading: Default::default(),
+            loaded: Default::default(),
+        }
+    }
+    fn load(&mut self, key: i64, index: i32) {
+        if !self.loading.insert(index) {
+            return;
+        }
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send((
+                index,
+                request(json!({"op":"subtitle","key":key,"Offset":index})),
+            ));
+        });
+    }
+    fn pick(
+        &mut self,
+        p: &Player,
+        meta: &Value,
+        key: i64,
+        sub: bool,
+        index: i32,
+    ) -> Result<(), String> {
+        let (field, name) = if sub {
+            ("SubTracks", "sid")
+        } else {
+            ("AudioTracks", "aid")
+        };
+        if index < 0 {
+            return p.command(&["set", name, if index == -1 { "no" } else { "auto" }]);
+        }
+        if sub {
+            p.command(&["set", "sub-visibility", "yes"])?;
+        }
+        if let Some(n) = meta[field]
+            .as_array()
+            .and_then(|a| a.iter().position(|v| v.as_i64() == Some(index as i64)))
+        {
+            return p.command(&["set", name, &(n + 1).to_string()]);
+        }
+        if sub
+            && meta["Tracks"].as_array().is_some_and(|a| {
+                a.iter().any(|t| {
+                    t["Index"] == index
+                        && t["IsExternal"] == true
+                        && t["Type"]
+                            .as_str()
+                            .is_some_and(|v| v.eq_ignore_ascii_case("subtitle"))
+                })
+            })
+        {
+            if let Some(id) = self.loaded.get(&index) {
+                return p.command(&["set", "sid", id]);
+            }
+            self.load(key, index);
+            return Ok(());
+        }
+        Err("当前版本没有此轨道".into())
+    }
+    fn receive(&mut self, p: &Player, sub: Option<i64>) -> Result<(), String> {
+        while let Ok((idx, res)) = self.files.try_recv() {
+            self.loading.remove(&idx);
+            let select = sub == Some(idx as i64);
+            if !select {
+                continue;
+            }
+            let f = res?;
+            p.command(&[
+                "sub-add",
+                f.as_str().ok_or("无效字幕路径")?,
+                "select",
+                &format!("外挂字幕 {idx}"),
+            ])?;
+            p.command(&["set", "sub-visibility", "yes"])?;
+            let id = p.property("sid");
+            if id.parse::<i32>().is_ok_and(|n| n > 0) {
+                self.loaded.insert(idx, id);
+            }
+        }
+        Ok(())
+    }
+}
+
+// Only the packet queue belongs in RAM. Go supplies the remainder from
+// the same range stream, so a large percentage never becomes a RAM budget.
+fn cache_options(plan: &Value) -> (f64, i64) {
+    let secs = plan["Seconds"].as_f64().unwrap_or_default();
+    let bytes = plan["Bytes"].as_i64().unwrap_or_default();
+    let limit = if plan["Basis"] == "时间" || bytes <= 0 {
+        64 << 20
+    } else {
+        bytes.clamp(1, 64 << 20)
+    };
+    (if secs > 0. { secs } else { 86400. }, limit)
+}
+
+fn selected_track(p: &Player, meta: &Value, field: &str, list: &str) -> Option<i64> {
+    let i = p.property(field).parse::<usize>().ok()?.checked_sub(1)?;
+    meta[list].get(i)?.as_i64()
+}
+fn next_episode(list: &[Value], current: Option<usize>) -> Option<usize> {
+    let n = current?;
+    let cur = &list[n];
+    let next = list.get(n + 1)?;
+    // Specials can be selected explicitly. Don't cross from a specials
+    // collection into the first season when the last extra ends.
+    if cur["ParentIndexNumber"] == 0 && next["ParentIndexNumber"] != 0 {
+        return None;
+    }
+    Some(n + 1)
+}
+fn intro_seconds(meta: &Value, args: &Value) -> i32 {
+    if args["position"].as_i64().unwrap_or(0) > 0 {
+        0
+    } else {
+        tr(meta, "Intro").clamp(0, 3600)
+    }
+}
+
+pub fn run(
+    args: Value,
+    controls: &Receiver<Control>,
+    player: &mut Option<Player>,
+    headless: bool,
+    mut update: impl FnMut(&Sample),
+) -> Result<(), String> {
+    let start = Instant::now();
+    let params = args.clone();
+    let fetching = thread::spawn(move || request(params));
+    let series = args["series"].as_str().filter(|v| !v.is_empty());
+    let (list_tx, list_rx) = channel();
+    if let Some(series) = series {
+        let q = json!({"op":"playlist","series":series,"loginID":args["loginID"]});
+        thread::spawn(move || {
+            let _ = list_tx.send(request(q));
+        });
+    }
+    let mut episodes = Vec::new();
+    let mut current = None;
+    let mut list_ready = false;
+    let mut list_update = false;
+    let was_idle = player.is_some() && tr(&args, "played") == 0;
+    if was_idle && !headless {
+        if let Some(p) = player.as_ref() {
+            let _ = p.command(&["script-message", "lp-reset"]);
+            if !p.visible(true) {
+                drop(player.take());
+            }
+        }
+    }
+    let preparing = if player.is_none() {
+        Player::prepare(headless).map(Some)
+    } else {
+        Ok(None)
+    };
+    let meta = fetching.join().map_err(|_| "获取播放信息失败")??;
+    let key = meta["Key"].as_i64().ok_or("未收到流 ID")?;
+    let _cleanup = Cleanup(key);
+    let size = meta["Size"].as_i64().ok_or("未收到文件大小")?;
+    let mut sample = Sample {
+        picked_audio: args["audio"].is_i64(),
+        picked_sub: args["subtitle"].is_i64(),
+        audio_delay: meta["AudioDelay"].as_f64().unwrap_or_default(),
+        sub_delay: meta["SubDelay"].as_f64().unwrap_or_default(),
+        jump: tr(&meta, "Jump").clamp(1, 120),
+        duration: meta["Duration"].as_f64().unwrap_or_default() / 1e7,
+        pos: args["position"].as_f64().unwrap_or_default() / 1e7,
+        ..Default::default()
+    };
+    if let Some(new_player) = preparing? {
+        *player = Some(new_player);
+    }
+    let p = player.as_mut().ok_or("播放器初始化失败")?;
+    p.attach(key, size)?;
+    if !headless {
+        let _ = p.command(&["script-message", "lp-reset"]);
+        let _ = p.command(&["set", "pause", "no"]);
+        let _ = p.command(&["set", "sub-visibility", "yes"]);
+    }
+    let mut audio = meta["ChosenAudio"]
+        .as_i64()
+        .or_else(|| args["audio"].as_i64());
+    let auto = meta["AutoSubtitle"].as_i64();
+    let mut sub = meta["ChosenSubtitle"]
+        .as_i64()
+        .or_else(|| args["subtitle"].as_i64())
+        .or(auto);
+    let mut files = Sidecars::new();
+    if tr(&meta, "Subtitle") == -2 {
+        if let Some(id) = sub {
+            files.load(key, id as i32);
+        }
+    }
+    let mut pending = None;
+    let mut refresh = true;
+    let ext = meta["Container"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 10 && s.bytes().all(|x| x.is_ascii_alphanumeric()))
+        .unwrap_or("mkv");
+    // Explicit start=0 is a seek, even on a fresh handle. It makes the
+    // Matroska demuxer fetch deferred Cues before the first video frame.
+    let mut options = format!(
+        "{},{}",
+        track_setting("aid", tr(&meta, "Audio")),
+        track_setting("sid", tr(&meta, "Subtitle"))
+    );
+    let (mut seconds, mut limit) = cache_options(&meta["Plan"]);
+    let speed = meta["Speed"].as_f64().unwrap_or(1.).clamp(0.25, 4.);
+    options.push_str(&format!(
+        ",cache-secs={seconds:.6},demuxer-max-bytes={limit},speed={speed}"
+    ));
+    let mut dolby = meta["DolbyVision"] == true;
+    let auto_dolby = meta["AutoDolbySW"] == true;
+    let mut profile = dv_profile(&meta["Video"]);
+    let force_sw = meta["Software"] == true || auto_dolby && profile == 5;
+    if !headless {
+        if meta["SDR"] != true {
+            for (k, v) in [
+                ("target-colorspace-hint", "auto"),
+                ("target-prim", "auto"),
+                ("target-trc", "auto"),
+            ] {
+                let _ = p.command(&["set", k, v]);
+            }
+        }
+        if meta["SDR"] == true {
+            for (k, v) in [
+                ("target-colorspace-hint", "no"),
+                ("target-prim", "bt.709"),
+                ("target-trc", "bt.1886"),
+            ] {
+                p.command(&["set", k, v])?;
+            }
+        }
+        if force_sw {
+            options.push_str(",hwdec=no");
+        } else {
+            options.push_str(",hwdec=auto-safe");
+        }
+        if meta["Fullscreen"] == true {
+            options.push_str(",fullscreen=yes");
+        }
+    }
+    options.push_str(&format!(
+        ",sub-delay={},audio-delay={}",
+        sample.sub_delay, sample.audio_delay
+    ));
+    // Allow the first decoded frame to appear before rebuffer thresholds apply.
+    let _ = p.command(&["set", "cache-pause", "no"]);
+    if sample.pos > 0.0 {
+        options.push_str(&format!(",start={:.4}", sample.pos));
+    }
+    p.command(&[
+        "loadfile",
+        &format!("lpstream://media/video.{ext}"),
+        "replace",
+        "-1",
+        &options,
+    ])?;
+    // Progress is serialized off the decode / UI threads. Always send Stopped
+    // last, and never manufacture a start or overwrite history on load failure.
+    let (events, rx) = channel::<Value>();
+    let (notice, problems) = channel::<String>();
+    let reporter = thread::spawn(move || {
+        // Keep the session alive until the last report, without holding
+        // the player or its disk cache while the server replies.
+        let _session = _cleanup;
+        for event in rx {
+            if let Err(e) = request(event) {
+                let _ = notice.send(format!("进度上报失败：{e}"));
+            }
+        }
+    });
+    let report = |event: &str, s: &Sample, a: Option<i64>, t: Option<i64>| {
+        let _=events.send(json!({"op":"report","key":key,"event":event,"position":ticks(s.pos),"duration":ticks(s.duration),"paused":s.paused,"watchedMs":s.watched_ms,"completed":s.completed,"audio":a,"subtitle":t,"pickedAudio":s.picked_audio,"pickedSubtitle":s.picked_sub,"audioDelay":s.audio_delay,"subDelay":s.sub_delay}));
+    };
+    let mut last_update = None::<Instant>;
+    let mut last_report = start;
+    let mut seeking = false;
+
+    let mut last_bytes = 0;
+    let mut last_read = start;
+    let mut failure = None;
+    let mut eof = false;
+    let mut reusable = false;
+    let mut watched_clock = None::<Instant>;
+    let mut playing = false;
+    let mut selected = None;
+    let mut preview = crate::preview::Preview::new();
+    let mut warmed = false;
+    let mut notified = false;
+    let mut reminded = false;
+    let mut switched = None;
+    let (done, changes) = channel::<Result<Value, String>>();
+    let deadline = tr(&meta, "SleepMinutes") as u64 * 60;
+    let elapsed = args["elapsed"].as_u64().unwrap_or_default();
+    let limit_eps = tr(&meta, "EpisodeLimit");
+    let last_episode = limit_eps > 0 && tr(&args, "played") + 1 >= limit_eps;
+    let quota = meta["QuotaGiB"].as_u64().unwrap_or(0) << 30;
+    let mut state_sent = false;
+    let mut dropped = 0;
+    let mut issue_until = None;
+    let mut status = "播放正常";
+    'player: loop {
+        if sample.ready_ms.is_none() && start.elapsed() > Duration::from_secs(45) {
+            failure = Some("45 秒内没有收到播放就绪事件".to_string());
+            break;
+        }
+        let mut event = "";
+        let remaining = deadline.saturating_sub(elapsed + start.elapsed().as_secs());
+        if deadline > 0 && remaining == 0 {
+            sample.notice = "定时播放已结束".into();
+            break;
+        }
+        if deadline > 0 && remaining <= 30 && !reminded {
+            reminded = true;
+            let _ = p.command(&[
+                "script-message",
+                "lp-notice",
+                &format!("{remaining} 秒后停止播放"),
+            ]);
+        }
+        preview.poll(p, &meta);
+        if let Ok(result) = changes.try_recv() {
+            let msg = match result {
+                Ok(_) => "已切换，下一次读取缺失片段时生效".to_string(),
+                Err(e) => e,
+            };
+            switched = None;
+            let _ = p.command(&["script-message", "lp-notice", &msg]);
+        }
+        if let Ok(result) = list_rx.try_recv() {
+            episodes = result
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            current = episodes.iter().position(|ep| ep["Id"] == args["id"]);
+            list_ready = true;
+            list_update = true;
+        }
+        for ctl in pending.take().into_iter().chain(controls.try_iter()) {
+            let result = match ctl {
+                Control::Stop => break 'player,
+                Control::Toggle => p.command(&["cycle", "pause"]),
+                Control::Jump(delta) => p.command(&["seek", &delta.to_string(), "relative+exact"]),
+                Control::Audio(idx) => {
+                    sample.picked_audio = idx >= 0;
+                    audio = (idx >= 0).then_some(idx as i64);
+                    event = "AudioTrackChange";
+                    files.pick(p, &meta, key, false, idx)
+                }
+                Control::Subtitle(idx) => {
+                    sample.picked_sub = idx >= -1;
+                    sub = if idx < -1 { auto } else { Some(idx as i64) };
+                    event = "SubtitleTrackChange";
+                    files.pick(p, &meta, key, true, sub.unwrap_or(-2) as i32)
+                }
+            };
+            if let Err(err) = result {
+                sample.notice = err
+            }
+        }
+        if sample.ready_ms.is_some() {
+            if let Err(e) = files.receive(p, sub) {
+                sample.notice = format!("外挂字幕加载失败：{e}");
+                let _ = p.command(&["script-message", "lp-notice", &sample.notice]);
+                sub = Some(-1);
+                refresh = true;
+            }
+        }
+        match p.wait() {
+            Signal::Preview(i) => preview.load(&args, &meta, i),
+            Signal::Route(i)
+                if switched.is_none()
+                    && i > 0
+                    && meta["Lanes"].as_array().is_some_and(|list| i <= list.len()) =>
+            {
+                let done = done.clone();
+                switched = Some(i);
+                thread::spawn(move || {
+                    let _ = done.send(request(json!({"op":"switch-lane","key":key,"offset":i-1})));
+                });
+            }
+            Signal::Track(s, i) => {
+                pending = Some(if s {
+                    Control::Subtitle(i)
+                } else {
+                    Control::Audio(i)
+                })
+            }
+            Signal::ControlsReady => {
+                state_sent = false;
+                refresh = true;
+                list_update = list_ready;
+            }
+            Signal::Episode(n)
+                if sample.ready_ms.is_some()
+                    && n > 0
+                    && n <= episodes.len()
+                    && Some(n - 1) != current =>
+            {
+                selected = Some(n - 1);
+                break;
+            }
+            Signal::Loaded => {
+                if let Ok(n) = p
+                    .property("current-tracks/video/dolby-vision-profile")
+                    .parse::<u8>()
+                {
+                    if n > 0 {
+                        profile = n;
+                        dolby = true;
+                        if n == 5
+                            && auto_dolby
+                            && !force_sw
+                            && !headless
+                            && p.command(&["set", "hwdec", "no"]).is_err()
+                        {
+                            sample.notice = "杜比视界 P5 兼容解码切换失败".into();
+                        }
+                    }
+                }
+            }
+            Signal::Ready if sample.ready_ms.is_none() => {
+                sample.ready_ms = Some(
+                    start.elapsed().as_millis() + args["queue_ms"].as_u64().unwrap_or(0) as u128,
+                );
+                let _ = p.command(&["set", "cache-pause", "yes"]);
+                if audio.is_none() {
+                    audio = selected_track(p, &meta, "aid", "AudioTracks");
+                }
+                if sub.is_none() {
+                    sub = selected_track(p, &meta, "sid", "SubTracks");
+                }
+                event = "Start";
+                seeking = false;
+            }
+            Signal::Seek => seeking = true,
+            Signal::Ready if seeking => {
+                event = "Seeked";
+                seeking = false;
+            }
+            Signal::End(reason, code) => {
+                if reason == 4 || sample.ready_ms.is_none() {
+                    failure = Some(match code {
+                        -14 => "无法初始化音频设备，请检查声卡和默认输出设备".into(),
+                        -15 => "视频输出初始化失败，请检查显卡驱动".into(),
+                        -17 => "不支持的媒体封装，或媒体头部不完整".into(),
+                        _ => format!("播放中断，libmpv 返回 {code} (原因 {reason})"),
+                    });
+                }
+                eof = reason == 0;
+                reusable = matches!(reason, 0 | 2);
+                break;
+            }
+            _ => {}
+        }
+        if list_update && !headless {
+            let labels: Vec<_> = episodes
+                .iter()
+                .map(|v| {
+                    format!(
+                        "S{:02}E{:02}   {}",
+                        tr(v, "ParentIndexNumber"),
+                        tr(v, "IndexNumber"),
+                        v["Name"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            let playlist = json!({"rows":labels,"current":current.map(|i|i+1).unwrap_or_default(),"next":next_episode(&episodes,current).map(|i|i+1).unwrap_or_default()});
+            let _ = p.command(&["script-message", "lp-list", &playlist.to_string()]);
+            list_update = false;
+        }
+        if refresh || !event.is_empty() {
+            let state = json!({"title":args["title"],"tracks":meta["Tracks"],"audio":audio,"sub":sub,"jump":meta["Jump"],"intro":intro_seconds(&meta,&args),"series":series.is_some()});
+            if !headless {
+                if !state_sent {
+                    let options = json!({"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
+                    let _ = p.command(&["script-message", "lp-options", &options.to_string()]);
+                    state_sent = true;
+                }
+                let _ = p.command(&["script-message", "lp-state", &state.to_string()]);
+            }
+            refresh = false;
+        }
+        if !event.is_empty()
+            || last_update.is_none_or(|t| t.elapsed() >= Duration::from_millis(480))
+        {
+            last_update = Some(Instant::now());
+            let ready = sample.ready_ms.is_some();
+            let mut stats =
+                json!({"op":"stats","key":key,"seeking":seeking,"paused":sample.paused});
+            if ready && !seeking {
+                sample.duration = p.property("duration").parse().unwrap_or(sample.duration);
+                sample.buffered = p
+                    .property("demuxer-cache-duration")
+                    .parse()
+                    .unwrap_or_default();
+                let forward = p
+                    .property("demuxer-cache-state/fw-bytes")
+                    .parse::<i64>()
+                    .unwrap_or_default();
+                stats = json!({"op":"stats","key":key,"ready":true,"duration":ticks(sample.duration),"paused":p.property("pause")=="yes","buffered":sample.buffered,"forward":forward});
+            }
+            sample.stat = request(stats).unwrap_or_default();
+            if ready && !seeking {
+                // Reconcile once the decoder knows a duration missing from PlaybackInfo.
+                if sample.stat["Plan"].is_object() {
+                    let actual = cache_options(&sample.stat["Plan"]);
+                    if (seconds, limit) != actual {
+                        (seconds, limit) = actual;
+                        if p.command(&["set", "cache-secs", &format!("{seconds:.6}")])
+                            .is_err()
+                            || p.command(&["set", "demuxer-max-bytes", &limit.to_string()])
+                                .is_err()
+                        {
+                            sample.notice = "无法更新播放核心的缓存上限".into();
+                        }
+                    }
+                }
+                let ahead = sample.stat["DiskAhead"].as_f64().unwrap_or_default();
+                let extra = ahead * sample.duration / size as f64;
+                sample.stat["AheadSeconds"] = json!(extra);
+                sample.buffered += extra;
+                if sample.duration > 0. {
+                    sample.buffered = sample.buffered.min((sample.duration - sample.pos).max(0.));
+                }
+            }
+            if ready {
+                let hw = p.property("hwdec-current");
+                let decode = if hw.is_empty() || hw == "no" {
+                    if dolby && auto_dolby && meta["Software"] != true {
+                        "自动软解"
+                    } else {
+                        "软解"
+                    }
+                } else {
+                    hw.as_str()
+                };
+                let gamma = p.property("video-params/gamma");
+                let range = if dolby {
+                    "Dolby Vision"
+                } else {
+                    match gamma.as_str() {
+                        "pq" | "st2084" => "HDR PQ",
+                        "hlg" => "HDR HLG",
+                        "" => "视频",
+                        _ => "SDR",
+                    }
+                };
+                sample.video = if dolby && profile > 0 {
+                    format!("{range} P{profile} · {decode}")
+                } else {
+                    format!("{range} · {decode}")
+                };
+                sample.stat["Video"] = json!(sample.video);
+            }
+            if last_read.elapsed() >= Duration::from_millis(900) {
+                let bytes = sample.stat["Received"].as_i64().unwrap_or_default();
+                sample.rate = (bytes - last_bytes) as f64 / last_read.elapsed().as_secs_f64();
+                last_bytes = bytes;
+                last_read = Instant::now();
+            }
+
+            sample.stat["Rate"] = json!(sample.rate);
+            sample.stat["ReadyMs"] = json!(sample.ready_ms);
+            sample.stat["Remaining"] = json!(remaining);
+            if ready {
+                sample.sub_delay = p.property("sub-delay").parse().unwrap_or(sample.sub_delay);
+                sample.audio_delay = p
+                    .property("audio-delay")
+                    .parse()
+                    .unwrap_or(sample.audio_delay);
+                if !warmed
+                    && !last_episode
+                    && sample.duration > 0.
+                    && sample.pos >= sample.duration * 0.8
+                    && sample.duration - sample.pos <= 480.
+                {
+                    if let Some(n) = next_episode(&episodes, current) {
+                        let q = json!({"op":"warm-episode","series":args["series"],"loginID":args["loginID"],"id":episodes[n]["Id"]});
+                        thread::spawn(move || {
+                            let _ = request(q);
+                        });
+                        warmed = true;
+                    }
+                }
+                let count = p.property("frame-drop-count").parse::<u64>().unwrap_or(0)
+                    + p.property("decoder-frame-drop-count")
+                        .parse::<u64>()
+                        .unwrap_or(0);
+                if !seeking && !sample.paused {
+                    let diagnostic = if tr(&sample.stat, "WaitMs") >= 1200 {
+                        Some("正在等待节点响应")
+                    } else if p.property("paused-for-cache") == "yes" {
+                        Some(if sample.rate < 1. {
+                            "网络接收停滞"
+                        } else {
+                            "下载速度不足，正在缓冲"
+                        })
+                    } else if count >= dropped + 3 {
+                        Some("解码或渲染掉帧")
+                    } else {
+                        None
+                    };
+                    if let Some(issue) = diagnostic {
+                        status = issue;
+                        issue_until = Some(Instant::now() + Duration::from_secs(5));
+                    }
+                }
+                dropped = count;
+                sample.stat["Dropped"] = json!(dropped);
+                sample.stat["Diagnostic"] =
+                    json!(if issue_until.is_some_and(|t| Instant::now() < t) {
+                        status
+                    } else {
+                        "播放正常"
+                    });
+                let proxy = sample.stat["ProxyBytes"].as_u64().unwrap_or_default();
+                if !notified
+                    && quota > 0
+                    && proxy > 0
+                    && proxy + meta["MonthProxy"].as_u64().unwrap_or(0) >= quota
+                {
+                    notified = true;
+                    sample.notice = format!("本月代理流量已达 {} GiB", quota >> 30);
+                    let _ = p.command(&["script-message", "lp-notice", &sample.notice]);
+                }
+            }
+            sample.audio = audio;
+            sample.subtitle = sub;
+            if !headless {
+                let _ = p.command(&["script-message", "lp-stats", &sample.stat.to_string()]);
+            }
+            if sample.ready_ms.is_some() {
+                #[cfg(test)]
+                {
+                    sample.has_sub_text |= !p.property("sub-text").is_empty();
+                    sample.graphic_sub |= p.property("current-tracks/sub/codec").contains("pgs");
+                    assert_eq!(p.property("sub-ass-override"), "no");
+                    assert_eq!(p.property("embeddedfonts"), "yes");
+                    let applied = p.property("cache-secs").parse::<f64>().unwrap();
+                    assert!(
+                        (applied - seconds).abs() < 0.01,
+                        "cache-secs {applied} vs {seconds}"
+                    );
+                    assert_eq!(
+                        p.property("demuxer-max-bytes").parse::<i64>().unwrap(),
+                        limit
+                    );
+                }
+                let prev = sample.pos;
+                sample.pos = p.property("time-pos").parse().unwrap_or(sample.pos);
+                let now = Instant::now();
+                if let Some(t) = watched_clock {
+                    if playing && !seeking && event != "Seeked" && sample.pos > prev {
+                        sample.watched_ms += now.duration_since(t).as_millis().min(1600) as u64;
+                    }
+                }
+                watched_clock = Some(now);
+                let paused = p.property("pause") == "yes";
+                if paused != sample.paused && event.is_empty() {
+                    event = if paused { "Pause" } else { "Unpause" }
+                }
+                sample.paused = paused;
+                playing = !paused && !seeking && p.property("paused-for-cache") != "yes";
+                if event.is_empty() && last_report.elapsed() >= Duration::from_secs(10) {
+                    event = "TimeUpdate"
+                }
+                if !event.is_empty() {
+                    report(event, &sample, audio, sub);
+                    last_report = Instant::now();
+                }
+            }
+            for msg in problems.try_iter() {
+                sample.notice = msg
+            }
+            update(&sample);
+        }
+    }
+    sample.stat = request(json!({"op":"finish","key":key})).unwrap_or_default();
+    if let Some(text) = sample.stat["Problem"].as_str().filter(|s| !s.is_empty()) {
+        failure = Some(text.to_string())
+    }
+    if playing && !seeking && failure.is_none() {
+        if let Some(t) = watched_clock {
+            sample.watched_ms += t.elapsed().as_millis().min(1600) as u64;
+        }
+    }
+    sample.completed = eof && failure.is_none() && sample.ready_ms.is_some();
+    if sample.completed && !last_episode && meta["AutoNext"] == true {
+        selected = next_episode(&episodes, current);
+    }
+    if failure.is_none() {
+        sample.next = selected.and_then(|n| episodes.get(n).cloned());
+    }
+    if sample.completed && sample.duration > 0.0 {
+        sample.pos = sample.duration
+    }
+    if sample.ready_ms.is_some() {
+        report("Stopped", &sample, audio, sub);
+    }
+    drop(events);
+    if sample.next.is_some() {
+        // Drain this item's EndFile before reusing the private input. Manual
+        // selection can happen while paused or while the reader is blocked.
+        if !eof {
+            p.command(&["stop"])?;
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                if matches!(p.wait(), Signal::End(_, _)) {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err("等待上集结束超时".into());
+                }
+            }
+        }
+        if !headless {
+            let _ = p.command(&["script-message", "lp-reset"]);
+        }
+    } else if reusable && !headless && failure.is_none() {
+        let _ = p.command(&["script-message", "lp-standby"]);
+        let _ = p.command(&["set", "fullscreen", "no"]);
+        thread::sleep(Duration::from_millis(85));
+        if !p.visible(false) {
+            drop(player.take());
+        }
+    } else {
+        drop(player.take());
+    }
+    if headless || reporter.is_finished() {
+        let _ = reporter.join();
+    }
+    for msg in problems.try_iter() {
+        sample.notice = msg
+    }
+    sample.rate = 0.;
+    update(&sample);
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod episode_tests {
+    use super::*;
+    #[test]
+    fn distinct_dolby_profiles() {
+        assert_eq!(dv_profile(&json!({"DvProfile":"5"})), 5);
+        assert_eq!(dv_profile(&json!({"DvProfile":8})), 8);
+        assert_eq!(dv_profile(&json!({"VideoRange":"DolbyVision"})), 0);
+        assert_eq!(dv_profile(&json!({"DvProfile":261})), 0);
+    }
+    #[test]
+    fn next_uses_real_episodes_and_stops_at_end() {
+        let eps = vec![
+            json!({"ParentIndexNumber":0}),
+            json!({"ParentIndexNumber":1,"IndexNumber":5}),
+            json!({"ParentIndexNumber":2,"IndexNumber":3}),
+        ];
+        assert_eq!(next_episode(&eps, None), None);
+        assert_eq!(next_episode(&eps, Some(0)), None);
+        assert_eq!(next_episode(&eps, Some(1)), Some(2));
+        assert_eq!(next_episode(&eps, Some(2)), None);
+        assert_eq!(
+            intro_seconds(&json!({"Intro":30}), &json!({"position":0})),
+            30
+        );
+        assert_eq!(
+            intro_seconds(&json!({"Intro":30}), &json!({"position":1})),
+            0
+        );
+    }
+}

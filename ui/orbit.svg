@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 620" fill="none">
+<defs>
+<linearGradient id="back" x1="0.1" y1="0" x2="0.75" y2="1"><stop stop-color="#1c3437"/><stop offset="1" stop-color="#10151b"/></linearGradient>
+<linearGradient id="ball" x1="0.3" y1="0" x2="0.65" y2="0.93"><stop stop-color="#dbff85"/><stop offset=".4" stop-color="#78e0ac"/><stop offset="1" stop-color="#1e4446"/></linearGradient>
+<linearGradient id="wave"><stop stop-color="#68ded3"/><stop offset="0.45" stop-color="#72ecac"/><stop offset="1" stop-color="#d7fc84"/></linearGradient>
+</defs>
+<path fill="url(#back)" d="M0 0h560v620H0z"/>
+<g stroke="#9df9bf" opacity=".21"><circle cx="280" cy="263" r="162"/><circle cx="280" cy="263" r="183"/><circle cx="280" cy="263" r="210"/></g>
+<circle cx="280" cy="263" r="131" fill="url(#ball)"/>
+<path d="M249 197Q242 193 242 203V318Q242 329 251 324L351 269Q362 262 351 255Z" fill="#193037"/>
+<path d="M0 289 Q120 256 287 355T560 201V620H0Z" fill="#131e25"/>
+<path d="M-50 310 C 185 205, 280 528, 606 160" stroke="url(#wave)" stroke-width="1.5" opacity="0.840"/>
+<path d="M-50 316 C 185 210, 280 530, 606 168" stroke="url(#wave)" stroke-width="1.5" opacity="0.826"/>
+<path d="M-50 322 C 185 215, 280 532, 606 176" stroke="url(#wave)" stroke-width="1.5" opacity="0.812"/>
+<path d="M-50 328 C 185 220, 280 534, 606 184" stroke="url(#wave)" stroke-width="1.5" opacity="0.798"/>
+<path d="M-50 334 C 185 225, 280 536, 606 192" stroke="url(#wave)" stroke-width="1.5" opacity="0.784"/>
+<path d="M-50 340 C 185 230, 280 538, 606 200" stroke="url(#wave)" stroke-width="1.5" opacity="0.770"/>
+<path d="M-50 346 C 185 235, 280 540, 606 208" stroke="url(#wave)" stroke-width="1.5" opacity="0.756"/>
+<path d="M-50 352 C 185 240, 280 542, 606 216" stroke="url(#wave)" stroke-width="1.5" opacity="0.742"/>
+<path d="M-50 358 C 185 245, 280 544, 606 224" stroke="url(#wave)" stroke-width="1.5" opacity="0.728"/>
+<path d="M-50 364 C 185 250, 280 546, 606 232" stroke="url(#wave)" stroke-width="1.5" opacity="0.714"/>
+<path d="M-50 370 C 185 255, 280 548, 606 240" stroke="url(#wave)" stroke-width="1.5" opacity="0.700"/>
+<path d="M-50 376 C 185 260, 280 550, 606 248" stroke="url(#wave)" stroke-width="1.5" opacity="0.686"/>
+<path d="M-50 382 C 185 265, 280 552, 606 256" stroke="url(#wave)" stroke-width="1.5" opacity="0.672"/>
+<path d="M-50 388 C 185 270, 280 554, 606 264" stroke="url(#wave)" stroke-width="1.5" opacity="0.658"/>
+<path d="M-50 394 C 185 275, 280 556, 606 272" stroke="url(#wave)" stroke-width="1.5" opacity="0.644"/>
+<path d="M-50 400 C 185 280, 280 558, 606 280" stroke="url(#wave)" stroke-width="1.5" opacity="0.630"/>
+<path d="M-50 406 C 185 285, 280 560, 606 288" stroke="url(#wave)" stroke-width="1.5" opacity="0.616"/>
+<path d="M-50 412 C 185 290, 280 562, 606 296" stroke="url(#wave)" stroke-width="1.5" opacity="0.602"/>
+<path d="M-50 418 C 185 295, 280 564, 606 304" stroke="url(#wave)" stroke-width="1.5" opacity="0.588"/>
+<path d="M-50 424 C 185 300, 280 566, 606 312" stroke="url(#wave)" stroke-width="1.5" opacity="0.574"/>
+<path d="M-50 430 C 185 305, 280 568, 606 320" stroke="url(#wave)" stroke-width="1.5" opacity="0.560"/>
+<path d="M-50 436 C 185 310, 280 570, 606 328" stroke="url(#wave)" stroke-width="1.5" opacity="0.546"/>
+<path d="M-50 442 C 185 315, 280 572, 606 336" stroke="url(#wave)" stroke-width="1.5" opacity="0.532"/>
+<path d="M-50 448 C 185 320, 280 574, 606 344" stroke="url(#wave)" stroke-width="1.5" opacity="0.518"/>
+<path d="M-50 454 C 185 325, 280 576, 606 352" stroke="url(#wave)" stroke-width="1.5" opacity="0.504"/>
+<path d="M-50 460 C 185 330, 280 578, 606 360" stroke="url(#wave)" stroke-width="1.5" opacity="0.490"/>
+<path d="M-50 466 C 185 335, 280 580, 606 368" stroke="url(#wave)" stroke-width="1.5" opacity="0.476"/>
+<path d="M-50 472 C 185 340, 280 582, 606 376" stroke="url(#wave)" stroke-width="1.5" opacity="0.462"/>
+<path d="M-50 478 C 185 345, 280 584, 606 384" stroke="url(#wave)" stroke-width="1.5" opacity="0.448"/>
+<path d="M-50 484 C 185 350, 280 586, 606 392" stroke="url(#wave)" stroke-width="1.5" opacity="0.434"/>
+<path d="M-50 490 C 185 355, 280 588, 606 400" stroke="url(#wave)" stroke-width="1.5" opacity="0.420"/>
+<path d="M-50 496 C 185 360, 280 590, 606 408" stroke="url(#wave)" stroke-width="1.5" opacity="0.406"/>
+<path d="M-50 502 C 185 365, 280 592, 606 416" stroke="url(#wave)" stroke-width="1.5" opacity="0.392"/>
+<path d="M-50 508 C 185 370, 280 594, 606 424" stroke="url(#wave)" stroke-width="1.5" opacity="0.378"/>
+<path d="M-50 514 C 185 375, 280 596, 606 432" stroke="url(#wave)" stroke-width="1.5" opacity="0.364"/>
+<path d="M-50 520 C 185 380, 280 598, 606 440" stroke="url(#wave)" stroke-width="1.5" opacity="0.350"/>
+<path d="M-50 526 C 185 385, 280 600, 606 448" stroke="url(#wave)" stroke-width="1.5" opacity="0.336"/>
+<path d="M-50 532 C 185 390, 280 602, 606 456" stroke="url(#wave)" stroke-width="1.5" opacity="0.322"/>
+<path d="M-50 538 C 185 395, 280 604, 606 464" stroke="url(#wave)" stroke-width="1.5" opacity="0.308"/>
+<path d="M-50 544 C 185 400, 280 606, 606 472" stroke="url(#wave)" stroke-width="1.5" opacity="0.294"/>
+<path d="M-50 550 C 185 405, 280 608, 606 480" stroke="url(#wave)" stroke-width="1.5" opacity="0.280"/>
+<path d="M-50 556 C 185 410, 280 610, 606 488" stroke="url(#wave)" stroke-width="1.5" opacity="0.266"/>
+<path d="M-50 562 C 185 415, 280 612, 606 496" stroke="url(#wave)" stroke-width="1.5" opacity="0.252"/>
+<path d="M-50 568 C 185 420, 280 614, 606 504" stroke="url(#wave)" stroke-width="1.5" opacity="0.238"/>
+<path d="M-50 574 C 185 425, 280 616, 606 512" stroke="url(#wave)" stroke-width="1.5" opacity="0.224"/>
+<path d="M-50 580 C 185 430, 280 618, 606 520" stroke="url(#wave)" stroke-width="1.5" opacity="0.210"/>
+<path d="M-50 586 C 185 435, 280 620, 606 528" stroke="url(#wave)" stroke-width="1.5" opacity="0.196"/>
+</svg>

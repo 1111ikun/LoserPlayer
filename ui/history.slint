@@ -1,0 +1,90 @@
+import { Label, Action, Round } from "common.slint";
+import { ListView } from "std-widgets.slint";
+export struct WatchRow {
+    date:string, title:string, progress:string, watched:string, bytes:string,
+    route:string, reused:string, complete:bool
+}
+export struct NodeRow {name:string, kind:string, bytes:string, share:string, amount:float}
+export global HistoryUI {
+    in-out property<[WatchRow]> rows;
+    in-out property<[NodeRow]> nodes;
+    in-out property<[string]> totals;
+    in-out property<string> period;
+    in-out property<string> pages;
+    in-out property<string> note;
+    in-out property<bool> busy;
+    in-out property<bool> prev;
+    in-out property<bool> next;
+    in-out property<int> offset;
+    callback load(int);
+}
+export component HistoryPage inherits Rectangle {
+    background:#10151b;
+    callback back();
+    property<bool> summary;
+    TouchArea {}
+    pane:=Rectangle{
+        width:min(parent.width - 88px,1340px);height:parent.height - 60px;
+        Round{x:0;y:5px;width:36px;height:36px;icon:@image-url("prev.svg");hit=>{root.back();}}
+        Label{x:53px;y:0px;height:46px;width:165px;text:"播放统计";font-size:25px;font-weight:800;color:#f4f8fa;}
+        Label{x:194px;y:2px;height:44px;width:parent.width - 370px;text:HistoryUI.period;font-size:14px;}
+        Action{x:parent.width - 106px;y:3px;width:106px;height:38px;label:HistoryUI.busy?"刷新中…":"刷新";
+            enabled:!HistoryUI.busy;tapped=>{HistoryUI.load(HistoryUI.offset);}}
+        for name[i] in ["播放次数","观看时长","视频下载","其中经代理","历史缓存回读"]: Rectangle{
+            x:i*(parent.width+12px)/5;y:70px;height:101px;width:(parent.width - 48px)/5;
+            background:i==2?#19372c:#19212a;border-radius:12px;
+            Label{x:18px;y:16px;height:23px;width:parent.width - 30px;text:name;font-size:14px;color:i==2?#9bdcac:#abb9c8;}
+            Label{x:18px;y:44px;height:38px;width:parent.width - 26px;font-size:pane.width<1000px?20px:23px;font-weight:700;
+                text:HistoryUI.totals.length==5?HistoryUI.totals[i]:"—";color:i==2?#9befa4:#f1f6fa;}
+        }
+        Action{x:0;y:196px;width:112px;label:"播放记录";active:!root.summary;tapped=>{root.summary=false;}}
+        Action{x:122px;y:196px;width:112px;label:"线路用量";active:root.summary;tapped=>{root.summary=true;}}
+        Label{x:252px;y:195px;width:parent.width - 252px;height:37px;horizontal-alignment:right;text:HistoryUI.note;
+            color:#e9b087;}
+        table:=Rectangle{y:248px;height:parent.height - 300px;width:100%;background:#161d25;border-radius:10px;
+            Rectangle{x:0;y:0;width:100%;height:40px;background:#202b36;border-radius:8px;
+                for h[i] in ["开始时间","片名与播放进度","观看时长","视频下载","缓存回读","播放线路与用量"]: Label{
+                    visible:!root.summary;x:18px+(parent.width - 32px)*[0,0.135,0.40,0.52,0.64,0.76][i];width:160px;text:h;}
+                for h[i] in ["播放线路","连接方式","视频下载","流量占比"]: Label{
+                    visible:root.summary;x:18px+(parent.width - 32px)*[0,0.35,0.50,0.67][i];width:150px;text:h;}
+            }
+            if !root.summary: ListView{
+                y:42px;height:parent.height - 46px;
+                for row in HistoryUI.rows: Rectangle{
+                    height:65px;width:100%;property<length> row-width:table.width - 32px;
+                    Label{x:18px;width:parent.row-width*0.13;text:row.date;}
+                    Label{x:18px+parent.row-width*0.135;y:7px;height:26px;width:parent.row-width*0.25;text:row.title;color:#f1f4f8;font-size:15px;font-weight:600;}
+                    Label{x:18px+parent.row-width*0.135;y:33px;height:24px;width:parent.row-width*0.25;text:row.progress;color:row.complete?#8de39a:#95a9bc;}
+                    Label{x:18px+parent.row-width*0.40;width:parent.row-width*0.115;text:row.watched;color:#dae4ef;}
+                    Label{x:18px+parent.row-width*0.52;width:parent.row-width*0.114;text:row.bytes;color:#8de39a;}
+                    Label{x:18px+parent.row-width*0.64;width:parent.row-width*0.115;text:row.reused;}
+                    Label{x:18px+parent.row-width*0.76;width:parent.row-width*0.23;text:row.route;wrap:word-wrap;}
+                    Rectangle{x:18px;y:64px;height:1px;width:parent.width - 36px;background:#26303c;}
+                }
+            }
+            if root.summary: ListView{
+                y:42px;height:parent.height - 46px;
+                for r in HistoryUI.nodes: Rectangle{
+                    height:62px;width:100%;property<length> row-width:table.width - 32px;
+                    Label{x:18px;width:parent.row-width*0.34;text:r.name;color:#f0f5f9;font-size:15px;}
+                    Label{x:18px+parent.row-width*0.35;width:parent.row-width*0.14;text:r.kind;}
+                    Label{x:18px+parent.row-width*0.50;width:parent.row-width*0.16;text:r.bytes;color:#ebf5f5;}
+                    Rectangle{x:18px+parent.row-width*0.67;y:28px;height:7px;width:parent.row-width*0.218;border-radius:5px;background:#30414d;
+                        Rectangle{x:0;height:100%;width:parent.width*r.amount;border-radius:5px;background:#68ce78;}}
+                    Label{x:18px+parent.row-width*0.9;width:parent.row-width*0.09;text:r.share;horizontal-alignment:right;}
+                    Rectangle{x:18px;y:61px;height:1px;width:parent.width - 36px;background:#26303c;}
+                }
+            }
+            if (root.summary ? HistoryUI.nodes.length : HistoryUI.rows.length)==0: Label{
+                y:45px;height:parent.height - 45px;text:HistoryUI.busy?"正在读取本机统计…":root.summary?"暂无线路流量":"开始播放后，记录会出现在这里";
+                font-size:16px;horizontal-alignment:center;}
+        }
+        Label{x:0;y:parent.height - 38px;width:parent.width - 252px;height:35px;text:"仅统计本机收到的视频数据，不含图片、字幕及协议开销。保留天数可在播放设置中更改。";}
+        if !root.summary: Rectangle{
+            x:parent.width - 236px;width:236px;y:parent.height - 38px;height:36px;
+            Round{x:0;enabled:HistoryUI.prev && !HistoryUI.busy;icon:@image-url("prev.svg");hit=>{HistoryUI.load(HistoryUI.offset - 50);}}
+            Label{x:40px;width:156px;text:HistoryUI.pages;horizontal-alignment:center;}
+            Round{x:parent.width - 34px;enabled:HistoryUI.next && !HistoryUI.busy;icon:@image-url("next.svg");hit=>{HistoryUI.load(HistoryUI.offset+50);}}
+        }
+    }
+}

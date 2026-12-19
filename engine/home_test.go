@@ -1,0 +1,213 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestInlineEpisodes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Header.Get("X-Emby-Token") != "fixture" {
+			t.Error("missing auth")
+		}
+		switch r.URL.Path {
+		case "/test/emby/Shows/s/Seasons":
+			if q.Get("UserId") != "u1" || q.Has("Limit") {
+				t.Error(q)
+			}
+			fmt.Fprint(w, `{"Items":[{"Id":"season","IndexNumber":2,"UserData":{"UnplayedItemCount":8}}]}`)
+		case "/test/emby/Shows/s/Episodes":
+			if q.Get("UserId") != "u1" || q.Get("Limit") != "24" {
+				t.Error(q)
+			}
+			if q.Get("StartIndex") == "0" {
+				if q.Has("SeasonId") {
+					t.Error("empty season should not set a filter")
+				}
+				fmt.Fprint(w, `{"Items":[]}`)
+				return
+			}
+			if q.Get("StartIndex") != "24" || q.Get("SeasonId") != "season" {
+				t.Error(q)
+			}
+			// A server that ignores StartIndex and Limit.
+			items := make([]item, 27)
+			for i := range items {
+				items[i].IndexNumber = i + 1
+			}
+			json.NewEncoder(w).Encode(items)
+		case "/test/emby/Items/person/Images/Primary":
+			if q.Get("MaxWidth") != "256" || q.Get("Tag") != "avatar" {
+				t.Error(q)
+			}
+			fmt.Fprint(w, "avatar")
+		default:
+			t.Error("unexpected additional request", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	c, _ := newClient(srv.URL + "/test")
+	c.user, c.token = "u1", "fixture"
+	for _, q := range []command{{Kind: "detail-seasons", ID: "s"}, {Kind: "season", Series: "s"}, {Kind: "season", Series: "s", ID: "season", Offset: 24}} {
+		val, err := c.browse(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(val)
+		var page struct {
+			Items            []item
+			TotalRecordCount int
+		}
+		if err = json.Unmarshal(b, &page); err != nil {
+			t.Fatal(err)
+		}
+		if q.Kind == "detail-seasons" && (len(page.Items) != 1 || page.Items[0].UserData.UnplayedItemCount != 8) {
+			t.Fatal(string(b))
+		}
+		if q.Offset == 24 && (len(page.Items) != 3 || page.Items[0].IndexNumber != 25 || page.TotalRecordCount != 27) {
+			t.Fatal(string(b))
+		}
+	}
+	if data, err := c.artwork(command{Kind: "Primary", ID: "person", Offset: 4, Text: "avatar"}); err != nil || string(data) != "avatar" {
+		t.Fatal(err)
+	}
+}
+
+func TestLatestCompatibility(t *testing.T) {
+	const raw = `[{"Id":"e1","Type":"Episode","SeriesId":"s1","SeriesName":"剧","ParentBackdropItemId":"s1","Overview":"简介","BackdropImageTags":["b"],"Genres":["科幻"]},{"Id":"e2","Type":"Episode","SeriesId":"s1"},{"Id":"42","Type":"Movie","Name":"电影","MediaSources":[{"DirectStreamUrl":"secret"}]}]`
+	for _, body := range []string{raw, `{"Items":` + raw + `,"TotalRecordCount":3}`} {
+		var count atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			count.Add(1)
+			if r.URL.Path != "/test/emby/Users/u1/Items/Latest" || r.URL.Query().Get("GroupItems") != "true" || r.URL.Query().Get("Limit") != "24" || r.Header.Get("X-Emby-Token") != "fixture" {
+				t.Error("unexpected latest request")
+			}
+			fmt.Fprint(w, body)
+		}))
+		c, _ := newClient(srv.URL + "/test/emby")
+		c.user, c.token = "u1", "fixture"
+		data, err := c.browse(command{Kind: "latest"})
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(data)
+		var result struct {
+			Items            []item
+			TotalRecordCount int
+		}
+		if json.Unmarshal(b, &result) != nil || count.Load() != 1 || len(result.Items) != 2 || result.TotalRecordCount != 2 ||
+			result.Items[0].Id != "e1" || result.Items[0].Overview != "简介" || result.Items[0].ParentBackdropItemId != "s1" ||
+			result.Items[1].Id != "42" || len(result.Items[1].MediaSources) > 0 {
+			t.Fatal(string(b))
+		}
+	}
+}
+func TestSessionArtCache(t *testing.T) {
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		if r.URL.Path != "/test/emby/Items/42/Images/Backdrop" || r.URL.Query().Get("MaxWidth") != "2048" {
+			t.Error("incorrect banner path")
+		}
+		fmt.Fprint(w, r.Header.Get("X-Emby-Token"))
+	}))
+	defer srv.Close()
+	q := command{Kind: "Backdrop", ID: "42", Text: "tag", Offset: 2}
+	for _, user := range []string{"a", "b"} {
+		c, _ := newClient(srv.URL + "/test")
+		c.token = user
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Go(func() {
+				data, err := c.artwork(q)
+				if err != nil || string(data) != user {
+					t.Error("wrong cache scope")
+				}
+			})
+		}
+		wg.Wait()
+		q.Text = "updated"
+		if _, err := c.artwork(q); err != nil {
+			t.Fatal(err)
+		}
+		q.Text = "tag"
+	}
+	if count.Load() != 4 {
+		t.Fatal("unexpected request count", count.Load())
+	}
+}
+
+func TestPreviewIsBoundedAndScoped(t *testing.T) {
+	row := item{Id: "1", MediaSources: []source{{DirectStreamUrl: "secret"}}}
+	preview := homePreview{Account: "a", Updated: time.Now(), Items: []item{row}}
+	raw, _ := json.Marshal(preview)
+	if len(previewItems(raw, "b").Items) != 0 {
+		t.Fatal("cross login")
+	}
+	if got := previewItems(raw, "a"); len(got.Items) != 1 || got.Items[0].MediaSources != nil {
+		t.Fatal("bad preview")
+	}
+	preview.Updated = time.Now().Add(-7 * time.Hour)
+	raw, _ = json.Marshal(preview)
+	if len(previewItems(raw, "a").Items) != 0 {
+		t.Fatal("expired preview")
+	}
+}
+
+func TestViewOrderOnEmbyAndMG(t *testing.T) {
+	for _, tc := range []struct {
+		name, server, config, expected string
+	}{
+		{"Emby", "emby", `{"OrderedViews":["c","missing","C","a"]}`, "cabd"},
+		{"MG", "mediastation-go-001", `{"OrderedViews":["d","b"]}`, "bacd"},
+		{"default", "compatible", "null", "bacd"},
+		{"unexpected-config", "compatible", "[]", "bacd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				switch r.URL.Path {
+				case "/test/emby/Users/AuthenticateByName":
+					fmt.Fprintf(w, "{\"User\":{\"Id\":\"u1\",\"Configuration\":%s},\"ServerId\":%q,\"AccessToken\":\"demo\"}", tc.config, tc.server)
+				case "/test/emby/Users/u1/Views":
+					if r.URL.Query().Has("Limit") || r.URL.Query().Has("SortBy") || r.Header.Get("X-Emby-Token") != "demo" {
+						t.Error("unexpected overrides for user library list")
+					}
+					json.NewEncoder(w).Encode(itemPage{Items: []item{{Id: "b"}, {Id: "a"}, {Id: "c"}, {Id: "d"}}, TotalRecordCount: 4})
+				default:
+					t.Error("extra request", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			c, err := newClient(server.URL + "/test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = c.login("fixture", ""); err != nil {
+				t.Fatal(err)
+			}
+			page, err := c.query(command{Kind: "views"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, v := range page.Items {
+				got += v.Id
+			}
+			if got != tc.expected || requests.Load() != 2 {
+				t.Fatal(got, requests.Load())
+			}
+		})
+	}
+}

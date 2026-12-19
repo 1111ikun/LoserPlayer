@@ -1,0 +1,114 @@
+-- Run from the player directory with: luajit tools/fixture/chapters.lua
+-- Drive the real OSD, script messages and click handlers with a deterministic clock.
+local noop=function() end
+local msg,keys,events={}, {}, {}
+local now,cur,dur,paused,drawn,embedded,x,y=10,0,1500,false,"",{},0,0
+local commands,refresh,observe={},nil,nil
+local osd={update=function(s) drawn=s.data end,remove=function() drawn="" end}
+local function draw()
+    return setmetatable({text="",append=function(a,s) a.text=a.text..s end},{__index=function()return noop end})
+end
+local mp={
+    create_osd_overlay=function() return osd end, get_time=function() return now end,
+    get_osd_size=function()return 1000,600 end,get_mouse_pos=function()return x,y end,
+    get_property_number=function(k,d) if k=="duration" then return dur elseif k=="time-pos" then return cur end return d end,
+    get_property_bool=function(k,d)if k=="pause" then return paused end return d end,
+    get_property_native=function(k,d) if k=="chapter-list" then return embedded end return d end,
+    get_property=function(k,d)return d end, set_property_native=noop, set_property_number=noop,
+    add_forced_key_binding=function(k,name,f)keys[k]=f end,remove_key_binding=noop,
+    add_periodic_timer=function(sec,f)if sec<1 then refresh=f end end,
+    register_script_message=function(name,f)msg[name]=f end,register_event=function(k,f)events[k]=f end,
+    observe_property=function(k,t,f)if k=="chapter-list" then observe=f end end,
+    commandv=function(...) commands[#commands+1]={...} end,
+}
+package.loaded["mp"]=mp
+package.loaded["mp.assdraw"]={ass_new=draw}
+package.loaded["mp.utils"]={parse_json=function(t)return t end}
+dofile("ui/controls.lua")
+local function at(t)
+    cur=t;now=now+.1;refresh()
+end
+local function check(text,shown)
+    assert((drawn:find(text,1,true)~=nil)==shown,("time=%g expected %s %s, got %s"):format(cur,text,tostring(shown),drawn:sub(-200)))
+end
+local function click(cx,cy)
+    x,y=cx or 874,cy or 449
+    keys.MBTN_LEFT({event="down"})
+end
+local function start(opts,series,n,intro)
+    msg["lp-reset"]()
+    commands,embedded,cur,paused={}, {},0,false
+    opts.keys=""
+    msg["lp-options"](opts)
+    msg["lp-state"]({title="demo",series=series,intro=intro or 30})
+    msg["lp-list"]({rows={"Episode 1","Episode 2"},current=n==0 and 2 or 1,next=n})
+    events["playback-restart"]()
+    now=now+4
+end
+local function ch(t,name,kind,stop)
+    return {Name=name,MarkerType=kind or "Chapter",StartPositionTicks=t*1e7,EndPositionTicks=stop and stop*1e7}
+end
+local function seek(t)
+    local c=commands[#commands]
+    assert(c and c[1]=="seek" and c[2]==t and c[3]=="absolute+exact","expected seek to "..t)
+end
+local full={ch(0,"正片"),ch(117,"片头"),ch(207,"正片"),ch(1330,"片尾"),ch(1419,"正片")}
+start({chapters=full},true,2)
+at(0);check("跳过片头",false)
+at(116);check("跳过片头",false)
+at(117);check("跳过片头",true);click();seek(207)
+now=now+7;at(1329);check("下一集",false)
+at(1330);check("下一集",true);check("跳过片尾",true)
+click();local c=commands[#commands];assert(c[2]=="lp-episode" and c[3]=="2")
+at(1419);check("下一集",false);check("跳过片尾",false)
+at(1470);check("下一集",false)
+start({chapters=full},false,2);at(1341);check("下一集",false)
+start({chapters=full},true,0);at(1341);check("下一集",false)
+start({chapters={ch(0,"章节 1"),ch(300,"章节 2")}},true,2)
+at(0);check("+30",true)
+at(1424);check("下一集",false);at(1425);check("下一集",true)
+start({chapters={ch(1490,"","CreditsStart"),ch(75,"","IntroEnd"),ch(20,"","IntroStart")}},true,2)
+at(25);click();seek(75)
+at(1450);check("下一集",false);at(1490);check("下一集",true)
+start({auto_intro=true,auto_credits=true},true,2)
+paused=true;at(0)
+embedded={{time=0,title="Intro"},{time=18,title="OP"},{time=107,title="Episode"},{time=1329,title="ED"},{time=1430,title="After"}}
+observe();paused=false
+at(17);assert(#commands==0);at(18);seek(107)
+at(1329);check("取消跳片尾",true);check("下一集",true)
+at(1334);seek(1430)
+start({chapters=full,resumed=true,auto_intro=true},true,2)
+at(125);assert(#commands==0);check("跳过片头",false)
+-- Partial timelines fall back independently, never overriding valid markers.
+start({chapters={ch(10,"","IntroStart"),ch(75,"","IntroEnd")},credits_seconds=90},true,2,47)
+at(0);check("+47",false);at(10);click();seek(75)
+at(1409);check("下一集",false);at(1410);check("下一集",true);check("估计",true)
+start({chapters={ch(1450,"","CreditsStart")},credits_seconds=90},true,2,47)
+at(0);check("+47",true);click();local a=commands[#commands];assert(a[2]==47 and a[3]=="relative+exact")
+at(1410);check("下一集",false);at(1450);check("下一集",true);check("估计",false)
+start({chapters={ch(0,"片头前剧情"),ch(128,"正片"),ch(1390,"片尾彩蛋")}},true,2)
+at(3);check("+30",true);at(1390);check("下一集",false);at(1425);check("下一集",true)
+start({auto_intro=true,auto_credits=true,credits_seconds=75},true,2,42)
+at(1);seek(42);at(43);check("撤销跳过片头",true);at(1425);check("取消跳片尾",true);at(1430);seek(dur)
+start({credits_seconds=1700,auto_intro=true},true,2,0)
+at(1);assert(#commands==0);check("跳过片头",false);at(1424);check("下一集",false);at(1425);check("下一集",true)
+start({resumed=true,auto_intro=true},false,0,41);at(2);assert(#commands==0);check("跳过片头",false)
+-- Exercise the same OSD buttons as a mouse. No estimates in the menu.
+local function show_chapters(count)
+    click(602,42);at(cur);check("章节  "..count,true)
+end
+start({},false,0)
+at(0);show_chapters(0);check("章节 1",false);check("片头",false);check("片尾",false)
+start({chapters={ch(1200,"结局"),ch(40,"","IntroStart"),ch(0,"章节 1"),ch(108,"","IntroEnd")}},true,2)
+embedded={{time=0,title="序幕"},{time=40.02,title="Chapter 2"},{time=475,title="中场"}}
+observe();at(270);show_chapters(5)
+check("片头开始",true);check("片头结束",true);check("章节 1",false);check("序幕",true)
+assert(drawn:find("序幕")<drawn:find("中场") and drawn:find("中场")<drawn:find("结局"))
+click(700,378);seek(108)
+local many={}
+for i=1,24 do many[i]=ch((i-1)*50,"段落 #"..i) end
+start({chapters=many},true,2);at(750);show_chapters(24)
+check("段落 #16",true);check("段落 #24",false);keys.WHEEL_DOWN();at(750);check("段落 #24",true)
+click(690,112);seek(700)
+start({},false,0);at(0);show_chapters(0);check("段落",false)
+print("PASS: OSD chapter menu, empty/reset, wheel, sorted exact seeks, markers, embedded chapters, partial defaults, credits, next episode, movie, finale and resume")

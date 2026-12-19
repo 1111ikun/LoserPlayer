@@ -1,0 +1,279 @@
+package main
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+// Populated by routeMux at the actual RoundTrip, including the last hop of
+// a 302. A label change or an in-flight rule swap cannot relabel old bytes.
+type usedLaneKey struct{}
+type videoRoute struct {
+	ID, Name, Edge, Entry string
+	Proxy                 bool
+}
+
+func (r videoRoute) label() string {
+	if r.Edge != "" {
+		return r.Name + "-CF优选 · " + r.Edge
+	}
+	if r.Entry != "" {
+		return r.Name + "（入口 " + r.Entry + "）"
+	}
+	return r.Name
+}
+func (s *stream) accountDownload(r videoRoute, n int64, unique int64, complete int64) {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	if r.Name == "" {
+		r.Name = "直连"
+	}
+	if s.traffic == nil {
+		s.traffic = make(map[videoRoute]int64)
+	}
+	s.traffic[r] += n
+	m := &s.stats
+	if complete != 0 {
+		m.IndexReadMs = complete
+	}
+	if m.Received == 0 {
+		m.FirstMs = time.Since(s.start).Milliseconds()
+	}
+	m.Received += n
+	m.Unique += unique
+	m.Route = r.label()
+	m.RouteBytes = s.traffic[r]
+	if r.Proxy {
+		m.ProxyBytes += n
+	}
+}
+
+type playLog struct {
+	id, owner, title, media string
+	started                 int64
+}
+
+func ownerID(c *client) string { return digest(serverKey(c.root) + "\x00" + c.user) }
+func newPlayLog(c *client, q command, source string) playLog {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	title := shortName(q.Title)
+	if title == "" {
+		title = "未命名视频"
+	}
+	return playLog{hex.EncodeToString(id[:]), ownerID(c), title, digest(q.ID + "\x00" + source), time.Now().Unix()}
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS series_options (id TEXT PRIMARY KEY,data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS monthly (owner TEXT NOT NULL,month INTEGER NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(owner,month));
+CREATE TABLE IF NOT EXISTS plays (
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, media TEXT NOT NULL, title TEXT NOT NULL,
+ started INTEGER NOT NULL, updated INTEGER NOT NULL, watched_ms INTEGER NOT NULL,
+ position_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, received INTEGER NOT NULL,
+ proxied INTEGER NOT NULL, reused INTEGER NOT NULL, ended INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS plays_scope ON plays(owner,started DESC);
+CREATE TABLE IF NOT EXISTS traffic (
+ play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, route TEXT NOT NULL,
+ name TEXT NOT NULL, proxy INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(play,route));
+`
+
+func openHistory() (*sql.DB, error) {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	root = filepath.Join(root, "LoserPlayer")
+	if err = os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	file := filepath.Join(root, "playback.sqlite3")
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+	path := filepath.ToSlash(file)
+	if runtime.GOOS == "windows" && !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	db, err := sql.Open("sqlite3", u.String()+"?_busy_timeout=2500&_foreign_keys=on&_journal_mode=WAL&_synchronous=NORMAL&_secure_delete=on")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// Upgrade prior history once. Only the current month's cumulative bytes
+	// survive the shorter configurable playback history.
+	var version int
+	if db.QueryRow("PRAGMA user_version").Scan(&version) == nil && version < 2 {
+		if _, err = db.Exec("INSERT INTO monthly SELECT owner,?,SUM(proxied) FROM plays WHERE started>=? GROUP BY owner ON CONFLICT(owner,month) DO UPDATE SET bytes=max(monthly.bytes,excluded.bytes)", monthStart(), monthStart()); err == nil {
+			_, err = db.Exec("PRAGMA user_version=2")
+		}
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return db, nil
+}
+func expire(db *sql.DB, days int) error {
+	if days < 7 || days > 180 {
+		return errors.New("统计保留时间应为 7–180 天")
+	}
+	_, _ = db.Exec("DELETE FROM monthly WHERE month < ?", monthStart())
+	_, err := db.Exec("DELETE FROM plays WHERE updated < ?", time.Now().Add(-time.Duration(days)*24*time.Hour).Unix())
+	return err
+}
+func pruneHistory(days int) {
+	if db, e := openHistory(); e == nil {
+		defer db.Close()
+		_ = expire(db, days)
+	}
+}
+
+// The reporting queue is independent of the decoder. Every write replaces
+// cumulative totals for this play, so retries cannot double count traffic.
+func (s *stream) saveHistory(q command) error {
+	l := s.log
+	if l.id == "" {
+		return nil
+	}
+	s.statMu.Lock()
+	m := s.stats
+	traffic := make(map[videoRoute]int64, len(s.traffic))
+	for r, n := range s.traffic {
+		traffic[r] = n
+	}
+	s.statMu.Unlock()
+	db, err := openHistory()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if q.Event == "Start" {
+		if err = expire(db, s.prefs.HistoryDays); err != nil {
+			return err
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = s.remember(tx, q); err != nil {
+		return err
+	}
+	if m.ProxyBytes > 0 {
+		// Each update carries cumulative counters. Only charge the difference.
+		_, err = tx.Exec("INSERT INTO monthly(owner,month,bytes) VALUES (?,?,max(0,?-coalesce((SELECT proxied FROM plays WHERE id=?),0))) ON CONFLICT(owner,month) DO UPDATE SET bytes=bytes+excluded.bytes", l.owner, monthStart(), m.ProxyBytes, l.id)
+		if err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec("INSERT OR REPLACE INTO plays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", l.id, l.owner, l.media, l.title, l.started, time.Now().Unix(), max(0, q.WatchedMs), max(0, q.Position/10000), max(0, q.Duration/10000), m.Received, m.ProxyBytes, m.Reused, q.Completed)
+	if err != nil {
+		return err
+	}
+	for r, n := range traffic {
+		if _, err = tx.Exec("INSERT INTO traffic VALUES(?,?,?,?,?)", l.id, digest(r.ID+"\x00"+r.label()), r.label(), r.Proxy, n); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type historyRow struct {
+	Title, Date, Route                                           string
+	WatchedMs, PositionMs, DurationMs, Received, Proxied, Reused int64
+	Completed                                                    bool
+}
+type routeUsage struct {
+	Name  string
+	Proxy bool
+	Bytes int64
+}
+type historyPage struct {
+	Days, Count, Offset                  int
+	WatchedMs, Received, Proxied, Reused int64
+	Rows                                 []historyRow
+	MonthProxy, QuotaGiB                 int64
+	Routes                               []routeUsage
+}
+
+func history(c *client, offset int) (historyPage, error) {
+	prefs, e := readSettings()
+	h := historyPage{Days: prefs.HistoryDays, Offset: max(0, offset)}
+	if e != nil {
+		return h, e
+	}
+	db, e := openHistory()
+	if e != nil {
+		return h, e
+	}
+	defer db.Close()
+	if e = expire(db, h.Days); e != nil {
+		return h, e
+	}
+	h.MonthProxy = monthly(db, ownerID(c))
+	if cfg, err := readSettings(); err == nil {
+		h.QuotaGiB = int64(cfg.QuotaGiB)
+	}
+	tx, e := db.Begin()
+	if e != nil {
+		return h, e
+	}
+	defer tx.Rollback()
+	owner := ownerID(c)
+	e = tx.QueryRow("SELECT count(*),coalesce(sum(watched_ms),0),coalesce(sum(received),0),coalesce(sum(proxied),0),coalesce(sum(reused),0) FROM plays WHERE owner=?", owner).Scan(&h.Count, &h.WatchedMs, &h.Received, &h.Proxied, &h.Reused)
+	if e != nil {
+		return h, e
+	}
+	if h.Offset >= h.Count {
+		h.Offset = max(0, h.Count-1) / 50 * 50
+	}
+	rows, e := tx.Query("SELECT title,started,watched_ms,position_ms,duration_ms,received,proxied,reused,ended,coalesce((SELECT group_concat(name || '  ' || CASE WHEN bytes<1024 THEN bytes||' B' WHEN bytes<1048576 THEN printf('%.1f KiB',bytes/1024.0) WHEN bytes<1073741824 THEN printf('%.1f MiB',bytes/1048576.0) ELSE printf('%.2f GiB',bytes/1073741824.0) END,' / ') FROM traffic WHERE play=plays.id),'本地缓存') FROM plays WHERE owner=? ORDER BY started DESC,rowid DESC LIMIT 50 OFFSET ?", owner, h.Offset)
+	if e != nil {
+		return h, e
+	}
+	for rows.Next() {
+		var r historyRow
+		var start int64
+		if e = rows.Scan(&r.Title, &start, &r.WatchedMs, &r.PositionMs, &r.DurationMs, &r.Received, &r.Proxied, &r.Reused, &r.Completed, &r.Route); e != nil {
+			rows.Close()
+			return h, e
+		}
+		r.Date = time.Unix(start, 0).Format("01-02 15:04")
+		h.Rows = append(h.Rows, r)
+	}
+	if e = rows.Err(); e != nil {
+		return h, e
+	}
+	rows, e = tx.Query("SELECT name,proxy,sum(bytes) FROM traffic JOIN plays ON plays.id=traffic.play WHERE owner=? GROUP BY route,name,proxy ORDER BY sum(bytes) DESC", owner)
+	if e != nil {
+		return h, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r routeUsage
+		if e = rows.Scan(&r.Name, &r.Proxy, &r.Bytes); e != nil {
+			return h, e
+		}
+		h.Routes = append(h.Routes, r)
+	}
+	return h, rows.Err()
+}

@@ -1,0 +1,771 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package dev.loser.player
+
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.media.*
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.*
+import android.util.Rational
+import android.view.*
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.*
+import androidx.media3.ui.*
+import kotlinx.coroutines.*
+
+class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private lateinit var view:SurfaceView
+    private lateinit var aspect:AspectRatioFrameLayout
+    private lateinit var caption:SubtitleView
+    private var hasSurface=false
+    private var backend:Backend?=null
+    private var key=0L
+    private var generation=0
+    private var media by mutableStateOf(json())
+    private var serverChapters=emptyList<Chapter>()
+    private var detail by mutableStateOf(json())
+    private var episodes by mutableStateOf(emptyList<Json>())
+    private var next by mutableIntStateOf(-1)
+    private var position by mutableLongStateOf(0)
+    private var length by mutableLongStateOf(0)
+    private var stats by mutableStateOf(json())
+    private var rate by mutableLongStateOf(0)
+    private var speed by mutableFloatStateOf(1f)
+    private var activeMpv by mutableStateOf(false)
+    private var automatic=false
+    private var swapped=false
+    private var rollback:Boolean?=null
+    private var forceBase=false
+    private var forceSoft=false
+    private var blockedCodec=""
+    private var startedAt=0L
+    private var fileChapters=emptyList<Chapter>()
+    private var bufferEnd by mutableLongStateOf(0)
+    private var diskExtra=0L
+    private var diagnosis by mutableStateOf("")
+    private var videoDecoder by mutableStateOf("")
+    private var audioDecoder by mutableStateOf("")
+    private var videoMode by mutableStateOf("")
+    private var dropped by mutableIntStateOf(0)
+    private var paused by mutableStateOf(false)
+    private var error by mutableStateOf("")
+    private var loading by mutableStateOf(true)
+    private var shown by mutableStateOf(true)
+    private var menu by mutableStateOf("")
+    private var mini by mutableStateOf(false)
+    private var note by mutableStateOf("")
+    private var noteTime=0L
+    private var hideTime=0L
+    private var lastTick=0L
+    private var lastReport=0L
+    private var lastStats=0L
+    private var lastTraffic=0L
+    private var watched=0L
+    private var sequence=0
+    private val created=SystemClock.elapsedRealtime()
+    private var lastWrite:Job?=null
+    private var pendingStats:Job?=null
+    private var warmed=false
+    private var audio:Int?=null
+    private var sub:Int?=null
+    private var pickedAudio=false
+    private var pickedSub=false
+    private val sidecars=mutableMapOf<Int,String>()
+    private var subRequest=0
+    private var audioDelay by mutableDoubleStateOf(0.0)
+    private var subDelay by mutableDoubleStateOf(0.0)
+    private var timeline by mutableStateOf(Timeline(emptyList(),null,null))
+    private var fromResume=false
+    private var skipped=false
+    private var skipIntro by mutableStateOf("")
+    private var skipTail by mutableStateOf("")
+    private var undoTime=0L
+    private var undoPos=0L
+    private var tailStart=-1L
+    private var tailDone=false
+    private var jumpedAt=0L
+    private var ready=false
+    private var loadTime=0L
+    private var firstFrameMs by mutableLongStateOf(0L)
+    private var askedQuota=false
+    private var inForeground=true
+    private var closed=false
+    private var resumeFocus=false
+    private var audioReq:AudioFocusRequest?=null
+    private lateinit var session:MediaSession
+    private val audioManager by lazy {getSystemService(AudioManager::class.java)}
+    private val onFocus=AudioManager.OnAudioFocusChangeListener {change->
+        if(change<0){ resumeFocus=change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && !paused;pause(true) }
+        else if(change==AudioManager.AUDIOFOCUS_GAIN && resumeFocus && inForeground){resumeFocus=false;pause(false)}
+    }
+    @Suppress("DEPRECATION") private fun focus(){
+        if(Build.VERSION.SDK_INT>=26){
+            val req=audioReq?:AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+                .setOnAudioFocusChangeListener(onFocus).build().also{audioReq=it}
+            audioManager.requestAudioFocus(req)
+        }else audioManager.requestAudioFocus(onFocus,AudioManager.STREAM_MUSIC,AudioManager.AUDIOFOCUS_GAIN)
+    }
+    private fun now()=SystemClock.elapsedRealtime()
+    private fun controls(){shown=true;hideTime=now()+4700}
+    private fun say(text:String){note=text;noteTime=now()+3000}
+    private fun hideBars(){
+        WindowCompat.setDecorFitsSystemWindows(window,false)
+        WindowCompat.getInsetsController(window,window.decorView).run{
+            systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        if(Api.login==0L || Api.login!=intent.getLongExtra("owner",0)){finish();return}
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideBars()
+        volumeControlStream=AudioManager.STREAM_MUSIC
+        session=MediaSession(this,"LoserPlayer").apply{
+            setCallback(object:MediaSession.Callback(){
+                override fun onPlay(){pause(false)}
+                override fun onPause(){pause(true)}
+                override fun onSeekTo(pos:Long){seek(pos)}
+                override fun onStop(){finish()}
+                override fun onSkipToNext(){advance()}
+                override fun onFastForward(){jump(1)}
+                override fun onRewind(){jump(-1)}
+            })
+            isActive=true
+        }
+        view=SurfaceView(this).also{it.holder.addCallback(this);it.isFocusable=false}
+        aspect=AspectRatioFrameLayout(this).apply{addView(view,FrameLayout.LayoutParams(-1,-1))}
+        caption=SubtitleView(this)
+        val layer=FrameLayout(this).apply{addView(aspect,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));addView(caption,FrameLayout.LayoutParams(-1,-1))}
+        setContent {Theme{ Screen(layer) }}
+        val extras=savedInstanceState?:intent.extras
+        fun choice(name:String)=extras?.takeIf{it.containsKey(name)}?.getInt(name)
+        load(savedInstanceState?.getString("item")?:intent.getStringExtra("id").orEmpty(),
+            savedInstanceState?.getString("src")?:intent.getStringExtra("src").orEmpty(),savedInstanceState?.getLong("pos")?:intent.getLongExtra("ticks",0),requestedAudio=choice("audio"),requestedSub=choice("subtitle"),ticket=if(savedInstanceState==null)intent.getLongExtra("ticket",0L) else 0L)
+        scope.launch {
+            while(isActive){
+                delay(if(!ready && !closed && now()-loadTime<3000L)50L else 260L)
+                try{tick()}catch(e:Exception){if(e !is CancellationException)fail(e.explain())}
+            }
+        }
+    }
+    override fun onSaveInstanceState(outState:Bundle){
+        if(detail.s("Id").isNotBlank()){
+            outState.putString("item",detail.s("Id"));outState.putLong("pos",position*10000)
+            outState.putString("src",source)
+            audio?.let{outState.putInt("audio",it)}
+            sub?.let{outState.putInt("subtitle",it)}
+        }
+        super.onSaveInstanceState(outState)
+    }
+    private var source=""
+    private fun load(id:String,src:String="",ticks:Long=0,consecutive:Boolean=false,
+                     requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L){
+        stopStream(false)
+        val gen=++generation
+        if(!consecutive)sequence=0
+        loadTime=now();firstFrameMs=0
+        ready=false;error="";loading=true;paused=false;shown=true;controls();menu=""
+        media=json();serverChapters=emptyList();detail=json();stats=json();episodes=emptyList();next=-1
+        watched=0;lastReport=0;lastStats=0;rate=0;lastTraffic=0;lastTick=now();jumpedAt=0
+        warmed=false;askedQuota=false;fromResume=ticks>0;skipped=false;skipIntro="";skipTail="";tailDone=false;undoTime=0;tailStart=-1
+        position=ticks/10000;length=0;timeline=Timeline(emptyList(),null,null)
+        swapped=false;lastWrite=null;pickedSub=requestedSub!=null;pickedAudio=requestedAudio!=null
+        sidecars.clear();subRequest++
+        audio=requestedAudio;sub=requestedSub;fileChapters=emptyList();rollback=null;forceBase=false;forceSoft=false;blockedCodec=""
+        diagnosis="";videoDecoder="";audioDecoder="";videoMode="";dropped=0;bufferEnd=position;diskExtra=0
+        // Even if this Activity is closed before a slow authorization completes,
+        // retire the new stream as soon as the engine hands it back.
+        val owner=Api.login
+        val handoff=Api.consumeLaunch(id,ticket)
+        if(handoff!=null)loadTime=handoff.startedAt
+        appScope.launch(Dispatchers.Main.immediate){
+            try{
+                val it=handoff?.item?:Api.detail(id)
+                if(gen!=generation || closed)return@launch
+                detail=it
+                val series=if(it.s("Type")=="Episode")it.s("SeriesId") else ""
+                if(series.isNotEmpty())scope.launch{
+                    val rows=runCatching{episodeNeighbors(it)}.getOrDefault(emptyList())
+                    if(gen==generation){episodes=rows;next=nextIndex(rows,id)}
+                }
+                val sources=it.list("MediaSources")
+                val version=sources.firstOrNull{v->v.s("Id")==src}?:sources.firstOrNull()?:json()
+                source=version.s("Id")
+                val result=handoff?.result?.await()?:Api.authorize(applicationContext,owner,it,source,ticks,requestedAudio,requestedSub)
+                val handle=result.n("Key")
+                if(gen!=generation || closed || owner!=Api.login){Api.call("close","Key" to handle);return@launch}
+                key=handle;media=result
+                length=result.n("Duration")/10000
+                audio=result.optInt("ChosenAudio",-1).takeIf{v->v>=0}
+                sub=if(result.isNull("ChosenSubtitle"))null else result.optInt("ChosenSubtitle")
+                audioDelay=result.optDouble("AudioDelay",0.0);subDelay=result.optDouble("SubDelay",0.0)
+                speed=result.optDouble("Speed",1.0).toFloat().coerceIn(.25f,4f)
+                val prefer=preferences.getString("core","auto")
+                automatic=prefer=="auto" && tryMpv==null
+                serverChapters=result.chapters()
+                val complete=serverChapters.any{ch->ch.marker=="introend"} && serverChapters.any{ch->ch.marker=="creditsstart"}
+                activeMpv=Native.hasMpv() && (tryMpv?:(prefer=="mpv" || (automatic && !preferSystem(media,sub,complete))))
+                updateTimeline()
+                startBackend()
+            }catch(e:Exception){if(gen==generation && !closed)fail(e.explain())}
+        }
+    }
+    private fun updateTimeline(){
+        backend?.embedded?.takeIf{it.isNotEmpty()}?.let{fileChapters=it}
+        timeline=timeline(serverChapters,fileChapters,length,media.n("Intro")*1000,media.n("Credits")*1000)
+    }
+    private fun trackOrdinal(name:String,selected:Int?):Int{
+        if(selected==null)return 0
+        if(selected<0)return -1
+        val indices=media.optJSONArray(name)?:return 0
+        for(i in 0 until indices.length())if(indices.optInt(i)==selected)return i+1
+        return 0
+    }
+    private fun startBackend(){
+        if(closed || !hasSurface || backend!=null || key<=0 || error.isNotEmpty() || !inForeground)return
+        try{
+            focus()
+            val current=media.copy().put("Audio",trackOrdinal("AudioTracks",audio)).put("Subtitle",trackOrdinal("SubTracks",sub))
+                .put("SubDelay",subDelay).put("AudioDelay",audioDelay).put("Software",media.b("Software") || forceSoft)
+            startedAt=now()
+            backend=Backend(this,view,aspect,caption,current,activeMpv,position,speed,paused,forceBase,blockedCodec)
+            loading=true;lastTick=now()
+        }catch(e:Exception){recover(e.explain(),true)}
+    }
+    private fun kernel(mpv:Boolean)=if(mpv)"mpv" else "Exo"
+    private fun swap(){
+        if(!Native.hasMpv() || key==0L){say("本设备只有系统内核");return}
+        swapped=true;rollback=activeMpv
+        forceBase=false;diagnosis=""
+        switchTo(!activeMpv)
+    }
+    private fun switchTo(mpv:Boolean){
+        // EGL and MediaCodec each own a producer on the Surface. Never reuse it
+        // across renderers, even when the stream key and disk cache are retained.
+        hasSurface=false
+        view.holder.removeCallback(this)
+        releaseBackend()
+        aspect.removeView(view)
+        activeMpv=mpv
+        diskExtra=0;bufferEnd=position;lastStats=0
+        videoDecoder="";audioDecoder="";videoMode="";dropped=0
+        loading=true;menu="";error="";controls()
+        say(diagnosis.ifEmpty{"正在切换到 "+kernel(mpv)})
+        view=SurfaceView(this).also{it.isFocusable=false;it.holder.addCallback(this)}
+        aspect.setAspectRatio(0f)
+        aspect.addView(view,FrameLayout.LayoutParams(-1,-1))
+    }
+    private fun recover(message:String,decoder:Boolean){
+        val current=backend
+        val restore=rollback
+        if(!activeMpv && current?.route?.profile==5)forceSoft=true
+        when{
+            current!=null && !activeMpv && current.videoFailure && !forceBase && current.route.canRetry->{
+                forceBase=true;diagnosis="原生杜比视界解码失败，尝试 HEVC 基础层"
+                switchTo(false)
+            }
+            current!=null && !activeMpv && current.videoFailure && current.codecName.isNotEmpty() && blockedCodec.isEmpty()->{
+                blockedCodec=current.codecName
+                diagnosis=blockedCodec+" 解码出错，改用其他系统解码器"
+                switchTo(false)
+            }
+            restore!=null->{
+                rollback=null;diagnosis="$message，正在恢复 "+kernel(restore)
+                switchTo(restore)
+            }
+            decoder && automatic && !swapped && Native.hasMpv()->{
+                swapped=true;diagnosis="$message，尝试 "+kernel(!activeMpv)
+                switchTo(!activeMpv)
+            }
+            else->fail(message)
+        }
+    }
+    private fun releaseBackend(){
+        val old=backend?:return
+        backend=null
+        pendingStats?.cancel();pendingStats=null
+        old.release()
+    }
+    private fun report(event:String,completed:Boolean=false){
+        if(key<=0L)return
+        val k=key
+        val q=json("Op" to "report","Key" to k,"Position" to position*10000,"Duration" to length*10000,"WatchedMs" to watched,
+            "Paused" to paused,"Event" to event,"Completed" to completed,"Audio" to audio,"Subtitle" to sub,
+            "PickedAudio" to pickedAudio,"PickedSubtitle" to pickedSub,"AudioDelay" to audioDelay,"SubDelay" to subDelay)
+        val previous=lastWrite
+        lastReport=now()
+        val started=ready
+        lastWrite=appScope.launch{
+            previous?.join()
+            try{ if(event!="Stopped" || started || completed)Api.raw(q) }catch(_:Exception){}
+            finally{ if(event=="Stopped") runCatching{Api.call("close","Key" to k)} }
+        }
+    }
+    private fun stopStream(done:Boolean){
+        pendingStats?.cancel();pendingStats=null
+        if(key!=0L)Native.cancel(key)
+        releaseBackend()
+        if(key!=0L) {
+            report("Stopped",done)
+            if(ready)Api.trackPosition(detail.s("Id"),if(done)0L else position*10000)
+        }
+        key=0
+    }
+    private fun fail(text:String){error=text;menu="";loading=false;controls();stopStream(false)}
+    private fun finishPlayback(){
+        position=length
+        val target=episodes.getOrNull(next)
+        val limit=media.n("EpisodeLimit")
+        sequence++
+        stopStream(true)
+        if(media.b("AutoNext") && target!=null && (limit==0L || sequence<limit)){
+            load(target.s("Id"),consecutive=true)
+        }else finish()
+    }
+    private fun tick(){
+        if(closed)return
+        val now=now()
+        if(note.isNotEmpty() && now>=noteTime)note=""
+        if(menu=="" && !paused && shown && now>=hideTime && !loading)shown=false
+        val b=backend?:return
+        val before=b.loaded
+        val oldLength=length
+        b.tick()
+        if(!b.loaded && rollback!=null && now-startedAt>18000 && b.error.isEmpty())b.error="等待首帧超时"
+        if(b.error.isNotEmpty()){
+            recover(b.error,b.decoderFailure && stats.s("Problem").isBlank())
+            return
+        }
+        if(b.ended){finishPlayback();return}
+        loading=b.buffering || !b.loaded
+        if(b.total>0)length=b.total
+        if(b.loaded){
+            if(now-jumpedAt>700 || kotlin.math.abs(position-b.pos)<1200)position=b.pos
+            if(!before){
+                if(rollback!=null){say("已切换到 "+kernel(activeMpv));rollback=null}
+                else if(diagnosis.isNotEmpty()){diagnosis=diagnosis.substringBefore("，")+"，当前使用 "+kernel(activeMpv);say(diagnosis)}
+            }
+            if(!before || oldLength!=length)updateTimeline()
+            b.overlay(shown && menu.isEmpty() && !mini)
+            videoDecoder=b.videoName;audioDecoder=b.audioName;videoMode=b.route.description;dropped=b.dropped
+            bufferEnd=bufferUntil(position,length,b.ahead,diskExtra,media.n("Size"))
+            if(!before && sub!=null && sub!!>=0){
+                media.list("Tracks").find{it.s("Type").equals("subtitle",true) && it.b("IsExternal") && it.n("Index")==sub?.toLong()}?.let{external(it)}
+            }
+            if(!ready){firstFrameMs=now()-loadTime;ready=true;report("Start");controls();publishState()}
+            if(!paused && !loading && before && inForeground)watched+=(now-lastTick).coerceIn(0,800)
+            if(now-lastReport>=12000)report("TimeUpdate")
+            if(now-jumpedAt>650)actions(now)
+            if(backend!==b)return
+            if(!warmed && next>=0 && length>0 && position>length*.8 && length-position<480000){
+                warmed=true
+                val nextId=episodes[next].s("Id");val sid=detail.s("SeriesId")
+                scope.launch{runCatching{Api.call("warm-episode","ID" to nextId,"Series" to sid)}}
+            }
+        }
+        lastTick=now
+        if(media.n("SleepMinutes")>0 && now-created>=media.n("SleepMinutes")*60000){finish();return}
+        if(now-lastStats>=1000 && pendingStats?.isActive!=true){
+            val gap=(now-lastStats).coerceAtLeast(1000);lastStats=now
+            val k=key
+            val seekTime=jumpedAt
+            pendingStats=scope.launch{
+                runCatching{
+                    val m=Api.call("stats","Key" to k,"Paused" to paused,"Ready" to b.loaded,"Seeking" to (now-jumpedAt<500),"Duration" to length*10000,"Buffered" to b.ahead,"Forward" to b.forward)
+                    if(key==k && backend===b && seekTime==jumpedAt){
+                        diskExtra=if(now-seekTime>650)m.n("DiskAhead").coerceAtLeast(0) else 0
+                        stats=m;rate=(m.n("Received")-lastTraffic).coerceAtLeast(0)*1000/gap;lastTraffic=m.n("Received")
+                        if(!askedQuota && media.n("QuotaGiB")>0 && m.n("ProxyBytes")>0 && media.n("MonthProxy")+m.n("ProxyBytes")>=media.n("QuotaGiB")*1073741824L){
+                            askedQuota=true;say("本月代理流量已达设置的提醒值")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private fun actions(now:Long){
+        val i=timeline.intro
+        skipIntro=""
+        if(undoTime>now)skipIntro="撤销跳过片头"
+        else if(!skipped && !fromResume && i!=null){
+            if(position>=i.end)skipped=true
+            else if(i.contains(position) && (i.explicit || position<15000)){
+                if(media.b("AutoIntro") && !paused && !loading)doIntro(true)
+                else skipIntro=if(i.explicit)"跳过片头" else "跳过片头 +${i.end/1000} 秒"
+            }
+        }
+        val c=timeline.credits
+        skipTail=""
+        if(c!=null && c.contains(position) && !tailDone){
+            if(media.b("AutoCredits")){
+                if(tailStart<0 || position<tailStart)tailStart=position
+                val left=5000-(position-tailStart)
+                if(left<=0 && !paused && !loading)doTail(true) else skipTail="取消跳片尾 ${(left.coerceAtLeast(0)+999)/1000} 秒"
+            }else skipTail=if(c.explicit)"跳过片尾" else "跳过片尾 · 估计"
+        }else tailStart=-1
+    }
+    private fun doIntro(auto:Boolean=false){
+        val i=timeline.intro?:return
+        if(undoTime>now()){undoTime=0;seek(undoPos);skipIntro="";return}
+        skipped=true;undoPos=position
+        if(auto || i.explicit)undoTime=now()+6000
+        skipIntro=""
+        seek(if(auto || i.explicit)i.end else minOf(position+i.end,length-1))
+    }
+    private fun doTail(auto:Boolean=false){
+        val c=timeline.credits?:return
+        skipTail="";tailDone=true
+        if(!auto && media.b("AutoCredits"))return
+        if(c.end>=length)finishPlayback() else seek(c.end)
+    }
+    private fun seek(ms:Long){
+        if(length<=0)return
+        position=ms.coerceIn(0,(length-1).coerceAtLeast(0));jumpedAt=now();tailStart=-1
+        bufferEnd=position;diskExtra=0
+        backend?.seek(position)
+        if(ready && now()-lastReport>650)report("Seek")
+        controls();publishState()
+    }
+    private fun jump(sign:Int)=seek(position+sign*media.n("Jump").coerceAtLeast(1)*1000)
+    private fun advance(){episodes.getOrNull(next)?.let{load(it.s("Id"))}}
+    private fun publishState(){
+        if(!::session.isInitialized)return
+        val actions=PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_SEEK_TO or
+            PlaybackState.ACTION_STOP or PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND or (if(next>=0)PlaybackState.ACTION_SKIP_TO_NEXT else 0L)
+        session.setPlaybackState(PlaybackState.Builder().setActions(actions).setState(if(paused)PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING,position,speed).build())
+    }
+    private fun pause(p:Boolean){
+        if(!p && paused)focus()
+        paused=p;backend?.pause(p);controls();publishState()
+        if(p)window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if(ready)report(if(p)"Pause" else "Unpause")
+    }
+    private fun external(t:Json){
+        val k=key
+        val i=t.n("Index").toInt()
+        val owner=backend
+        val request=++subRequest
+        scope.launch{
+            runCatching{
+                val path=sidecars[i]?:Api.call("subtitle","Key" to k,"Offset" to i).s("Value")
+                if(k==key && request==subRequest){
+                    sidecars[i]=path
+                    if(owner?.external(path){!closed && k==key && request==subRequest && owner===backend}==true){
+                        sub=i;pickedSub=true
+                    }
+                }
+            }.onFailure{if(k==key && request==subRequest)say(it.explain())}
+        }
+    }
+    override fun surfaceCreated(h:SurfaceHolder){hasSurface=true;startBackend()}
+    override fun surfaceChanged(h:SurfaceHolder,f:Int,w:Int,height:Int){backend?.dimensions(w,height)}
+    override fun surfaceDestroyed(h:SurfaceHolder){hasSurface=false;releaseBackend()}
+    override fun onResume(){super.onResume();inForeground=true;hideBars();if(::view.isInitialized)startBackend()}
+    override fun finish(){
+        // The previous Activity can resume before our onStop callback.
+        if(!closed){
+            closed=true
+            if(ready && key>0)Api.trackPosition(detail.s("Id"),position*10000)
+            // Stop reads now. The surface and Stopped report can finish later.
+            if(key>0)Native.cancel(key)
+        }
+        super.finish()
+    }
+    override fun onStop(){
+        inForeground=false
+        if(isFinishing){closed=true;stopStream(false)}
+        else if(!mini && ::view.isInitialized)pause(true)
+        super.onStop()
+    }
+    @Suppress("DEPRECATION") override fun onDestroy(){
+        closed=true;generation++;scope.cancel();stopStream(false)
+        if(::session.isInitialized){
+            session.release()
+            if(Build.VERSION.SDK_INT>=26)audioReq?.let{audioManager.abandonAudioFocusRequest(it)}
+            else audioManager.abandonAudioFocus(onFocus)
+        }
+        super.onDestroy()
+    }
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode:Boolean,newConfig:Configuration){
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode,newConfig);mini=isInPictureInPictureMode
+    }
+    private fun pip(){
+        if(Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)){
+            runCatching{enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16,9)).build())}.onFailure{say("系统未允许画中画")}
+        }
+    }
+
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+        val e=event
+        if(e.action==KeyEvent.ACTION_DOWN && error.isBlank()){
+            val hidden=!shown && menu.isEmpty()
+            when(e.keyCode){
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,KeyEvent.KEYCODE_SPACE->{pause(!paused);return true}
+                KeyEvent.KEYCODE_MEDIA_PLAY->{pause(false);return true}
+                KeyEvent.KEYCODE_MEDIA_PAUSE->{pause(true);return true}
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD->{jump(1);return true}
+                KeyEvent.KEYCODE_MEDIA_REWIND->{jump(-1);return true}
+                KeyEvent.KEYCODE_MEDIA_NEXT->{advance();return true}
+                KeyEvent.KEYCODE_MEDIA_STOP->{finish();return true}
+                KeyEvent.KEYCODE_MENU,KeyEvent.KEYCODE_C->{menu=if(menu=="章节")"" else "章节";controls();return true}
+                KeyEvent.KEYCODE_BACK->if(menu.isNotEmpty()){menu="";controls();return true}
+                KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER->{
+                    controls()
+                    if(hidden){
+                        when(e.keyCode){
+                            KeyEvent.KEYCODE_DPAD_LEFT->jump(-1)
+                            KeyEvent.KEYCODE_DPAD_RIGHT->jump(1)
+                            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER->when{
+                                skipIntro.isNotEmpty()->doIntro()
+                                timeline.hasNext(position,detail.s("Type")=="Episode",next)->advance()
+                                skipTail.isNotEmpty()->doTail()
+                                else->pause(!paused)
+                            }
+                        }
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(e)
+    }
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable private fun Screen(layer:View) {
+        BackHandler(menu.isNotBlank()){menu="";controls()}
+        var sliding by remember{mutableStateOf<Float?>(null)}
+        val initial=remember{FocusRequester()}
+        Box(Modifier.fillMaxSize().background(Color.Black)){
+            AndroidView(factory={layer},modifier=Modifier.fillMaxSize())
+            if(mini)return@Box
+            PlaybackGestures(this@PlayerActivity,audioManager,!tv && menu.isEmpty() && !loading && error.isEmpty()){
+                if(menu.isNotBlank()){menu="";controls()}else if(shown)shown=false else controls()
+            }
+            if(loading && error.isEmpty())CircularProgressIndicator(Modifier.align(Alignment.Center))
+            if(error.isNotEmpty()){
+                Column(Modifier.align(Alignment.Center).padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    Notice(error)
+                    Strip{
+                        Pill("返回"){finish()}
+                        Lead("重试"){load(detail.s("Id").ifBlank{intent.getStringExtra("id").orEmpty()},source,position*10000,requestedAudio=audio,requestedSub=sub)}
+                        if(Native.hasMpv() && detail.s("Id").isNotBlank())Pill("改用 "+kernel(!activeMpv)){
+                            load(detail.s("Id"),source,position*10000,requestedAudio=audio,requestedSub=sub,tryMpv=!activeMpv)
+                        }
+                    }
+                }
+            }else if(shown && menu.isEmpty() && !tv){
+                val kind=videoDecoder.substringBefore(" · ").takeIf{it=="硬解" || it=="软解"}.orEmpty()
+                MobileControls(detail.display(),videoFormat(media.obj("Video")),kernel(activeMpv)+if(kind.isEmpty())"" else "  $kind",Native.hasMpv(),
+                    detail.s("Type")=="Episode",Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE),
+                    paused,loading,media.n("Jump").coerceAtLeast(1),speed,rate,position,length,bufferEnd,timeline.points,::controls,::seek){action->
+                    controls()
+                    when(action){
+                        "返回"->finish()
+                        "后退"->jump(-1)
+                        "快进"->jump(1)
+                        "暂停"->pause(!paused)
+                        "内核"->swap()
+                        "小窗"->pip()
+                        else->menu=action
+                    }
+                }
+            }else if(shown && menu.isEmpty()){
+                LaunchedEffect(shown,menu){if(tv)runCatching{initial.requestFocus()}}
+                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Bg.copy(alpha=.96f),Color.Transparent))).safeDrawingPadding().padding(horizontal=Inset,vertical=9.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Pill("返回"){finish()}
+                    Text(detail.display(),Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=16.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Pill("章节"){menu="章节"}
+                    if(detail.s("Type")=="Episode")Pill("选集"){menu="选集"}
+                    Pill("信息"){menu="信息"}
+                }
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xe7081016),Bg))).safeDrawingPadding().padding(horizontal=Inset,vertical=9.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                        Text(duration(sliding?.let{(it*length).toLong()}?:position),fontSize=13.sp)
+                        Slider(value=sliding?:(position.toFloat()/length.coerceAtLeast(1)).coerceIn(0f,1f),onValueChange={controls();sliding=it},
+                            onValueChangeFinished={sliding?.let{seek((it*length).toLong())};sliding=null},modifier=Modifier.weight(1f),
+                            thumb={},track={state->PlayedBar(Modifier.fillMaxWidth().height(32.dp),state.value,bufferEnd.toFloat()/length.coerceAtLeast(1),timeline.points,length,sliding!=null)})
+                        Text(duration(length),fontSize=13.sp)
+                    }
+                    Strip(Modifier.fillMaxWidth()){
+                        Pill(if(paused)"播放" else "暂停",true,Modifier.focusRequester(initial)){pause(!paused)}
+                        Pill("-"+media.n("Jump")+"s"){jump(-1)}
+                        Pill("+"+media.n("Jump")+"s"){jump(1)}
+                        Pill("字幕"){menu="字幕"}
+                        Pill("音轨"){menu="音轨"}
+                        Pill("%.2g×".format(speed)){menu="倍速"}
+                        Pill("线路"){menu="线路"}
+                        if(Native.hasMpv())Pill(if(activeMpv)"切到 Exo" else "切到 mpv"){swap()}
+                    }
+                }
+            }
+            if(menu.isEmpty() && error.isBlank()){
+                Strip(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end=Inset,bottom=if(shown)128.dp else 28.dp)){
+                    if(skipIntro.isNotEmpty())Pill(skipIntro,true){doIntro()}
+                    if(skipTail.isNotEmpty())Pill(skipTail){doTail()}
+                    if(timeline.hasNext(position,detail.s("Type")=="Episode",next))Lead("播放下一集"){advance()}
+                }
+            }
+            if(menu.isNotEmpty() && error.isEmpty())Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(max=if(tv)410.dp else 356.dp).fillMaxWidth()
+                .background(Bg.copy(alpha=.96f)).safeDrawingPadding().padding(horizontal=20.dp,vertical=10.dp)){
+                PanelContent()
+            }
+            if(note.isNotEmpty())Box(Modifier.align(Alignment.TopCenter).padding(top=68.dp).background(Panel,Shape).padding(10.dp)){Notice(note)}
+        }
+    }
+    @Composable private fun PanelContent(){
+        val close=remember{FocusRequester()}
+        if(menu=="选集"){EpisodePicker();return}
+        val active=when(menu){
+            "章节"->timeline.active(position)
+            else->-1
+        }
+        val count=when(menu){"章节"->timeline.points.size;else->-1}
+        val state=rememberLazyListState()
+        val selected=remember(menu,count){FocusRequester()}
+        val target=remember(menu,count){active.coerceAtLeast(0)}
+        LaunchedEffect(menu,count){
+            if(count>0){state.scrollToItem(target);withFrameNanos{}}
+            if(tv)runCatching{if(count>0)selected.requestFocus() else close.requestFocus()}.onFailure{runCatching{close.requestFocus()}}
+        }
+        fun done(){menu="";controls()}
+        @Composable fun entry(text:String,on:Boolean=false,index:Int=-1,run:()->Unit){
+            val m=if(index==target)Modifier.focusRequester(selected) else Modifier
+            Text(text,m.fillMaxWidth().action(on,run=run).padding(horizontal=15.dp,vertical=13.dp),
+                color=if(on)Lime else Color.White,fontSize=15.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+        }
+        Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                Heading(menu+if(count>=0)"  $count" else "")
+                Pill("收起",modifier=Modifier.focusRequester(close)){done()}
+            }
+            LazyColumn(Modifier.weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(7.dp)){
+                when(menu){
+                    "章节"->itemsIndexed(timeline.points){i,ch->
+                        entry(duration(ch.at)+"     "+ch.display(i),active==i,i){seek(ch.at);done()}
+                    }
+                    "信息"->item{
+                        Column(Modifier.fillMaxWidth().focusable().padding(8.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){
+                            Text(if(activeMpv)"兼容播放  ·  mpv" else "系统播放  ·  ExoPlayer",color=Lime)
+                            Hint(videoFormat(media.obj("Video"))+"   "+rateLabel(media,length*10000))
+                            if(videoMode.isNotEmpty())Hint(videoMode)
+                            Hint("视频  "+videoDecoder.ifEmpty{"等待首帧"}+"   ·   丢帧 "+dropped)
+                            Hint("音频  "+audioDecoder.ifEmpty{"未检测到解码器"})
+                            if(diagnosis.isNotEmpty())Notice(diagnosis)
+                            Hint("已缓冲至  "+duration(bufferEnd)+"    共 "+duration(length))
+                            Text("线路  "+stats.s("Route").ifBlank{"本地缓存"})
+                            if(firstFrameMs>0)Hint("首帧  "+firstFrameMs+" ms    播放授权  "+stats.n("InfoMs")+" ms    缓存检查  "+stats.n("CacheMs")+" ms")
+                            Hint("当前下载  "+bytes(rate)+"/s")
+                            Hint("本次下载  "+bytes(stats.n("Received"))+"    代理  "+bytes(stats.n("ProxyBytes")))
+                            Hint("当前线路  "+bytes(stats.n("RouteBytes"))+"    本地复用  "+bytes(stats.n("Reused")))
+                            Hint("读取策略  "+stats.s("ReadPolicy")+"   ·   请求 "+stats.n("Requests")+" 次")
+                            if(stats.s("LastRange").isNotEmpty())Hint("最近分段  "+stats.s("LastRange"))
+                            Hint("预读目标  "+bytes(stats.obj("Plan").n("Bytes"))+"    盘上预读  "+bytes(stats.n("DiskAhead")))
+                            Hint("授权  "+stats.n("InfoMs")+" ms    首字节  "+stats.n("FirstMs")+" ms")
+                            Notice(stats.s("CacheNotice"));Notice(stats.s("Problem"))
+                        }
+                    }
+                    "线路"->itemsIndexed(media.optJSONArray("Lanes").strings()){i,name->
+                        entry(name,stats.n("Selected")==i.toLong()){
+                            val k=key
+                            scope.launch{runCatching{Api.call("switch-lane","Key" to k,"Offset" to i);say("已切换线路")}.onFailure{say(it.explain())}}
+                            done()
+                        }
+                    }
+                    "倍速"->items(listOf(.5f,.75f,1f,1.25f,1.5f,1.75f,2f,2.5f,3f)){f->
+                        entry("$f 倍",speed==f){backend?.speed(f);speed=f;publishState();done()}
+                    }
+                    "字幕","音轨"->{
+                        val text=menu=="字幕"
+                        val tracks=media.list("Tracks").filter{it.s("Type").equals(if(text)"subtitle" else "audio",true)}
+                        val inner=tracks.filter{!it.b("IsExternal")}
+                        val actual=backend?.tracks(text).orEmpty()
+                        if(text)item{entry("关闭字幕",sub == -1){subRequest++;sub=-1;pickedSub=true;backend?.track(true,-1);done()}}
+                        items(maxOf(inner.size,actual.size)){i->
+                            val track=inner.getOrNull(i)
+                            val number=track?.optInt("Index")
+                            val label=track?.trackTitle().orEmpty().ifBlank{actual.getOrNull(i).orEmpty()}.ifBlank{menu+" "+(i+1)}
+                            entry(label,number!=null && number==(if(text)sub else audio)){
+                                if(backend?.track(text,i+1)==true){
+                                    if(text){subRequest++;sub=number;pickedSub=true}else{audio=number;pickedAudio=true}
+                                }else say("当前内核不支持此轨，请切换内核后再试")
+                                done()
+                            }
+                        }
+                        if(text)items(tracks.filter{it.b("IsExternal")}){track->
+                            entry("外挂   "+track.s("DisplayTitle").ifBlank{track.s("Codec")},sub==track.optInt("Index")){
+                                external(track);done()
+                            }
+                        }
+                        if(activeMpv)item{
+                            val delay=if(text)subDelay else audioDelay
+                            fun adjust(v:Double){
+                                val n=v.coerceIn(-60.0,60.0)
+                                if(text)subDelay=n else audioDelay=n
+                                backend?.delay(text,n)
+                            }
+                            Strip{Pill("-0.1"){adjust(delay-.1)};Pill("同步 %+.1f 秒".format(delay)){adjust(0.0)};Pill("+0.1"){adjust(delay+.1)}}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable private fun EpisodePicker(){
+        val series=detail.s("SeriesId")
+        val id=detail.s("Id")
+        var sid by remember(id){mutableStateOf(detail.s("SeasonId"))}
+        var seasons by remember(series){mutableStateOf(emptyList<Json>())}
+        LaunchedEffect(series){runCatching{seasons=Api.browse("detail-seasons",series).list("Items")}}
+        val feed=rememberFeed(series,sid)
+        val close=remember{FocusRequester()}
+        LaunchedEffect(Unit){if(tv)runCatching{close.requestFocus()}}
+        Column(verticalArrangement=Arrangement.spacedBy(9.dp)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                Heading("选集"+if(feed.total>0)"  "+feed.total else "")
+                OrderButton(feed)
+                Pill("收起",modifier=Modifier.focusRequester(close)){menu="";controls()}
+            }
+            if(seasons.size>1)LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items(seasons){season->Pill(season.s("Name"),sid==season.s("Id")){sid=season.s("Id")}}
+            }
+            key(feed,feed.reverse){
+                LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    items(feed.rows,key={it.s("Id")}){ep->
+                        val selected=ep.s("Id")==id
+                        Text(listOf(ep.episodeCode(),ep.episodeTitle()).filter{it.isNotBlank()}.joinToString("    ")+if(selected)"    正在播放" else "",
+                            Modifier.fillMaxWidth().action(selected){
+                                menu="";controls()
+                                if(!selected)load(ep.s("Id"))
+                            }.padding(14.dp),color=if(selected)Lime else Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                    item{EpisodeEnd(feed)}
+                }
+            }
+        }
+    }
+}

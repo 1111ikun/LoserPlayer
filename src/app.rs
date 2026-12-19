@@ -1,0 +1,1213 @@
+use crate::{
+    mpv, net,
+    play::{self, Control, Sample},
+    Card, WindowUI,
+};
+use serde_json::{json, Value};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+};
+
+fn text(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or_default().to_string()
+}
+fn num(v: &Value, k: &str) -> i64 {
+    v[k].as_i64().unwrap_or_default()
+}
+fn strings(list: Vec<String>) -> ModelRc<SharedString> {
+    Rc::new(VecModel::from(
+        list.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+    ))
+    .into()
+}
+fn size(n: i64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.2} GiB", n as f64 / 1073741824.)
+    } else if n >= 1 << 20 {
+        format!("{:.2} MiB", n as f64 / 1048576.)
+    } else if n >= 1 << 10 {
+        format!("{:.1} KiB", n as f64 / 1024.)
+    } else {
+        format!("{n} B")
+    }
+}
+fn time(seconds: f64) -> String {
+    let s = seconds as u64;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+fn position(item: &Value) -> i64 {
+    let data = &item["UserData"];
+    if data["Played"] == true {
+        0
+    } else {
+        num(data, "PlaybackPositionTicks").max(0)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Page {
+    kind: String,
+    title: String,
+    id: String,
+    series: String,
+    search: String,
+    offset: i32,
+}
+#[derive(Clone)]
+struct DetailPoint {
+    item: Value,
+    scroll: f32,
+}
+#[derive(Clone)]
+struct ReturnPage {
+    grid: Page,
+    scroll: f32,
+    parents: Vec<DetailPoint>,
+}
+#[derive(Default)]
+struct App {
+    login: i64,
+    decoded: art::Decoded,
+    loading: bool,
+    favorite_revision: usize,
+    pending_favorites: std::collections::HashMap<String, bool>,
+    nav_request: Arc<AtomicUsize>,
+    rails: detail::Rails,
+    episodes: episodes::Episodes,
+    history: Vec<ReturnPage>,
+    parents: Vec<DetailPoint>,
+    history_request: usize,
+    page: Page,
+    rows: Vec<Value>,
+    continuing: Vec<Value>,
+    resume_generation: Arc<AtomicUsize>,
+    slide: Arc<AtomicUsize>,
+    banners: Arc<AtomicUsize>,
+    detail: Value,
+    audio: Vec<i32>,
+    subs: Vec<i32>,
+    playback: Option<mpsc::Sender<Control>>,
+    queued_at: Option<std::time::Instant>,
+    epoch: Arc<AtomicUsize>,
+}
+thread_local! {static STATE: RefCell<App>=RefCell::new(App::default());}
+fn state<T>(f: impl FnOnce(&mut App) -> T) -> T {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+fn dispatch(w: &WindowUI, q: Value, f: impl FnOnce(&WindowUI, Value) + Send + 'static) {
+    let mut q = q;
+    let token = state(|s| {
+        s.loading = true;
+        q["loginID"] = json!(s.login);
+        s.nav_request.clone()
+    });
+    let ticket = token.fetch_add(1, Ordering::Relaxed) + 1;
+    w.set_busy(true);
+    w.set_status("正在加载…".into());
+    let weak = w.as_weak();
+    thread::spawn(move || {
+        let res = net::request(q);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if token.load(Ordering::Relaxed) != ticket {
+                return;
+            }
+            state(|s| s.loading = false);
+            ui.set_busy(false);
+            ui.set_status("".into());
+            match res {
+                Ok(data) => f(&ui, data),
+                Err(e) => ui.set_status(e.into()),
+            }
+        });
+    });
+}
+
+fn card(it: &Value) -> Card {
+    let mut c = Card::default();
+    c.playable = matches!(text(it, "Type").as_str(), "Movie" | "Episode" | "Video");
+    if c.playable || it["Type"] == "Series" {
+        c.item_id = text(it, "Id").into();
+    }
+    let year = num(it, "ProductionYear");
+    let duration = num(it, "RunTimeTicks");
+    let (name, label, kind) = match text(it, "Type").as_str() {
+        "Episode" => (
+            text(it, "SeriesName"),
+            format!(
+                "S{:02} E{:02}   {}",
+                num(it, "ParentIndexNumber"),
+                num(it, "IndexNumber"),
+                text(it, "Name")
+            ),
+            "剧集",
+        ),
+        "Series" => (text(it, "Name"), "查看剧集".into(), "剧集"),
+        "Season" => (text(it, "Name"), "查看剧集".into(), "季"),
+        "CollectionFolder" | "Folder" | "UserView" => {
+            (text(it, "Name"), "浏览媒体库".into(), "媒体库")
+        }
+        _ => (
+            text(it, "Name"),
+            if duration >= 600_000_000 {
+                format!("{} 分钟", duration / 600_000_000)
+            } else if duration > 0 {
+                time(duration as f64 / 1e7)
+            } else {
+                String::new()
+            },
+            "影片",
+        ),
+    };
+    c.title = if name.is_empty() {
+        text(it, "Name")
+    } else {
+        name
+    }
+    .into();
+    c.info = if year > 0 {
+        format!("{year}  ·  {label}")
+    } else {
+        label
+    }
+    .into();
+    c.badge = kind.into();
+    c.copy = text(it, "Overview")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .into();
+    c.facts = [
+        if year > 0 {
+            year.to_string()
+        } else {
+            String::new()
+        },
+        kind.into(),
+        it["Genres"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("  /  "),
+    ]
+    .into_iter()
+    .filter(|v| !v.is_empty())
+    .collect::<Vec<_>>()
+    .join("   ·   ")
+    .into();
+    if let Some(r) = it["CommunityRating"].as_f64().filter(|r| *r > 0.0) {
+        c.score = format!("{r:.1}").into()
+    }
+    if position(it) > 0 {
+        c.elapsed = time(position(it) as f64 / 1e7).into()
+    }
+    if duration > 0 {
+        c.fraction = (position(it) as f32 / duration as f32).clamp(0., 1.)
+    }
+    c
+}
+mod accounts;
+mod art;
+mod detail;
+mod episodes;
+mod history;
+mod network;
+mod settings;
+
+fn load_continue(ui: &WindowUI) {
+    let weak = ui.as_weak();
+    let gen = state(|s| s.epoch.clone());
+    let refresh = state(|s| s.resume_generation.clone());
+    let login = state(|s| s.login);
+    let next = refresh.fetch_add(1, Ordering::Relaxed) + 1;
+    let ticket = gen.load(Ordering::Relaxed);
+    thread::spawn(move || {
+        let res = net::request(json!({"op":"browse","kind":"home-resume","loginID":login}));
+        let _ = weak.upgrade_in_event_loop(move |w| {
+            if gen.load(Ordering::Relaxed) != ticket || refresh.load(Ordering::Relaxed) != next {
+                return;
+            }
+            let Ok(v) = res else { return };
+            let items: Vec<_> = v["Items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|it| it["UserData"]["Played"] != true)
+                .take(8)
+                .cloned()
+                .collect();
+            let previous = w.get_continuing().row_count();
+            let y = w.get_scroll();
+            w.set_shelf_pos(0);
+            w.set_continuing(
+                Rc::new(VecModel::from(items.iter().map(card).collect::<Vec<_>>())).into(),
+            );
+            if previous == 0 && !items.is_empty() && y < -10. {
+                w.set_scroll(y - w.get_history_height());
+            }
+            art::posters(&w, &items, 1);
+            state(|s| s.continuing = items);
+        });
+    });
+}
+
+// The slowest global Emby query must not hold the libraries and resume row.
+// Start all three immediately and commit each independently.
+fn home(ui: &WindowUI, p: Page, mode: &str) {
+    if !ui.get_playing() {
+        detail::reset(ui)
+    }
+    ui.set_continuing(ModelRc::default());
+    ui.set_shelves(ModelRc::default());
+    ui.set_cards(ModelRc::default());
+    ui.set_tab("latest".into());
+    ui.set_heading(p.title.clone().into());
+    ui.set_status("".into());
+    ui.set_has_back(false);
+    ui.set_has_next(false);
+    ui.set_has_prev(false);
+    ui.set_drawer(false);
+    ui.set_scroll(0.);
+    ui.set_slide(0);
+    ui.set_wide(false);
+    ui.set_hero_ready(false);
+    ui.set_frame_a(Image::default());
+    ui.set_frame_b(Image::default());
+    ui.set_home_loading(true);
+    let (gen, login, shelves) = state(|s| {
+        s.parents.clear();
+        if mode == "reset" {
+            s.history.clear()
+        } else if mode == "pop" {
+            s.history.pop();
+        }
+        ui.set_has_back(!s.history.is_empty());
+        s.page = p;
+        s.rows.clear();
+        s.banners.fetch_add(1, Ordering::Relaxed);
+        s.continuing.clear();
+        let shelves = s.rails.reset_home();
+        (s.epoch.clone(), s.login, shelves)
+    });
+    ui.set_shelves(shelves);
+    let ticket = gen.fetch_add(1, Ordering::Relaxed) + 1;
+    let early = ui.as_weak();
+    let epoch = gen.clone();
+    thread::spawn(move || {
+        let Ok(v) = net::request(json!({"op":"preview","loginID":login})) else {
+            return;
+        };
+        let Some(rows) = v["Items"].as_array().filter(|r| !r.is_empty()).cloned() else {
+            return;
+        };
+        let _ = early.upgrade_in_event_loop(move |ui| {
+            if epoch.load(Ordering::Relaxed) == ticket
+                && ui.get_home_loading()
+                && ui.get_cards().row_count() == 0
+            {
+                show_banners(&ui, rows);
+            }
+        });
+    });
+    detail::libraries(ui);
+    load_continue(ui);
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let res = net::request(json!({"op":"browse","kind":"latest","loginID":login}));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if gen.load(Ordering::Relaxed) != ticket {
+                return;
+            }
+            ui.set_home_loading(false);
+            let v = match res {
+                Ok(v) => v,
+                Err(e) => {
+                    ui.set_status(e.into());
+                    return;
+                }
+            };
+            let rows = v["Items"].as_array().cloned().unwrap_or_default();
+            if rows.is_empty() && ui.get_shelves().row_count() > 0 {
+                // Fall back only to current, server-authorized library content.
+                if let Some(items) = detail::first_shelf() {
+                    show_banners(&ui, items);
+                    return;
+                }
+            }
+            show_banners(&ui, rows);
+        });
+    });
+}
+
+fn show_banners(ui: &WindowUI, rows: Vec<Value>) {
+    let selected = ui.get_slide().max(0) as usize;
+    let index = state(|s| {
+        if selected == 0 {
+            return 0;
+        }
+        s.rows
+            .get(selected)
+            .and_then(|old| rows.iter().take(10).position(|r| r["Id"] == old["Id"]))
+            .unwrap_or(0)
+    });
+    ui.set_slide(index as i32);
+    ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
+    let visible = if state(|s| s.rails.fallback) {
+        rows.clone()
+    } else if ui.get_shelves().row_count() == 0 {
+        rows.iter().take(10).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    state(|s| s.rows = rows);
+    art::prepare_slides(ui);
+    art::posters(ui, &visible, 0);
+}
+
+fn pagination(ui: &WindowUI, p: &Page, count: i32, total: i32) {
+    ui.set_has_prev(p.offset > 0);
+    ui.set_has_next(p.offset + count < total && count > 0);
+    ui.set_page_label(format!("{} / {}", 1 + p.offset / 24, ((total + 23) / 24).max(1)).into());
+}
+
+// A successful toggle can change the page below an open detail view.
+// Refresh just that grid without closing the detail or locking navigation.
+fn refresh_favorites(ui: &WindowUI) {
+    let Some((mut page, login, epoch, revision)) = state(|s| {
+        if s.page.kind != "favorites" {
+            return None;
+        }
+        s.favorite_revision += 1;
+        Some((
+            s.page.clone(),
+            s.login,
+            s.epoch.clone(),
+            s.favorite_revision,
+        ))
+    }) else {
+        return;
+    };
+    let ticket = epoch.load(Ordering::Relaxed);
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let query = |offset: i32| {
+            net::request(json!({"op":"browse","kind":"favorites","loginID":login,"offset":offset}))
+        };
+        let Ok(mut data) = query(page.offset) else {
+            return;
+        };
+        let total = num(&data, "TotalRecordCount") as i32;
+        if page.offset > 0 && page.offset >= total {
+            page.offset = (total - 1).max(0) / 24 * 24;
+            let Ok(last) = query(page.offset) else { return };
+            data = last;
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if epoch.load(Ordering::Relaxed) != ticket
+                || state(|s| s.favorite_revision != revision || s.login != login)
+            {
+                return;
+            }
+            let rows = data["Items"].as_array().cloned().unwrap_or_default();
+            epoch.fetch_add(1, Ordering::Relaxed);
+            pagination(
+                &ui,
+                &page,
+                rows.len() as i32,
+                num(&data, "TotalRecordCount") as i32,
+            );
+            ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
+            art::posters(&ui, &rows, 0);
+            state(|s| {
+                s.page = page;
+                s.rows = rows;
+            });
+        });
+    });
+}
+
+fn restore_point(ui: &WindowUI, point: DetailPoint) {
+    let id = text(&point.item, "Id");
+    open_item(ui, point.item, Page::default());
+    let weak = ui.as_weak();
+    let rev = state(|s| s.nav_request.load(Ordering::Relaxed));
+    // Layout has to remeasure the cast and episode rows first.
+    for delay in [60, 280] {
+        let w = weak.clone();
+        let id = id.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
+            if let Some(ui) = w.upgrade() {
+                if ui.get_drawer()
+                    && state(|s| {
+                        s.detail["Id"] == id && s.nav_request.load(Ordering::Relaxed) == rev
+                    })
+                    && (delay == 60 || ui.get_detail_scroll() == 0.)
+                {
+                    ui.set_detail_scroll(point.scroll);
+                }
+            }
+        });
+    }
+}
+fn remember_detail(ui: &WindowUI) {
+    state(|s| {
+        if s.parents.len() >= 40 {
+            s.parents.remove(0);
+        }
+        s.parents.push(DetailPoint {
+            item: s.detail.clone(),
+            scroll: ui.get_detail_scroll(),
+        });
+    });
+}
+fn restore_page(ui: &WindowUI, last: Option<ReturnPage>) {
+    if let Some(last) = last {
+        ui.set_scroll(last.scroll);
+        let detail = state(|s| {
+            s.parents = last.parents;
+            s.parents.pop()
+        });
+        if let Some(point) = detail {
+            restore_point(ui, point)
+        }
+    }
+}
+fn load(w: &WindowUI, p: Page, mode: &'static str) {
+    let returning = state(|s| {
+        if mode == "pop" {
+            s.history.last().cloned()
+        } else {
+            None
+        }
+    });
+    let prior = state(|s| {
+        let mut parents = Vec::new();
+        if mode == "push" && w.get_drawer() && w.get_can_play() {
+            parents = s.parents.clone();
+            parents.push(DetailPoint {
+                item: s.detail.clone(),
+                scroll: w.get_detail_scroll(),
+            });
+        }
+        ReturnPage {
+            grid: s.page.clone(),
+            scroll: w.get_scroll(),
+            parents,
+        }
+    });
+    if p.kind == "latest" {
+        home(w, p, mode);
+        restore_page(w, returning);
+        return;
+    }
+    let q = json!({"op":"browse","kind":p.kind,"id":p.id,"series":p.series,"offset":p.offset,"text":p.search});
+    dispatch(w, q, move |ui, v| {
+        let rows = v["Items"].as_array().cloned().unwrap_or_default();
+        let total = num(&v, "TotalRecordCount") as i32;
+        let count = rows.len() as i32;
+        if !ui.get_playing() {
+            detail::reset(ui);
+        } else {
+            ui.set_shelves(ModelRc::default());
+        }
+        ui.set_heading(p.title.clone().into());
+        pagination(ui, &p, count, total);
+        state(|s| {
+            s.epoch.fetch_add(1, Ordering::Relaxed);
+            s.banners.fetch_add(1, Ordering::Relaxed);
+            s.continuing.clear();
+        });
+        ui.set_home_loading(false);
+        ui.set_continuing(ModelRc::default());
+        ui.set_slide(0);
+        ui.set_hero_ready(false);
+        ui.set_frame_a(Image::default());
+        ui.set_frame_b(Image::default());
+        ui.set_drawer(false);
+        ui.set_wide(matches!(p.kind.as_str(), "season" | "resume" | "views"));
+        ui.set_tab(p.kind.clone().into());
+        ui.set_scroll(0.);
+        ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
+        let images = rows.clone();
+        state(|s| {
+            s.parents.clear();
+            match mode {
+                "reset" => s.history.clear(),
+                "push" => s.history.push(prior),
+                "pop" => {
+                    s.history.pop();
+                }
+                _ => {}
+            }
+            ui.set_has_back(!s.history.is_empty());
+            s.page = p;
+            s.rows = rows;
+        });
+        art::posters(ui, &images, if ui.get_wide() { 3 } else { 0 });
+        restore_page(ui, returning);
+    });
+}
+
+fn navigate(w: &WindowUI, kind: &str) {
+    if w.get_busy() {
+        if !state(|s| s.loading) {
+            return;
+        }
+        state(|s| {
+            s.nav_request.fetch_add(1, Ordering::Relaxed);
+            s.loading = false;
+        });
+        w.set_busy(false);
+        w.set_status("".into());
+    }
+    let mut p = Page {
+        kind: kind.into(),
+        ..Default::default()
+    };
+    p.title = match kind {
+        "resume" => "继续观看".to_string(),
+        "favorites" => "收藏夹".to_string(),
+        "views" => "媒体库".to_string(),
+        "latest" => "最近添加".to_string(),
+        "search" => {
+            p.search = w.get_query().trim().to_string();
+            if p.search.is_empty() {
+                w.set_status("请输入搜索内容".into());
+                return;
+            }
+            format!("搜索  ·  {}", p.search)
+        }
+        "back" => {
+            if let Some(last) = state(|s| s.history.last().cloned()) {
+                load(w, last.grid, "pop");
+            }
+            return;
+        }
+        _ => {
+            p = state(|s| s.page.clone());
+            p.offset = (p.offset + if kind == "prev" { -24 } else { 24 }).max(0);
+            load(w, p, "page");
+            return;
+        }
+    };
+    load(w, p, "reset");
+}
+
+fn set_tracks(ui: &WindowUI, index: i32) {
+    state(|s| {
+        let v = &s.detail["MediaSources"][index.max(0) as usize];
+        let mut names = vec!["自动".into()];
+        let mut titles = vec!["自动".into(), "关闭".into()];
+        let mut ai = 0;
+        let mut si = 0;
+        s.audio = vec![-2];
+        s.subs = vec![-2, -1];
+        if let Some(streams) = v["MediaStreams"].as_array() {
+            for t in streams {
+                let label = ["DisplayTitle", "Title", "Language", "Codec"]
+                    .iter()
+                    .map(|k| text(t, k))
+                    .find(|v| !v.is_empty())
+                    .unwrap_or_else(|| format!("轨道 {}", num(t, "Index")));
+                let id = num(t, "Index") as i32;
+                if t["Type"] == "Audio" {
+                    if s.detail["Type"] != "Episode" && v["DefaultAudioStreamIndex"] == id {
+                        ai = names.len() as i32
+                    }
+                    names.push(label);
+                    s.audio.push(id)
+                } else if t["Type"] == "Subtitle" {
+                    if s.detail["Type"] != "Episode" && v["DefaultSubtitleStreamIndex"] == id {
+                        si = titles.len() as i32
+                    }
+                    let codec = text(t, "Codec").to_ascii_lowercase();
+                    let label = if codec.contains("pgs") || codec == "sup" {
+                        format!("{label} · PGS 图形")
+                    } else {
+                        label
+                    };
+                    titles.push(if t["IsExternal"] == true {
+                        format!("外挂 · {label}")
+                    } else {
+                        label
+                    });
+                    s.subs.push(id)
+                }
+            }
+        }
+        ui.set_languages(strings(names));
+        ui.set_subtitles(strings(titles));
+        ui.set_audio_idx(ai);
+        ui.set_sub_idx(si);
+        let duration = num(v, "RunTimeTicks").max(num(&s.detail, "RunTimeTicks"));
+        ui.set_summary(
+            format!(
+                "{}  ·  {}  ·  {}",
+                text(v, "Container").to_uppercase(),
+                size(num(v, "Size")),
+                time(duration as f64 / 1e7)
+            )
+            .into(),
+        );
+    });
+}
+
+fn select(ui: &WindowUI, index: usize, resume: bool) {
+    if ui.get_busy() {
+        return;
+    }
+    let Some((it, page)) = state(|s| {
+        let rows = if resume { &s.continuing } else { &s.rows };
+        rows.get(index).cloned().map(|r| (r, s.page.clone()))
+    }) else {
+        return;
+    };
+    if !ui.get_playing() {
+        state(|s| s.parents.clear());
+    }
+    open_item(ui, it, page);
+}
+fn open_item(ui: &WindowUI, it: Value, page: Page) {
+    open_detail(ui, it, page, false)
+}
+fn open_detail(ui: &WindowUI, it: Value, page: Page, autoplay: bool) {
+    let id = text(&it, "Id");
+    let ty = text(&it, "Type");
+    let kind = match ty.as_str() {
+        "Series" => "",
+        "Season" => "season",
+        "CollectionFolder" | "UserView" | "Folder" => "library",
+        _ if page.kind == "views" => "library",
+        _ => "",
+    };
+    if !kind.is_empty() {
+        load(
+            ui,
+            Page {
+                kind: kind.into(),
+                title: text(&it, "Name"),
+                id,
+                series: page.id,
+                ..Default::default()
+            },
+            "push",
+        );
+        return;
+    }
+    if ui.get_playing() {
+        ui.set_status("请先结束当前播放，再打开其他影片。".into());
+        return;
+    }
+    // Start independent detail rows before the (often much slower) detail
+    // call finishes. The engine joins duplicate requests from the UI.
+    let login = state(|s| s.login);
+    let series = if ty == "Series" {
+        id.clone()
+    } else {
+        text(&it, "SeriesId")
+    };
+    let key = if series.is_empty() {
+        id.clone()
+    } else {
+        series.clone()
+    };
+    if !autoplay {
+        thread::spawn(move || {
+            let _ = net::request(json!({"op":"browse","kind":"similar","id":key,"loginID":login}));
+        });
+    }
+    if !series.is_empty() && !state(|s| s.episodes.contains(&id)) {
+        thread::spawn(move || {
+            let _ = net::request(
+                json!({"op":"browse","kind":"detail-seasons","id":series,"loginID":login}),
+            );
+        });
+    }
+    detail::preview(ui, &it, autoplay);
+    dispatch(ui, json!({"op":"detail","id":id}), move |w, detail| {
+        render_detail(w, detail, it, autoplay, false);
+    });
+}
+fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, switching: bool) {
+    if switching && w.get_dialog() == "synopsis" {
+        w.set_dialog("".into());
+    }
+    if detail["Overview"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        detail["Overview"] = it["Overview"].clone();
+    }
+    if detail["Type"] == "Episode" {
+        for k in [
+            "SeriesId",
+            "SeriesName",
+            "SeasonId",
+            "IndexNumber",
+            "ParentIndexNumber",
+        ] {
+            if (detail[k].is_null() || detail[k] == "" || detail[k] == 0) && !it[k].is_null() {
+                detail[k] = it[k].clone();
+            }
+        }
+    }
+    w.set_is_series(detail["Type"] == "Series");
+    if w.get_is_series() {
+        w.set_selection(text(&detail, "Name").into());
+        w.set_resume("".into());
+        w.set_summary("".into());
+        w.set_has_run(false);
+        detail::show(w, &detail, &it);
+        state(|s| s.detail = detail);
+        w.set_can_play(true);
+        w.set_drawer(true);
+        return;
+    }
+    let Some(srcs) = detail["MediaSources"].as_array().filter(|v| !v.is_empty()) else {
+        w.set_status("没有可播放的媒体源".into());
+        return;
+    };
+    let names = srcs
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let name = text(v, "Name");
+            if name.is_empty() {
+                format!("版本 {} · {}", i + 1, size(num(v, "Size")))
+            } else {
+                name
+            }
+        })
+        .collect();
+    let resume = position(&detail);
+    w.set_resume(
+        if resume > 0 {
+            time(resume as f64 / 1e7)
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    let mut title = text(&detail, "Name");
+    if detail["Type"] == "Episode" {
+        title = format!(
+            "{} · S{:02}E{:02}",
+            text(&detail, "SeriesName"),
+            num(&detail, "ParentIndexNumber"),
+            num(&detail, "IndexNumber")
+        )
+    }
+    w.set_selection(title.into());
+    detail::show(w, &detail, &it);
+    w.set_versions(strings(names));
+    w.set_version_idx(0);
+    w.set_has_run(switching);
+    state(|s| s.detail = detail);
+    set_tracks(w, 0);
+    w.set_can_play(true);
+    if switching {
+        w.set_progress(0.);
+        w.set_metrics(strings(vec![]));
+        w.set_timeline("正在切换剧集…".into());
+        w.set_queued_play(false);
+    } else {
+        w.set_drawer(true);
+        if autoplay || w.get_queued_play() {
+            launch(w, resume > 0);
+        }
+    }
+}
+
+fn show_metrics(ui: &WindowUI, s: &Sample) {
+    state(|app| {
+        let idx = |a: &[i32], v: Option<i64>| {
+            a.iter()
+                .position(|i| *i as i64 == v.unwrap_or(-2))
+                .unwrap_or(0) as i32
+        };
+        ui.set_audio_idx(idx(&app.audio, s.audio));
+        ui.set_sub_idx(idx(&app.subs, s.subtitle));
+    });
+    let v = &s.stat;
+    ui.set_jump_seconds(s.jump);
+    let plan = &v["Plan"];
+    let target = if num(plan, "Bytes") > 0 {
+        size(num(plan, "Bytes"))
+    } else {
+        String::new()
+    };
+    let seconds = plan["Seconds"].as_f64().unwrap_or_default();
+    let duration = if seconds > 0. {
+        format!("约 {seconds:.1} 秒")
+    } else {
+        String::new()
+    };
+    ui.set_cache_summary(
+        [
+            format!(
+                "{} · {}",
+                if plan["Limited"] == true {
+                    "磁盘限额"
+                } else {
+                    "目标"
+                },
+                text(plan, "Basis")
+            ),
+            target,
+            duration,
+            format!("磁盘预读 {}", size(num(v, "DiskAhead"))),
+            format!("缓存就绪 {} ms", num(v, "CacheMs")),
+        ]
+        .into_iter()
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join("   /   ")
+        .into(),
+    );
+    let total = num(v, "Received");
+    let fresh = num(v, "Unique");
+    let percent = 100. * (total - fresh) as f64 / total.max(1) as f64;
+    let mut metrics = vec![
+        format!("{} ms", num(v, "InfoMs")),
+        format!("{} ms", num(v, "FirstMs")),
+        s.ready_ms
+            .map(|ms| format!("{ms} ms"))
+            .unwrap_or_else(|| "…".into()),
+        size(num(v, "Size")),
+        size(total),
+        size(fresh),
+        format!("{}  ·  {percent:.2}%", size(total - fresh)),
+        size(num(v, "Cached")),
+        format!(
+            "{} / {}",
+            num(v, "Requests") - num(v, "Redirects"),
+            num(v, "Redirects")
+        ),
+        format!("{}/s", size(s.rate as i64)),
+        format!("{:.1} s", s.buffered),
+    ];
+    metrics.push(
+        text(v, "LastRange")
+            .trim_start_matches("bytes=")
+            .to_string(),
+    );
+    for key in ["EntryMs", "ConnectMs"] {
+        metrics.push(format!("{} ms", num(v, key)));
+    }
+    let timing = |key| match num(v, key) {
+        0 => "—".to_string(),
+        ms => ms.to_string(),
+    };
+    metrics.push(format!(
+        "{} / {} ms",
+        timing("IndexMs"),
+        timing("IndexReadMs")
+    ));
+    metrics.push(text(v, "Route"));
+    metrics.push(size(num(v, "RouteBytes")));
+    metrics.push(size(num(v, "Reused")));
+    ui.set_metrics(strings(metrics));
+    if !text(v, "CacheNotice").is_empty() {
+        ui.set_cache_summary(text(v, "CacheNotice").into());
+    }
+    ui.set_paused(s.paused);
+    ui.set_timeline(format!("{}   /   {}", time(s.pos), time(s.duration)).into());
+    ui.set_progress((s.pos / s.duration.max(1.)).clamp(0., 1.) as f32);
+    if !s.notice.is_empty() {
+        ui.set_status(s.notice.clone().into())
+    } else if s.ready_ms.is_some() {
+        let mode = text(v, "ReadPolicy");
+        ui.set_status(
+            format!(
+                "{}   ·   {}   ·   {}   ·   {}",
+                s.video,
+                if s.paused { "暂停" } else { "原画直放" },
+                if num(v, "Redirects") == 0 {
+                    "无重定向"
+                } else {
+                    "302 转发"
+                },
+                if num(v, "Received") == 0 && num(v, "Reused") > 0 {
+                    "本地缓存"
+                } else if mode.is_empty() {
+                    "等待节点"
+                } else {
+                    &mode
+                }
+            )
+            .into(),
+        );
+    }
+}
+fn send(what: Control) {
+    state(|s| {
+        if let Some(tx) = &s.playback {
+            let _ = tx.send(what);
+        }
+    });
+}
+fn store_progress(ui: &WindowUI, last: Option<&Sample>) {
+    state(|state| {
+        if let Some(s) = last.filter(|s| s.ready_ms.is_some()) {
+            let pos = if s.pos > 1. && (s.duration == 0. || s.pos < s.duration - 1.) {
+                s.pos
+            } else {
+                0.
+            };
+            state.detail["UserData"]["PlaybackPositionTicks"] = json!((pos * 1e7) as i64);
+            state.detail["UserData"]["Played"] = json!(s.duration > 1. && s.pos >= s.duration - 1.);
+            ui.set_resume(if pos > 0. { time(pos) } else { String::new() }.into());
+        }
+    });
+    if last.is_some_and(|s| s.ready_ms.is_some()) {
+        episodes::refresh_progress(ui);
+        if ui.get_tab() == "latest" {
+            load_continue(ui);
+        }
+    }
+}
+// Preserve the selected cut when only Item detail includes chapters.
+fn chapters_for_source(item: &Value, source: &Value) -> Value {
+    if source["Chapters"].is_array() {
+        return source["Chapters"].clone();
+    }
+    if let Some(id) = source["ItemId"].as_str().filter(|id| !id.is_empty()) {
+        if item["Id"] != id {
+            return Value::Null;
+        }
+    }
+    item["Chapters"].clone()
+}
+fn launch(ui: &WindowUI, resume: bool) {
+    if ui.get_playing() || ui.get_busy() || !ui.get_can_play() {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let q = state(|s| {
+        s.playback = Some(tx);
+        let queue = s
+            .queued_at
+            .take()
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or_default();
+        let d = &s.detail;
+        let id = text(
+            &d["MediaSources"][ui.get_version_idx().max(0) as usize],
+            "Id",
+        );
+        let audio = s
+            .audio
+            .get(ui.get_audio_idx() as usize)
+            .filter(|i| **i >= 0);
+        let sub = s.subs.get(ui.get_sub_idx() as usize).filter(|i| **i >= -1);
+        let series = if d["Type"] == "Episode" {
+            text(d, "SeriesId")
+        } else {
+            String::new()
+        };
+        json!({"op":"play","loginID":s.login,"series":series,"series_name":d["SeriesName"],"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if resume{position(d)}else{0},
+            "title":ui.get_selection().to_string(),"audio":audio,"subtitle":sub,"duration":num(d,"RunTimeTicks")})
+    });
+    ui.set_playing(true);
+    ui.set_has_run(true);
+    ui.set_timeline("正在连接播放节点…".into());
+    ui.set_progress(0.);
+    ui.set_paused(false);
+    ui.set_metrics(strings(vec![]));
+    ui.set_cache_summary("".into());
+    ui.set_status("正在获取播放信息…".into());
+    let weak = ui.as_weak();
+    mpv::session(num(&q, "loginID"), move |player| {
+        let mut args = q;
+        let clock = std::time::Instant::now();
+        let mut played = 0u32;
+        let mut last;
+        let res: Result<(), String> = loop {
+            last = None;
+            args["elapsed"] = json!(clock.elapsed().as_secs());
+            args["played"] = json!(played);
+            let result = play::run(args.clone(), &rx, player, false, |s| {
+                let sample = s.clone();
+                last = Some(s.clone());
+                let _ = weak.upgrade_in_event_loop(move |ui| show_metrics(&ui, &sample));
+            });
+            if result.is_err() {
+                break result;
+            }
+            let Some(episode) = last.as_ref().and_then(|v| v.next.clone()) else {
+                break Ok(());
+            };
+            if rx.try_iter().any(|c| matches!(c, Control::Stop)) {
+                break Ok(());
+            }
+            played += 1;
+            let login = args["loginID"].clone();
+            let mut next =
+                match net::request(json!({"op":"detail","loginID":login,"id":episode["Id"]})) {
+                    Ok(v) => v,
+                    Err(e) => break Err(format!("切集失败，{e}")),
+                };
+            if next["Id"] != episode["Id"]
+                || next["Type"] != "Episode"
+                || next["MediaSources"].as_array().is_none_or(Vec::is_empty)
+            {
+                break Err("下一集没有可用片源".into());
+            }
+            for k in ["SeriesId", "SeasonId", "IndexNumber", "ParentIndexNumber"] {
+                if next[k].is_null() || next[k] == "" || next[k] == 0 {
+                    next[k] = episode[k].clone();
+                }
+            }
+            if next["SeriesId"] != args["series"] {
+                break Err("返回的剧集不属于当前电视剧".into());
+            }
+            if next["SeriesName"].as_str().unwrap_or("").is_empty() {
+                next["SeriesName"] = args["series_name"].clone();
+            }
+            let title = format!(
+                "{} · S{:02}E{:02}",
+                text(&next, "SeriesName"),
+                num(&next, "ParentIndexNumber"),
+                num(&next, "IndexNumber")
+            );
+            let start = position(&next);
+            args = json!({"op":"play","loginID":login,"series":next["SeriesId"],"series_name":next["SeriesName"],"chapters":chapters_for_source(&next, &next["MediaSources"][0]),"id":next["Id"],"source":next["MediaSources"][0]["Id"],"title":title,"position":start,"duration":num(&next,"RunTimeTicks")});
+            let prev = last.take();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                store_progress(&ui, prev.as_ref());
+                render_detail(&ui, next, episode, false, true);
+            });
+        };
+        if res.is_err() {
+            drop(player.take());
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_playing(false);
+            if CLOSING.with(|c| c.get()) {
+                let _ = ui.hide();
+                return;
+            }
+            state(|state| state.playback = None);
+            store_progress(&ui, last.as_ref());
+            let notice = last.as_ref().map(|m| m.notice.clone()).unwrap_or_default();
+            if res.is_err() && last.is_none() {
+                ui.set_has_run(false)
+            }
+            ui.set_status(
+                res.err()
+                    .unwrap_or_else(|| {
+                        if notice.is_empty() {
+                            "播放已结束  ·  本次统计已保留".into()
+                        } else {
+                            notice
+                        }
+                    })
+                    .into(),
+            );
+        });
+    });
+}
+
+pub fn run() -> Result<(), slint::PlatformError> {
+    let ui = WindowUI::new()?;
+    ui.set_ui_font(crate::ui_font().into());
+    thread::spawn(|| {
+        let _ = net::api();
+        mpv::warm()
+    });
+    detail::init(&ui);
+    episodes::init(&ui);
+    settings::init(&ui);
+    history::init(&ui);
+    network::init(&ui);
+    accounts::init(&ui);
+    let w = ui.as_weak();
+    ui.on_nav(move |kind| navigate(&w.unwrap(), kind.as_str()));
+    let w = ui.as_weak();
+    ui.on_select_card(move |idx, from_resume| select(&w.unwrap(), idx as usize, from_resume));
+    let w = ui.as_weak();
+    ui.on_slide_to(move |idx| art::slide(&w.unwrap(), idx));
+    let w = ui.as_weak();
+    ui.on_quick_play(move |i| {
+        let ui = w.unwrap();
+        if ui.get_busy() || ui.get_playing() {
+            return;
+        }
+        if let Some((it, page)) = state(|s| {
+            s.rows
+                .get(i as usize)
+                .cloned()
+                .map(|it| (it, s.page.clone()))
+        }) {
+            open_detail(&ui, it, page, true);
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_select_version(move |i| set_tracks(&w.unwrap(), i));
+    ui.on_choose_track(move |sub, i| {
+        if let Some(id) = state(|s| {
+            if sub { &s.subs } else { &s.audio }
+                .get(i as usize)
+                .copied()
+        }) {
+            send(if sub {
+                Control::Subtitle(id)
+            } else {
+                Control::Audio(id)
+            })
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_play(move |resume| launch(&w.unwrap(), resume));
+    let w = ui.as_weak();
+    ui.on_control(move |kind| {
+        let jump = w.unwrap().get_jump_seconds();
+        send(match kind.as_str() {
+            "pause" => Control::Toggle,
+            "fwd" => Control::Jump(jump),
+            "rew" => Control::Jump(-jump),
+            _ => Control::Stop,
+        })
+    });
+    let w = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        let ui = w.unwrap();
+        if ui.get_playing() {
+            send(Control::Stop);
+            ui.set_status("正在结束播放并保存记录…".into());
+            CLOSING.with(|c| c.set(true));
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    ui.run()
+}
+thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+
+#[cfg(test)]
+mod chapter_source_tests {
+    use super::*;
+
+    #[test]
+    fn selected_timeline_stays_with_its_cut() {
+        let d = json!({"Id":"one","Chapters":[{"Name":"primary"}]});
+        assert_eq!(chapters_for_source(&d, &json!({})), d["Chapters"]);
+        assert_eq!(chapters_for_source(&d, &json!({"Chapters":[]})), json!([]));
+        assert!(chapters_for_source(&d, &json!({"ItemId":"other"})).is_null());
+        assert_eq!(
+            chapters_for_source(&d, &json!({"ItemId":"other","Chapters":[{"Name":"cut2"}]}))[0]
+                ["Name"],
+            "cut2"
+        );
+    }
+}

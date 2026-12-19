@@ -1,0 +1,112 @@
+package dev.loser.player
+
+import java.util.Locale
+import kotlin.math.abs
+
+internal data class Chapter(val at:Long,val name:String,val type:String="Chapter",val end:Long=0) {
+    val marker get()=type.lowercase(Locale.ROOT).replace("_","").replace("-","").replace(" ","")
+    val label get()=when(marker){
+        "introstart"->"片头开始"
+        "introend"->"片头结束"
+        "creditsstart","outrostart"->"片尾开始"
+        "creditsend","outroend"->"片尾结束"
+        else->""
+    }
+    fun display(index:Int) = name.takeUnless{it.isBlank() || (label.isNotEmpty() && it.equals(type,true))} ?: label.ifBlank{"章节 ${index+1}"}
+}
+internal fun Json.chapters()=list("Chapters").filter{it.has("StartPositionTicks") && it.n("StartPositionTicks")>=0}.map {
+    Chapter(it.n("StartPositionTicks")/10000,it.s("Name").trim(),it.s("MarkerType"),it.n("EndPositionTicks")/10000)
+}
+
+internal data class Window(val start:Long,val end:Long,val explicit:Boolean) {
+    fun contains(t:Long)=t>=start && t<end
+}
+internal data class Timeline(val points:List<Chapter>,val intro:Window?,val credits:Window?) {
+    fun active(ms:Long)=points.indexOfLast{it.at<=ms}
+    fun hasNext(ms:Long,episode:Boolean,next:Int)=episode && next>=0 && credits?.contains(ms)==true
+}
+
+private val opening=Regex("""(op[0-9]*|opening( credits)?|片头曲?|片頭曲?|オープニング)([\s\p{Punct}]+\d+)?""",RegexOption.IGNORE_CASE)
+private val closing=Regex("""(ed[0-9]*|ending( credits)?|end credits|credits|outro|片尾曲?|エンディング)([\s\p{Punct}]+\d+)?""",RegexOption.IGNORE_CASE)
+private val numbered=Regex("""(chapter|章节)\s*\d+""",RegexOption.IGNORE_CASE)
+
+private fun markers(rows:List<Chapter>,d:Long):Pair<Window?,Window?> {
+    var op:Chapter?=null
+    var intro:Chapter?=null
+    var first:Chapter?=null
+    var last:Long?=null
+    var credits:Chapter?=null
+    var ending:Chapter?=null
+    var finish:Long?=null
+    var boundary=d
+    for(i in rows.indices.reversed()) {
+        val entry=rows[i]
+        val next=rows.getOrNull(i+1)
+        if(next!=null && next.at>entry.at) boundary=next.at
+        val row=entry.copy(end=if(entry.end>entry.at) minOf(entry.end,boundary) else boundary)
+        val name=row.name.lowercase(Locale.ROOT)
+        when {
+            row.marker=="introstart" ->first=row
+            row.marker=="introend"->last=row.at
+            row.marker in listOf("creditsstart","outrostart")->credits=row
+            row.marker in listOf("creditsend","outroend")->finish=row.at
+            name in listOf("片头结束","片頭結束","intro end")->last=row.at
+            name in listOf("片尾结束","片尾結束","credits end")->finish=row.at
+            row.at<d*0.4 && row.end-row.at<=360000 && row.end<d*0.55 -> {
+                if(opening.matches(name))op=row else if(name=="intro")intro=row
+            }
+            row.at>d*0.6 && closing.matches(name)->ending=row
+        }
+    }
+    val preferred=first?:op?:intro
+    val start=preferred?.at?:0L
+    val stop=last?:preferred?.end?:0L
+    val i=if(stop>start && stop<d*0.55 && (last!=null || stop-start<=360000)) Window(start,stop,true) else null
+    val c=(credits?:ending)?.let{ val end=finish?:it.end
+        if(it.at>d*0.5 && it.at<end) Window(it.at,end,true) else null }
+    return i to c
+}
+internal fun timeline(server:List<Chapter>,file:List<Chapter>,d:Long,head:Long,tail:Long):Timeline {
+    fun clean(rows:List<Chapter>)=rows.filter{it.at>=0 && (d<=0 || it.at<d)}.sortedBy{it.at}
+    val a=clean(server)
+    val b=clean(file)
+    val points=ArrayList<Chapter>()
+    fun rank(c:Chapter)=(if(c.label.isNotEmpty())8 else 0)+(if(c.name.isBlank())0 else if(numbered.matches(c.name))2 else 6)
+    for(r in (a+b).sortedBy{it.at}) {
+        val prev=points.lastOrNull()
+        if(prev==null || r.at-prev.at>50)points+=r
+        else if(rank(r)>rank(prev))points[points.lastIndex]=r
+    }
+    if(d<=0)return Timeline(points,null,null)
+    val (si,sc)=markers(a,d)
+    val (fi,fc)=markers(b,d)
+    val credits=when {
+        sc!=null && fc!=null && abs(sc.start-fc.start)<=2000 ->sc.copy(end=minOf(sc.end,fc.end))
+        else ->sc?:fc?:Window(if(tail in 1 until d) d-tail else d*95/100,d,false)
+    }
+    val intro=si?:fi?:if(head in 1 until credits.start)Window(0,head,false) else null
+    return Timeline(points,intro,credits)
+}
+internal fun nextIndex(episodes:List<Json>,id:String):Int {
+    val i=episodes.indexOfFirst{it.s("Id")==id}
+    if(i<0)return -1
+    val thisSeason=episodes[i].n("ParentIndexNumber")
+    val thisEpisode=episodes[i].n("IndexNumber")
+    for(j in i+1..episodes.lastIndex){
+        val other=episodes[j]
+        val season=other.n("ParentIndexNumber")
+        val number=other.n("IndexNumber")
+        if(thisSeason==0L && season!=0L)return -1
+        if(season>thisSeason || (season==thisSeason && number>thisEpisode))return j
+    }
+    return -1
+}
+
+// Decoder queue is time-based. Only contiguous cached bytes after its read
+// cursor count toward the estimate. VBR and sparse files cannot give exact times.
+internal fun bufferUntil(position:Long,length:Long,queue:Double,disk:Long,size:Long):Long{
+    if(length<=0)return position
+    val extra=if(size>0)disk.coerceIn(0,size).toDouble()/size*length else 0.0
+    val queued=if(queue.isFinite())queue.coerceAtLeast(0.0)*1000 else 0.0
+    return (position+queued+extra).toLong().coerceIn(position.coerceAtMost(length),length)
+}

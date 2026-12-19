@@ -1,0 +1,30 @@
+# Loser Player 0.7.0 · 第三方组件记录
+
+本包用于内部联调。工程与服务端独立，不包含任何服务器地址、生产数据、访问密钥或视频。发行前应单独核对全部组件许可证、通知和对应源码交付要求；源码 ZIP 是本客户端的工程源码，不含第三方依赖源码。
+
+- UI：Slint 1.19.1，https://github.com/slint-ui/slint/tree/v1.19.1 。授权选项见该版本的 Cargo.toml（GPL-3.0-only 或 Slint 的其他许可）。Rust 依赖版本和校验值见 Cargo.lock。Go 网络模块使用 Go 工具链、标准库及 engine/go.mod 所列组件，版本及校验值见 engine/go.sum。
+- 播放核心：mpv / libmpv，https://github.com/mpv-player/mpv ，Windows 预构建库来自 https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210 ，构建脚本及所用编解码库请对照该版本。许可见上游 Copyright（GPL 构建）。本项目未修改 DLL。
+  - 下载：https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z
+  - 7z SHA256：9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5
+  - libmpv-2.dll SHA256：0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a
+- 字体：WenQuanYi Zen Hei，Debian fonts-wqy-zenhei 0.9.45-8。UI 内嵌；fonts 文件夹另供 libass 使用。版权、嵌入例外与字体许可见 licenses/FONT-LICENSE.txt（源码 ui/FONT-LICENSE.txt）。GPL 文本见 licenses 目录。
+
+交互参考：LinPlayer 剧集详情选季（https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/src/pages/detail.rs ）、服务器管理及账号备份（https://github.com/zzzwannasleep/LinPlayer ）。本项目独立实现界面，使用自己的加密备份格式，不与 .lpbak 混用。
+
+0.4.0 参考了 LinPlayer 的[图片任务调度](https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/src/core/images.rs)、[内存和磁盘缓存](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/imgcache/imgcache.go)、[预读](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/net/prefetch/prefetch.go)与[播放偏好设置](https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/ui/pages/settings.slint)。本项目独立实现三项缓存换算、共用 Range 传输及 Emby 图片缓存。播放核心相关参数可查阅 [mpv 手册](https://mpv.io/manual/stable/#options-cache-secs)。
+
+## 0.5.0 网络与播放
+
+- 使用 [mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/tree/v1.19.35) 的出站适配与节点链接转换，项目许可证为 GPL-3.0。另使用 go.yaml.in/yaml/v3 v3.0.5 和 golang.org/x/sys v0.30.0。构建进 Windows 网络库的 Go 模块版本与第三方许可材料见 licenses/GO-NOTICES.txt 和 licenses/GPL-3。
+- 设计参考 [LinPlayer 的 Cloudflare 测试](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/net/cf/speedtest.go)、[杜比视界解码选项](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/player/playback.go)、[Clash Verge 的订阅管理](https://github.com/MetaCubeX/clash-verge/blob/main-rev/src-tauri/src/config/prfitem.rs)。本项目在 HTTP 传输层按服务器和请求用途选择连接。
+- 画面和字幕处理参考 [mpv 色彩空间提示](https://mpv.io/manual/master/#options-target-colorspace-hint)、[ASS 样式控制](https://mpv.io/manual/master/#options-sub-ass-override)。
+
+## 0.6.0 本机统计和网络测试
+
+- 本机统计使用 [go-sqlite3 v1.14.32](https://github.com/mattn/go-sqlite3/tree/v1.14.32)，MIT 许可见 licenses/go-sqlite3.txt。SQLite 通过该驱动内嵌，参见 [SQLite 版权说明](https://sqlite.org/copyright.html)。
+- 下载采样参数参考 [LinPlayer Cloudflare 测速实现](https://github.com/zzzwannasleep/LinPlayer/blob/a1af2838c2bf378d201cca467bb96b353c0da1a9/core/net/cf/speedtest.go)，使用 [Cloudflare Speedtest](https://github.com/cloudflare/speedtest) 下载端点。这里按下载速度降序显示结果。
+- 网盘模式复测参考 [rclone VFS 分块读取说明](https://rclone.org/commands/rclone_mount/#vfs-chunked-reading)。rclone 只用于可选开发测试，播放器无需安装。
+
+## 0.7.0 参考
+
+动态抽样参考 [LinPlayer 网段处理](https://github.com/zzzwannasleep/LinPlayer/blob/a1af2838c2bf378d201cca467bb96b353c0da1a9/core/net/cf/ranges.go) 和 [Cloudflare 公布的地址段](https://www.cloudflare.com/ips/)。Windows 窗口和缩略图使用 [mpv 的窗口属性和绘制命令](https://mpv.io/manual/stable/)。未引入新的第三方二进制依赖。

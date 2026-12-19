@@ -1,0 +1,134 @@
+use super::*;
+
+fn number(s: SharedString) -> Result<i64, String> {
+    if s.trim().is_empty() {
+        return Ok(0);
+    }
+    s.trim()
+        .parse()
+        .map_err(|_| "容量、时间和跳转步长请填写整数".to_owned())
+}
+fn decimal(s: SharedString) -> Result<f64, String> {
+    if s.trim().is_empty() {
+        return Ok(0.);
+    }
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| "请填写有效的百分比和倍速".to_owned())
+}
+
+fn values(ui: &WindowUI) -> Result<Value, String> {
+    Ok(json!({
+        "CacheGiB":number(ui.get_cache_gib())?,
+        "HistoryDays":number(ui.get_history_days())?,
+        "AutoNext":ui.get_auto_next(),
+        "AutoIntro":ui.get_auto_intro(), "AutoCredits":ui.get_auto_credits(),
+        "SleepMinutes":number(ui.get_sleep_minutes())?, "EpisodeLimit":number(ui.get_episode_limit())?,
+        "QuotaGiB":number(ui.get_quota_gib())?, "Keys":ui.get_key_list().trim(),
+        "Intro":number(ui.get_intro_seconds())?, "Credits":number(ui.get_credits_seconds())?,
+        "MiB":number(ui.get_cache_mib())?,
+        "Seconds":number(ui.get_cache_seconds())?,
+        "Percent":decimal(ui.get_cache_percent())?,
+        "Directory":ui.get_cache_path().trim(),
+        "Speed":decimal(ui.get_default_speed())?,
+        "Jump":number(ui.get_seek_step())?,
+        "Software":ui.get_software(),
+        "SDR":ui.get_sdr(), "DisableDolbySW":ui.get_disable_dolby_sw(),
+        "Fullscreen":ui.get_fullscreen_start()
+    }))
+}
+fn populate(ui: &WindowUI, v: &Value) {
+    ui.set_cache_gib(num(v, "CacheGiB").to_string().into());
+    ui.set_history_days(num(v, "HistoryDays").to_string().into());
+    ui.set_intro_seconds(num(v, "Intro").to_string().into());
+    ui.set_credits_seconds(num(v, "Credits").to_string().into());
+    ui.set_auto_next(v["AutoNext"] == true);
+    ui.set_auto_intro(v["AutoIntro"] == true);
+    ui.set_auto_credits(v["AutoCredits"] == true);
+    ui.set_sleep_minutes(num(v, "SleepMinutes").to_string().into());
+    ui.set_episode_limit(num(v, "EpisodeLimit").to_string().into());
+    ui.set_quota_gib(num(v, "QuotaGiB").to_string().into());
+    ui.set_key_list(text(v, "Keys").into());
+    ui.set_cache_mib(num(v, "MiB").to_string().into());
+    ui.set_cache_seconds(num(v, "Seconds").to_string().into());
+    ui.set_cache_percent(v["Percent"].as_f64().unwrap_or(0.).to_string().into());
+    ui.set_cache_path(text(v, "Directory").into());
+    ui.set_default_speed(v["Speed"].as_f64().unwrap_or(1.).to_string().into());
+    ui.set_seek_step(num(v, "Jump").to_string().into());
+    ui.set_software(v["Software"] == true);
+    ui.set_sdr(v["SDR"] == true);
+    ui.set_disable_dolby_sw(v["DisableDolbySW"] == true);
+    ui.set_fullscreen_start(v["Fullscreen"] == true);
+}
+
+pub(super) fn init(ui: &WindowUI) {
+    let weak = ui.as_weak();
+    ui.on_configure(move |action| {
+        let ui = weak.unwrap();
+        if ui.get_setting_busy() {
+            return;
+        }
+        ui.set_setting_note("".into());
+        let q = match action.as_str() {
+            "open" => {
+                ui.set_preference_tab(0);
+                ui.set_dialog("playback".into());
+                json!({"op":"settings"})
+            }
+            "defaults" => {
+                populate(&ui, &json!({"Percent":20,"Speed":1,"Jump":10,"CacheGiB":20,"Intro":30,"HistoryDays":30}));
+                return;
+            }
+            "clear" => json!({"op":"clear-cache"}),
+            "folder" => json!({"op":"pick-directory"}),
+            "save" => match values(&ui) {
+                Ok(settings) => json!({"op":"save-settings","settings":settings}),
+                Err(msg) => {
+                    ui.set_setting_note(msg.into());
+                    return;
+                }
+            },
+            _ => {
+                ui.set_dialog("".into());
+                return;
+            }
+        };
+        ui.set_setting_busy(true);
+        let w = ui.as_weak();
+        let action = action.to_string();
+        thread::spawn(move || {
+            let result = net::request(q);
+            let _ = w.upgrade_in_event_loop(move |ui| {
+                ui.set_setting_busy(false);
+                match result {
+                    Err(e) => ui.set_setting_note(e.into()),
+                    Ok(v) => match action.as_str() {
+                        "open" => {
+                            populate(&ui, &v["Values"]);
+                            ui.set_cache_used(size(num(&v, "VideoUsed")).into());
+                            ui.set_default_dir(text(&v, "DefaultDir").into());
+                            ui.set_setting_note(text(&v, "Notice").into());
+                        }
+                        "clear" => {
+                            ui.set_cache_used(size(num(&v, "VideoUsed")).into());
+                            let note = if num(&v, "Kept") > 0 {
+                                "，已保留正在播放或占用中的文件"
+                            } else {
+                                ""
+                            };
+                            ui.set_setting_note(format!("已清理 {}{}", size(num(&v, "Removed")), note).into());
+                        }
+                        "folder" => {
+                            if let Some(dir) = v.as_str().filter(|s| !s.is_empty()) {
+                                ui.set_cache_path(dir.into())
+                            }
+                        }
+                        _ => ui.set_dialog("".into()),
+                    },
+                }
+            });
+        });
+    });
+}

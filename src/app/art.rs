@@ -1,0 +1,422 @@
+use super::*;
+use slint::{Rgb8Pixel, SharedPixelBuffer};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Condvar, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+type Job = Box<dyn FnOnce() + Send>;
+type Pixels = SharedPixelBuffer<Rgb8Pixel>;
+type Paint = Box<dyn FnOnce(&WindowUI) + Send>;
+type Lanes = [VecDeque<Job>; 4];
+
+#[derive(Default)]
+struct Pool {
+    jobs: Mutex<Lanes>,
+    wake: Condvar,
+}
+impl Pool {
+    fn start(n: usize) -> Arc<Self> {
+        let pool = Arc::new(Self::default());
+        for _ in 0..n {
+            let pool = pool.clone();
+            thread::spawn(move || loop {
+                let task = {
+                    let mut jobs = pool.jobs.lock().unwrap();
+                    loop {
+                        if let Some(job) = jobs.iter_mut().find_map(VecDeque::pop_front) {
+                            break job;
+                        }
+                        jobs = pool.wake.wait(jobs).unwrap();
+                    }
+                };
+                task();
+            });
+        }
+        pool
+    }
+    fn push(&self, priority: usize, job: impl FnOnce() + Send + 'static) {
+        self.jobs.lock().unwrap()[priority].push_back(Box::new(job));
+        self.wake.notify_one();
+    }
+}
+
+// A local hit never waits for an upstream socket. Callbacks update the
+// visible model together on the next frame, with no pixel copies on the UI thread.
+static LOCAL: OnceLock<Arc<Pool>> = OnceLock::new();
+static NETWORK: OnceLock<Arc<Pool>> = OnceLock::new();
+static PAINT: Mutex<VecDeque<Paint>> = Mutex::new(VecDeque::new());
+fn paint(weak: slint::Weak<WindowUI>, job: Paint) {
+    let mut pending = PAINT.lock().unwrap();
+    pending.push_back(job);
+    if pending.len() != 1 {
+        return;
+    }
+    drop(pending);
+    let _ = slint::invoke_from_event_loop(move || schedule(weak));
+}
+
+fn schedule(weak: slint::Weak<WindowUI>) {
+    slint::Timer::single_shot(Duration::from_millis(24), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let (jobs, more) = {
+            let mut queue = PAINT.lock().unwrap();
+            let n = queue.len().min(12);
+            let jobs = queue.drain(..n).collect::<Vec<_>>();
+            (jobs, !queue.is_empty())
+        };
+        for job in jobs {
+            job(&ui)
+        }
+        if more {
+            schedule(weak)
+        }
+    });
+}
+
+#[derive(Default)]
+pub(super) struct Decoded {
+    items: HashMap<String, (Image, usize, Instant)>,
+    bytes: usize,
+}
+impl Decoded {
+    fn get(&mut self, key: &str) -> Option<Image> {
+        let (image, _, used) = self.items.get_mut(key)?;
+        if used.elapsed() > Duration::from_secs(300) {
+            return None;
+        }
+        *used = Instant::now();
+        Some(image.clone())
+    }
+    fn put(&mut self, key: String, image: Image) {
+        let size = image.size();
+        let bytes = (size.width * size.height * 3) as usize;
+        if let Some((_, old, _)) = self.items.insert(key, (image, bytes, Instant::now())) {
+            self.bytes -= old;
+        }
+        self.bytes += bytes;
+        while self.bytes > 128 * 1024 * 1024 {
+            let Some(k) = self
+                .items
+                .iter()
+                .min_by_key(|(_, (_, _, t))| *t)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.bytes -= self.items.remove(&k).unwrap().1;
+        }
+    }
+}
+
+fn sources(it: &Value, mode: i32) -> Vec<Value> {
+    let id = text(it, "Id");
+    let series = text(it, "SeriesId");
+    let parent = text(it, "ParentBackdropItemId");
+    let parent_thumb = text(it, "ParentThumbItemId");
+    let episode = it["Type"] == "Episode";
+    let mut choices = Vec::new();
+    let primary = (&id, "Primary", text(&it["ImageTags"], "Primary"));
+    if mode == 0 && episode && !series.is_empty() {
+        choices.push((&series, "Primary", text(it, "SeriesPrimaryImageTag")));
+    }
+    if (mode == 1 && episode) || mode == 3 {
+        choices.push(primary.clone())
+    }
+    if (1..=3).contains(&mode) {
+        if !parent.is_empty() && (episode || it["BackdropImageTags"][0].is_null()) {
+            choices.push((
+                &parent,
+                "Backdrop",
+                it["ParentBackdropImageTags"][0]
+                    .as_str()
+                    .unwrap_or("")
+                    .into(),
+            ));
+        }
+        if it["BackdropImageTags"][0].is_string() || parent.is_empty() {
+            choices.push((
+                &id,
+                "Backdrop",
+                it["BackdropImageTags"][0].as_str().unwrap_or("").into(),
+            ));
+        }
+        if it["ImageTags"]["Thumb"].is_string() {
+            choices.push((&id, "Thumb", text(&it["ImageTags"], "Thumb")))
+        } else if !parent_thumb.is_empty() {
+            choices.push((&parent_thumb, "Thumb", String::new()))
+        }
+    }
+    if mode != 3 && (mode != 1 || !episode) {
+        choices.push(primary)
+    }
+
+    choices.into_iter().filter(|(id,_,_)| !id.is_empty()).map(|(key,kind,tag)|{
+        json!({"id":key,"kind":kind,"text":tag,"offset":if mode==3 {1}else{mode}})
+    }).collect()
+}
+fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
+    let Ok(mut r) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+    else {
+        return None;
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(6000);
+    limits.max_image_height = Some(6000);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    r.limits(limits);
+    let img = r.decode().ok()?;
+    if img.width() < 8 || img.height() < 8 {
+        return None;
+    }
+    let (width, height) = match mode {
+        4 => (256, 384),
+        2 => (2048, 1280),
+        1 | 3 => (704, 480),
+        _ => (480, 720),
+    };
+
+    let rgb = if img.width() > width || img.height() > height {
+        img.resize(width, height, image::imageops::FilterType::CatmullRom)
+            .into_rgb8()
+    } else {
+        img.into_rgb8()
+    };
+    Some(SharedPixelBuffer::clone_from_slice(
+        rgb.as_raw(),
+        rgb.width(),
+        rgb.height(),
+    ))
+}
+
+pub(super) fn request(
+    ui: &WindowUI,
+    it: &Value,
+    mode: i32,
+    priority: usize,
+    valid: impl Fn() -> bool + Sync + Send + 'static,
+    apply: impl FnOnce(&WindowUI, Option<Image>) + Send + 'static,
+) {
+    let valid = Arc::new(valid);
+    let choices = sources(it, mode);
+    let Some(first) = choices.first() else {
+        apply(ui, None);
+        return;
+    };
+    let key = first.to_string();
+    if let Some(img) = state(|s| s.decoded.get(&key)) {
+        if valid() {
+            apply(ui, Some(img))
+        }
+        return;
+    }
+    let weak = ui.as_weak();
+    let login = state(|s| s.login);
+    LOCAL
+        .get_or_init(|| Pool::start(3))
+        .push(priority, move || {
+            if !valid() {
+                return;
+            }
+            let check = valid.clone();
+            let complete = move |pixels: Option<Pixels>| {
+                paint(
+                    weak,
+                    Box::new(move |ui| {
+                        if !check() || state(|s| s.login) != login {
+                            return;
+                        }
+                        let img = pixels.map(Image::from_rgb8);
+                        if let Some(ref img) = img {
+                            state(|s| s.decoded.put(key, img.clone()));
+                        }
+                        apply(ui, img);
+                    }),
+                );
+            };
+            let mut first = choices[0].clone();
+            first["localOnly"] = json!(true);
+            first["loginID"] = json!(login);
+            if let Some(buf) = net::image(first).and_then(|b| decode(b, mode)) {
+                complete(Some(buf));
+                return;
+            }
+            NETWORK
+                .get_or_init(|| Pool::start(8))
+                .push(priority, move || {
+                    for mut q in choices {
+                        if !valid() {
+                            return;
+                        }
+                        q["loginID"] = json!(login);
+                        if let Some(buf) = net::image(q).and_then(|b| decode(b, mode)) {
+                            complete(Some(buf));
+                            return;
+                        }
+                    }
+                    complete(None);
+                });
+        });
+}
+
+pub(super) fn posters(w: &WindowUI, rows: &[Value], mode: i32) {
+    let epoch = state(|s| s.epoch.clone());
+    let ticket = epoch.load(Ordering::Relaxed);
+    let refresh = state(|s| s.resume_generation.clone());
+    let generation = refresh.load(Ordering::Relaxed);
+    for (i, it) in rows.iter().enumerate() {
+        let gen = epoch.clone();
+        let current = refresh.clone();
+        let expected = text(it, "Id");
+        request(
+            w,
+            it,
+            mode,
+            if i < 8 { 1 } else { 3 },
+            move || {
+                gen.load(Ordering::Relaxed) == ticket
+                    && (mode != 1 || current.load(Ordering::Relaxed) == generation)
+            },
+            move |ui, img| {
+                let Some(img) = img else { return };
+                let cards = if mode == 1 {
+                    ui.get_continuing()
+                } else {
+                    ui.get_cards()
+                };
+                if let Some(mut c) = cards.row_data(i) {
+                    if !c.item_id.is_empty() && c.item_id.as_str() != expected {
+                        return;
+                    }
+                    c.art = img;
+                    c.has_art = true;
+                    cards.set_row_data(i, c);
+                }
+            },
+        );
+    }
+}
+
+// Keep at most two low priority backdrop requests in flight. A click can
+// promote any image immediately, including while its neighbors are pending.
+pub(super) fn prepare_slides(ui: &WindowUI) {
+    slide(ui, ui.get_slide());
+    let (epoch, n) = state(|s| (s.banners.clone(), s.rows.len().min(10)));
+    let ticket = epoch.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 0 {
+        state(|s| s.slide.fetch_add(1, Ordering::Relaxed));
+        ui.set_hero_ready(false);
+    }
+    if n < 2 {
+        return;
+    }
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(140), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if epoch.load(Ordering::Relaxed) != ticket {
+            return;
+        }
+        let start = ui.get_slide() as usize;
+        prefetch(
+            &ui,
+            epoch.clone(),
+            ticket,
+            (1..=n / 2).map(|i| (start + i) % n).collect(),
+        );
+        prefetch(
+            &ui,
+            epoch,
+            ticket,
+            (n / 2 + 1..n).rev().map(|i| (start + i) % n).collect(),
+        );
+    });
+}
+fn prefetch(ui: &WindowUI, epoch: Arc<AtomicUsize>, ticket: usize, mut indices: VecDeque<usize>) {
+    if ui.get_playing() {
+        return;
+    }
+    let Some(i) = indices.pop_front() else { return };
+    let Some(it) = state(|s| s.rows.get(i).cloned()) else {
+        return;
+    };
+    let guard = epoch.clone();
+    request(
+        ui,
+        &it,
+        2,
+        if (ui.get_slide() - i as i32).abs() == 1 || i == 9 {
+            1
+        } else {
+            2
+        },
+        move || guard.load(Ordering::Relaxed) == ticket,
+        move |ui, _| {
+            prefetch(ui, epoch, ticket, indices);
+        },
+    );
+}
+pub(super) fn slide(w: &WindowUI, index: i32) {
+    let Some((item, epoch, token)) = state(|s| {
+        Some((
+            s.rows.get(usize::try_from(index).ok()?)?.clone(),
+            s.epoch.clone(),
+            s.slide.clone(),
+        ))
+    }) else {
+        return;
+    };
+    let ticket = epoch.load(Ordering::Relaxed);
+    let sequence = token.fetch_add(1, Ordering::Relaxed) + 1;
+    let valid = move || {
+        epoch.load(Ordering::Relaxed) == ticket && token.load(Ordering::Relaxed) == sequence
+    };
+    // Index, text and click target are committed before starting any I/O.
+    w.set_slide(index);
+    // A history tile may already contain the same backdrop at 704px.
+    // Show it while waiting for the large asset on a cold manual selection.
+    let key = sources(&item, 2).into_iter().next();
+    let preview = key.filter(|q| q["kind"] == "Backdrop").and_then(|mut q| {
+        let full = q.to_string();
+        q["offset"] = json!(1);
+        state(|s| {
+            if s.decoded.get(&full).is_none() {
+                s.decoded.get(&q.to_string())
+            } else {
+                None
+            }
+        })
+    });
+    if let Some(img) = preview {
+        display(w, img)
+    } else {
+        w.set_hero_ready(false)
+    }
+    let weak = w.as_weak();
+    let current = valid.clone();
+    let id = text(&item, "Id");
+    slint::Timer::single_shot(Duration::from_millis(230), move || {
+        if current() {
+            if let Some(ui) = weak
+                .upgrade()
+                .filter(|ui| !ui.get_drawer() && !ui.get_home_loading())
+            {
+                detail::warm(&ui, id);
+            }
+        }
+    });
+    request(w, &item, 2, 0, valid, move |ui, img| {
+        let Some(image) = img else { return };
+        display(ui, image);
+    });
+}
+fn display(ui: &WindowUI, image: Image) {
+    let swap = !ui.get_swap();
+    if swap {
+        ui.set_frame_a(image)
+    } else {
+        ui.set_frame_b(image)
+    }
+    ui.set_swap(swap);
+    ui.set_hero_ready(true);
+}

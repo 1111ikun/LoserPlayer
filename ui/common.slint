@@ -1,0 +1,49 @@
+export component Label inherits Text {
+    width:100%; color: #b5c2ce; font-size: 14px; vertical-alignment:center; overflow:elide;
+}
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> strong;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback tapped();
+    height: 36px; border-radius: 8px;
+    background: strong ? (tap.has-hover ? #79dc7f : #60c768) : active ? #334331 : tap.has-hover ? #2c3642 : #202932;
+    opacity: !enabled ? 0.48 : tap.pressed ? 0.8 : 1;
+    Text { text: root.label; font-weight: 600; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+        color: root.strong ? #092313 : root.active ? #cdf888 : #e3eaf2; }
+    tap := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => {root.tapped();} }
+}
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> value <=> field.text;
+    in property <bool> secret;
+    in property<bool> enabled:true;
+    in property <length> right-inset:0px;
+    callback submit();
+    callback edited();
+    height: 46px; border-radius:8px; background:#11181fd9; border-width:1px;
+    border-color: field.has-focus ? #b1de63 : #34414c;
+    forward-focus: field;
+    if root.value == "": Label { x:14px; width:parent.width - 24px; text:root.placeholder; color:#71818e; font-size:14px; }
+    field := TextInput {
+        enabled:root.enabled;
+        x:14px; width:parent.width - 24px - root.right-inset; height:100%;
+        color:#f2f5f9; font-size:15px; vertical-alignment:center;
+        selection-background-color:#638940; single-line:true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        accepted => {root.submit();}
+        edited => {root.edited();}
+    }
+}
+export component Round inherits Rectangle {
+    in property<image> icon;
+    in property<bool> enabled:true;
+    callback hit();
+    height:34px;width:34px;border-radius:self.width/2;
+    background: area.has-hover ? #ffffff35 : #101419ae;
+    border-width:1px;border-color:#ffffff2b;
+    opacity: root.enabled ? 1 : 0.37;
+    Image {source:root.icon;width:18px;height:18px;}
+    area:=TouchArea{enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.hit();}}
+}
