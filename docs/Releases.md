@@ -4,6 +4,8 @@
 
 下载地址由 `releasesRepo` 指定。客户端验证签名和 `RepositoryID`。发布工具会一并生成供旧版客户端验签的兼容字段。
 
+播放器更新支持从“线路”选择 [GH-Proxy](https://gh-proxy.com/docs/quick-start) 或 [GHProxy.net](https://ghproxy.net/) 加速。播放器使用内置域名拼接公开的 GitHub Release 链接。直连失败后需要由用户选择加速站。发布完成后，分别检查两个域名能否取到新签名清单及其对应的安装包。加速站可能短暂保留旧版本。
+
 ## 发布前
 
 1. 每次发布递增 `主版本.次版本.修订号`，统一修改 `engine/client.go`、Cargo 版本及锁文件、Android 的 `versionName`。Android 编号 `versionCode` 必须递增。同步修改 `android/app/src/main/assets/ANDROID-NOTICES.txt` 和使用指南中的版本信息。

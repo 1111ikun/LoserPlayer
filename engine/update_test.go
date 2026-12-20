@@ -201,7 +201,7 @@ func TestTransferRoutesIndependent(t *testing.T) {
 	const panel = "http://panel.invalid:8912"
 	var hits traffic
 	via := addProxy(t, panel, testProxy(t, "isolated", &hits))
-	options := updateOptions()
+	options := updateOptions(false)
 	if len(options) != 3 || options[2].ID != via {
 		t.Fatal("missing node option")
 	}
@@ -230,6 +230,103 @@ func TestTransferRoutesIndependent(t *testing.T) {
 		t.Fatal("transfer mutated media routes")
 	}
 }
+func TestPlayerMirrorOptionsAndIsolation(t *testing.T) {
+	isolate(t)
+	routes := func(kind string) []transferOption {
+		result, err := dispatch(command{Op: "update", Kind: kind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.(map[string]any)["Routes"].([]transferOption)
+	}
+	feed, player := routes("routes"), routes("release-routes")
+	if len(feed) != 2 || feed[0].ID != "" || feed[1].ID != "cf" || len(player) != len(feed)+len(releaseMirrorHosts) {
+		t.Fatal(feed, player)
+	}
+	for i, host := range releaseMirrorHosts {
+		row := player[i+2]
+		if row.ID != mirrorRoutePrefix+host || !strings.Contains(row.Name, host) {
+			t.Fatal(row)
+		}
+		if _, _, err := transferTransport(&networkDB{}, row.ID); err == nil {
+			t.Fatal("subscription accepted mirror")
+		}
+	}
+	for _, id := range []string{"mirror:", "mirror:ghproxy.net/", "mirror:ghproxy.net.evil.invalid", "mirror:https://gh-proxy.org", "mirror:gh-proxy.org@invalid"} {
+		if _, _, _, _, err := releaseClient(context.Background(), id); err == nil {
+			t.Fatalf("accepted %s", id)
+		}
+	}
+}
+
+func TestPlayerMirrorDownloads(t *testing.T) {
+	const name = "LoserPlayer-0.10.0-android-pad.apk"
+	const payload = "verified pad update"
+	pub, manifest := releaseFixture(t, name, []byte(payload))
+	ctx := context.Background()
+	for _, host := range releaseMirrorHosts {
+		t.Run(host, func(t *testing.T) {
+			c, prefix, label, dispose, err := releaseClient(ctx, mirrorRoutePrefix+host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dispose()
+			if prefix != "https://"+host+"/"+releaseBase || !strings.Contains(label, host) || c.Transport.(*http.Transport).Proxy != nil {
+				t.Fatal(prefix, label)
+			}
+			var downloads int
+			c.Transport = edgeRoundTrip(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host != host || req.URL.Scheme != "https" || req.URL.User != nil || req.Header.Get("Referer") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || req.Header.Get("X-Emby-Token") != "" || req.Header.Get("X-Emby-Authorization") != "" {
+					t.Fatal("unexpected request")
+				}
+				res := httptest.NewRecorder()
+				switch req.URL.Path {
+				case "/" + releaseBase + "latest/download/LoserPlayer.json":
+					if req.URL.Query().Get("check") == "" || req.Header.Get("Cache-Control") != "no-cache" {
+						t.Fatal("stale manifest request")
+					}
+					// The mirror returns a raw Location. http.Redirect would
+					// clean its nested https:// into https:/ before sending it.
+					res.Header().Set("Location", "/"+releaseBase+"download/v0.10.0/LoserPlayer.json")
+					res.WriteHeader(http.StatusFound)
+				case "/" + releaseBase + "download/v0.10.0/LoserPlayer.json":
+					res.Write(manifest)
+				case "/" + releaseBase + "download/v0.10.0/" + name:
+					if req.URL.RawQuery != "" {
+						t.Error("unexpected package query")
+					}
+					downloads++
+					fmt.Fprint(res, payload)
+				default:
+					t.Fatalf("unexpected URL %v", req.URL)
+				}
+				return res.Result(), nil
+			})
+			if _, err := getRelease(ctx, c, prefix, pub, "Android Pad", "0.11.0"); err == nil {
+				t.Fatal("stale gateway manifest")
+			}
+			info, err := getRelease(ctx, c, prefix, pub, "Android Pad", "0.9.0")
+			if err != nil || !info.Available {
+				t.Fatal(info, err)
+			}
+			path, err := downloadRelease(ctx, c, prefix, info, t.TempDir(), &updateJob{})
+			if err != nil || downloads != 1 || !matchesFile(path, info) {
+				t.Fatal(err)
+			}
+			from, _ := http.NewRequest("GET", prefix+"latest/download/LoserPlayer.json", nil)
+			for _, other := range append([]string{"gh-proxy.com", "attacker.invalid"}, releaseMirrorHosts...) {
+				if other == host {
+					continue
+				}
+				next, _ := http.NewRequest("GET", "https://"+other+"/"+releaseBase, nil)
+				if c.CheckRedirect(next, []*http.Request{from}) == nil {
+					t.Fatal("gateway changed without selection", other)
+				}
+			}
+		})
+	}
+}
+
 func TestReleaseZipTraversal(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.zip")

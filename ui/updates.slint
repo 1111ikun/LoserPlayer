@@ -34,7 +34,7 @@ export component TransferPicker inherits Rectangle {
         Round{x:486px;y:20px;icon:@image-url("close.svg");hit=>{TransferUI.choose(-1);}}
         Label{x:26px;y:59px;width:494px;height:51px;wrap:word-wrap;color:TransferUI.problem==""?#a4b6c6:#ffc29e;
             text:TransferUI.problem==""?"只用于本次更新，不改变页面、播放和系统代理。":TransferUI.problem;}
-        Field{x:26px;y:116px;width:494px;height:39px;value<=>TransferUI.query;placeholder:"搜索节点或订阅名称";edited=>{TransferUI.filter();}}
+        Field{x:26px;y:116px;width:494px;height:39px;value<=>TransferUI.query;placeholder:TransferUI.player?"搜索线路、加速域名或节点":"搜索节点或订阅名称";edited=>{TransferUI.filter();}}
         ListView{y:167px;x:26px;width:494px;height:239px;horizontal-scrollbar-policy:always-off;
             for title[i] in TransferUI.options: Rectangle{
                 height:46px;width:100%;border-radius:7px;background:tap.has-hover?#2d473a:#202c36;
@@ -44,7 +44,7 @@ export component TransferPicker inherits Rectangle {
             }
         }
         Label{x:26px;y:418px;width:494px;height:58px;wrap:word-wrap;text:TransferUI.player?
-            "CF 优选通过 gh-proxy.com 下载公开更新文件。安装前验证发布签名和 SHA-256。":
+            "加速域名和 CF 优选（gh-proxy.com）仅用于公开更新文件。安装前验证发布签名和 SHA-256。":
             "CF 优选只连接订阅域名。HTTP 链接经节点转发时可能暴露订阅信息。";}
     }
 }

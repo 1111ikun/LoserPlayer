@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +33,22 @@ const releasesRepo = "1111ikun/LoserPlayer"
 const releasesRepoID = 1503262019
 const releasesKey = "ppFDvhSa98edYDQBkgeTlTZrKsRNVZWtX/3AFoJgH7A="
 const releaseMirror = "https://gh-proxy.com"
+const releaseBase = "https://github.com/" + releasesRepo + "/releases/"
+const mirrorRoutePrefix = "mirror:"
 const maxReleaseBytes = 384 << 20
+
+// Only public release URLs can use these gateways. Route IDs are not URLs
+// and are never looked up in the user's media or subscription configuration.
+var releaseMirrorHosts = []string{"gh-proxy.org", "ghproxy.net"}
+
+func mirrorLabel(host string) string { return "加速域名 · " + host }
+
+func isReleaseMirror(u *url.URL) bool {
+	if u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	return origin(u) == releaseMirror || slices.Contains(releaseMirrorHosts, strings.ToLower(u.Hostname()))
+}
 
 type releaseFile struct {
 	Name, SHA256 string
@@ -51,8 +67,13 @@ type releaseInfo struct {
 type releaseEnvelope struct{ Data, Signature []byte }
 type transferOption struct{ ID, Name string }
 
-func updateOptions() []transferOption {
+func updateOptions(player bool) []transferOption {
 	list := []transferOption{{"", "本地直连"}, {"cf", "CF 优选"}}
+	if player {
+		for _, host := range releaseMirrorHosts {
+			list = append(list, transferOption{mirrorRoutePrefix + host, mirrorLabel(host)})
+		}
+	}
 	networkMu.Lock()
 	db, err := loadNetwork()
 	networkMu.Unlock()
@@ -157,8 +178,8 @@ var updates struct {
 }
 
 func updateCommand(q command) (any, error) {
-	if q.Kind == "routes" {
-		return map[string]any{"Routes": updateOptions()}, nil
+	if q.Kind == "routes" || q.Kind == "release-routes" {
+		return map[string]any{"Routes": updateOptions(q.Kind == "release-routes")}, nil
 	}
 	updates.Lock()
 	if q.Kind == "cancel" || q.Kind == "progress" {
@@ -229,7 +250,7 @@ func updateCommand(q command) (any, error) {
 func releaseRedirect(r *http.Request, via []*http.Request) error {
 	h := strings.ToLower(r.URL.Hostname())
 	if len(via) == 0 || len(via) > 5 || r.URL.Scheme != "https" || r.URL.User != nil || (r.URL.Port() != "" && r.URL.Port() != "443") ||
-		!(h == "github.com" || h == "release-assets.githubusercontent.com" || h == "objects.githubusercontent.com" || h == "github-releases.githubusercontent.com" || (r.URL.Host == via[0].URL.Host && origin(r.URL) == releaseMirror)) {
+		!(h == "github.com" || h == "release-assets.githubusercontent.com" || h == "objects.githubusercontent.com" || h == "github-releases.githubusercontent.com" || (origin(r.URL) == origin(via[0].URL) && isReleaseMirror(r.URL))) {
 		return errors.New("不支持的更新地址")
 	}
 	r.Header.Del("Referer")
@@ -237,7 +258,14 @@ func releaseRedirect(r *http.Request, via []*http.Request) error {
 }
 
 func releaseClient(ctx context.Context, via string) (*http.Client, string, string, func(), error) {
-	const base = "https://github.com/" + releasesRepo + "/releases/"
+	if host, ok := strings.CutPrefix(via, mirrorRoutePrefix); ok {
+		if !slices.Contains(releaseMirrorHosts, host) {
+			return nil, "", "", nil, errors.New("加速域名不可用，请重新选择线路")
+		}
+		tr := baseTransport()
+		return &http.Client{Transport: tr, CheckRedirect: releaseRedirect},
+			"https://" + host + "/" + releaseBase, mirrorLabel(host), tr.CloseIdleConnections, nil
+	}
 	if via == "cf" {
 		target, _ := url.Parse(releaseMirror)
 		rows := verifiedTransferIPs(ctx, target, nil, edgeCandidates, func(ip string) *http.Transport { return routeTransport(nil, ip) })
@@ -248,7 +276,7 @@ func releaseClient(ctx context.Context, via string) (*http.Client, string, strin
 		tr := routeTransport(nil, rows[0].IP)
 		normal := baseTransport()
 		c := &http.Client{Transport: feedTransport{releaseMirror, normal, tr}, CheckRedirect: releaseRedirect}
-		return c, releaseMirror + "/" + base, "CF 优选 " + rows[0].IP, func() { tr.CloseIdleConnections(); normal.CloseIdleConnections() }, nil
+		return c, releaseMirror + "/" + releaseBase, "CF 优选 " + rows[0].IP, func() { tr.CloseIdleConnections(); normal.CloseIdleConnections() }, nil
 	}
 	label := "本地直连"
 	var db *networkDB
@@ -267,7 +295,7 @@ func releaseClient(ctx context.Context, via string) (*http.Client, string, strin
 	if e != nil {
 		return nil, "", "", nil, e
 	}
-	return &http.Client{Transport: tr, CheckRedirect: releaseRedirect}, base, label, dispose, nil
+	return &http.Client{Transport: tr, CheckRedirect: releaseRedirect}, releaseBase, label, dispose, nil
 }
 
 func releaseGet(ctx context.Context, c *http.Client, link string) (*http.Response, error) {
@@ -277,6 +305,11 @@ func releaseGet(ctx context.Context, c *http.Client, link string) (*http.Respons
 	}
 	req.Header.Set("User-Agent", agent)
 	req.Header.Set("Accept-Encoding", "identity")
+	if isReleaseMirror(req.URL) && strings.HasSuffix(req.URL.Path, "/latest/download/LoserPlayer.json") {
+		// Refresh the moving latest URL; leave immutable package URLs cacheable.
+		req.Header.Set("Cache-Control", "no-cache")
+		req.URL.RawQuery = "check=" + strconv.FormatInt(time.Now().Unix()/300, 10)
+	}
 	r, err := c.Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -304,7 +337,13 @@ func getRelease(ctx context.Context, c *http.Client, prefix string, pub ed25519.
 	if e != nil {
 		return releaseInfo{}, errors.New("更新清单读取失败")
 	}
-	return readRelease(b, pub, platform, current)
+	info, err := readRelease(b, pub, platform, current)
+	if err == nil && !info.Available && info.Version != current {
+		if u, e := url.Parse(prefix); e == nil && isReleaseMirror(u) {
+			return releaseInfo{}, errors.New("加速站的版本较旧，请更换线路重试")
+		}
+	}
+	return info, err
 }
 
 func updateFolder() (string, error) {

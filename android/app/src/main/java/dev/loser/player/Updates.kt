@@ -33,8 +33,9 @@ internal data class TransferRoute(val id:String="",val name:String="本地直连
 ){
     var options by remember { mutableStateOf(listOf(TransferRoute(),TransferRoute("cf","CF 优选"))) }
     var filter by remember { mutableStateOf("") }
-    LaunchedEffect(Unit){
-        runCatching { Api.call("update","Kind" to "routes").list("Routes") }.onSuccess { rows ->
+    LaunchedEffect(player){
+        val kind=if(player)"release-routes" else "routes"
+        runCatching { Api.call("update","Kind" to kind).list("Routes") }.onSuccess { rows ->
             options=rows.map { TransferRoute(it.s("ID"),it.s("Name")) }
         }
     }
@@ -43,9 +44,9 @@ internal data class TransferRoute(val id:String="",val name:String="本地直连
             .background(Bg, Shape).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Heading(if(error.isBlank())"选择本次更新线路" else "更换线路重试")
             Notice(error)
-            Hint(if(player)"CF 优选通过 gh-proxy.com 下载公开更新文件。安装前将验证发布签名。"
+            Hint(if(player)"加速域名和 CF 优选（gh-proxy.com）仅用于公开更新文件。安装前验证签名和 SHA-256。"
                  else "CF 优选只连接订阅域名。HTTP 链接经节点转发时可能暴露订阅信息。")
-            if(options.size>8)Field("搜索节点",filter){filter=it}
+            if(options.size>8)Field(if(player)"搜索线路、加速域名或节点" else "搜索节点",filter){filter=it}
             val visible=remember(options,filter){options.filter{it.name.contains(filter.trim(),ignoreCase=true)}}
             LazyColumn(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(7.dp)){
                 items(visible,key={it.id}){row->
@@ -55,7 +56,7 @@ internal data class TransferRoute(val id:String="",val name:String="本地直连
                     }
                 }
             }
-            if(options.size==2)Hint("添加订阅节点后，可在此选择节点。")
+            if(!player && options.size==2)Hint("添加订阅节点后，可在此选择节点。")
             Pill("取消",click=dismiss)
         }
     }
@@ -155,6 +156,7 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
         route=picked
         select=false
         if(retry.isNotBlank())run(retry,picked)
+        else if(!info.b("Available"))run("check",picked)
         retry=""
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(14.dp)){
@@ -182,6 +184,6 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
                 Pill("线路  ·  "+route.name+"   ›",true){select=true}
             }
         }
-        Hint("所选线路仅用于本次更新。安装前会验证签名，并由你确认安装。")
+        Hint("直连较慢时，可在“线路”中选择加速域名、CF 优选或节点。所选线路仅用于本次更新。")
     }
 }

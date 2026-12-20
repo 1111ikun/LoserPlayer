@@ -48,7 +48,8 @@ pub(super) fn picker(ui: &WindowUI, player: bool, retry: &str, error: &str) {
     t.set_visible(true);
     let w = ui.as_weak();
     thread::spawn(move || {
-        if let Ok(data) = net::request(json!({"op":"update","kind":"routes"})) {
+        let kind = if player { "release-routes" } else { "routes" };
+        if let Ok(data) = net::request(json!({"op":"update","kind":kind})) {
             let rows = data["Routes"]
                 .as_array()
                 .into_iter()
@@ -56,7 +57,8 @@ pub(super) fn picker(ui: &WindowUI, player: bool, retry: &str, error: &str) {
                 .map(|r| (text(r, "ID"), text(r, "Name")))
                 .collect::<Vec<_>>();
             let _ = w.upgrade_in_event_loop(move |ui| {
-                if ui.global::<TransferUI>().get_visible() && !rows.is_empty() {
+                let t = ui.global::<TransferUI>();
+                if t.get_visible() && t.get_player() == player && !rows.is_empty() {
                     edit(|s| s.routes = rows);
                     filter(&ui);
                 }
@@ -236,6 +238,8 @@ pub(super) fn init(ui: &WindowUI) {
                 ui.global::<UpdateUI>().set_label(name.into());
                 if !retry.is_empty() {
                     handle(&ui, &retry);
+                } else if !ui.global::<UpdateUI>().get_available() {
+                    handle(&ui, "check");
                 }
             } else {
                 network::transfer(&ui, id, name, &retry);
