@@ -44,8 +44,13 @@ internal fun Json.metadata():String=listOfNotNull(
     var manual by remember{mutableStateOf(false)}
     fun move(delta:Int){manual=true;index=bannerIndex(current,delta,items.size)}
     LaunchedEffect(items,current){
-        if(items.size>1)listOf(1,-1).map{bannerIndex(current,it,items.size)}.distinct().forEach{pos->
-            launch{runCatching{Api.poster(items[pos],true,true)}}
+        if (items.size < 2) return@LaunchedEffect
+        // On small sticks keep the visible slide and only the next one warm.
+        if (Api.tier == 1) delay(350)
+        val directions = if (Api.tier == 1 || items.size == 2) listOf(1) else listOf(1,-1)
+        directions.forEach { direction ->
+            val pos = bannerIndex(current,direction,items.size)
+            launch { runCatching { Api.poster(items[pos],true,true) } }
         }
     }
     LaunchedEffect(items,current,held,manual){

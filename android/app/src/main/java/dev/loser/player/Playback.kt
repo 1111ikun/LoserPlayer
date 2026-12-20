@@ -114,7 +114,8 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             val factory=DataSource.Factory {EngineSource(key,size)}
             val sources=DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx,factory),route.extractors)
             val ram=ctx.getSystemService(ActivityManager::class.java).memoryClass
-            val target=(ram/5).coerceIn(12,48)*1024*1024
+            val ceiling=when(Api.tier){1->16;2->24;3->32;else->48}
+            val target=(ram/5).coerceIn(12,ceiling)*1024*1024
             val load=DefaultLoadControl.Builder().setBufferDurationsMs(6000,20000,650,1800).setTargetBufferBytes(target).build()
             val player=ExoPlayer.Builder(ctx,SystemRenderers(ctx,route)).setMediaSourceFactory(sources).setLoadControl(load).build()
             exo=player

@@ -43,6 +43,7 @@ type disk struct {
 	store  *videoFile
 	stage  *disk // short rolling buffer protects later cached bytes during replay
 	memory bool
+	frozen bool
 	run    span
 	budget int64
 	file   *os.File
@@ -76,7 +77,7 @@ func newDisk(dir string) (disk, error) {
 			d.close()
 			return disk{}, errors.New("缓存目录剩余空间不足 32 MiB，请更换目录")
 		}
-		d.budget = max(8*mib, free-272*mib)
+		d.budget = max(8*mib, free-reserveSpace-diskMargin)
 	}
 	return d, nil
 }
@@ -141,6 +142,10 @@ func (d *disk) lookup(idx, size int64) *cachedPage {
 	return nil
 }
 func (d *disk) put(off, size int64, b []byte) error {
+	if d.frozen {
+		d.run = span{}
+		return d.stage.put(off, size, b)
+	}
 	for len(b) > 0 {
 		idx := off / page
 		loc := d.slot(idx, size)
@@ -160,11 +165,39 @@ func (d *disk) put(off, size int64, b []byte) error {
 			b = b[n:]
 			continue
 		}
+		// Reserve before replacing a page or appending a slot. A failed
+		// reservation must leave the previous on-disk index intact.
+		base := int64(len(d.slots)) * page
+		if p != nil {
+			base = p.base
+		} else if len(d.free) > 0 {
+			base = d.free[len(d.free)-1]
+		}
+		var writeErr error
+		if !d.memory {
+			at := base + off%page
+			if d.store != nil && !d.room(at+int64(n)) {
+				return errNoCacheRoom
+			}
+			written, err := d.file.WriteAt(b[:n], at)
+			if err != nil {
+				if d.store == nil {
+					return err
+				}
+				if written == 0 {
+					return errNoCacheRoom
+				}
+				// Only publish successfully written bytes after a partial overwrite.
+				writeErr = errNoCacheRoom
+				n = written
+			}
+			if d.store != nil {
+				d.store.written = max(d.store.written, at+int64(n))
+			}
+		}
 		if p == nil {
-			base := int64(len(d.slots)) * page
-			if n := len(d.free); n > 0 {
-				base = d.free[n-1]
-				d.free = d.free[:n-1]
+			if len(d.free) > 0 {
+				d.free = d.free[:len(d.free)-1]
 			}
 			p = &cachedPage{index: idx, base: base}
 			d.slots[loc] = p
@@ -179,30 +212,41 @@ func (d *disk) put(off, size int64, b []byte) error {
 				p.mem = make([]byte, page)
 			}
 			copy(p.mem[off%page:], b[:n])
-		} else if d.store != nil && !d.room(p.base+off%page+int64(n)) {
-			return errors.New("disk full")
-		} else if _, err := d.file.WriteAt(b[:n], p.base+off%page); err != nil {
-			return err
 		}
 		p.data.add(off, off+int64(n))
+		if writeErr != nil {
+			return writeErr
+		}
 		b = b[n:]
 		off += int64(n)
 	}
 	return nil
 }
-func (d *disk) get(off, size int64, b []byte) (int, error) {
-	if p := d.lookup(off/page, size); p != nil {
-		for _, s := range p.data {
-			if s.lo <= off && off < s.hi {
-				target := b[:min(int64(len(b)), s.hi-off)]
-				if p.mem != nil {
-					return copy(target, p.mem[off%page:]), nil
-				}
-				return d.file.ReadAt(target, p.base+off%page)
+
+// A transition to RAM may split a single page between two stores.
+func (d *disk) pageAt(off, size int64) (*cachedPage, int64) {
+	if p := d.slots[d.slot(off/page, size)]; p != nil && p.index == off/page {
+		for _, r := range p.data {
+			if r.lo <= off && off < r.hi {
+				return p, r.hi
 			}
 		}
 	}
-	return 0, nil
+	if d.stage != nil {
+		return d.stage.pageAt(off, size)
+	}
+	return nil, off
+}
+func (d *disk) get(off, size int64, b []byte) (int, error) {
+	p, hi := d.pageAt(off, size)
+	if p == nil {
+		return 0, nil
+	}
+	target := b[:min(int64(len(b)), hi-off)]
+	if p.mem != nil {
+		return copy(target, p.mem[off%page:]), nil
+	}
+	return d.file.ReadAt(target, p.base+off%page)
 }
 
 // Return the first missing byte after a contiguous run, skipping partial pages.
@@ -214,21 +258,11 @@ func (d *disk) through(off, end, size int64) int64 {
 		off = d.run.hi
 	}
 	for off < end {
-		i := off / page
-		p := d.lookup(i, size)
-		if p == nil || p.index != i {
+		_, next := d.pageAt(off, size)
+		if next == off {
 			break
 		}
-		before := off
-		for _, r := range p.data {
-			if r.lo <= off && off < r.hi {
-				off = r.hi
-				break
-			}
-		}
-		if off == before {
-			break
-		}
+		off = next
 	}
 	if end == size && off > start {
 		d.run = span{start, off}
@@ -247,7 +281,10 @@ func (d *disk) fit(p cachePlan) cachePlan {
 
 // Stop at the first byte already resident, even in a partial page.
 func (d *disk) gap(off, end, size int64) int64 {
-	if (end-off)/page > int64(len(d.slots))*2 && d.stage == nil {
+	if d.stage != nil {
+		end = d.stage.gap(off, end, size)
+	}
+	if (end-off)/page > int64(len(d.slots))*2 {
 		for _, p := range d.slots {
 			if (p.index+1)*page <= off || p.index*page >= end {
 				continue
@@ -261,7 +298,7 @@ func (d *disk) gap(off, end, size int64) int64 {
 		return end
 	}
 	for i := off / page; i*page < end; i++ {
-		if p := d.lookup(i, size); p != nil && p.index == i {
+		if p := d.slots[d.slot(i, size)]; p != nil && p.index == i {
 			for _, s := range p.data {
 				if s.lo >= off {
 					return min(end, s.lo)

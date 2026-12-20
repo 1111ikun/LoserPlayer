@@ -264,6 +264,9 @@ export component WindowUI inherits Window {
     callback configure(string);
     in-out property<int> preference-tab;
     in-out property<string> cache-gib;
+    in-out property<bool> memory-only;
+    in property<int> saved-cache-gib:20;
+    in property<string> disk-space;
     in-out property<string> history-days;
     in-out property<string> intro-seconds;
     in-out property<string> credits-seconds;
@@ -621,11 +624,13 @@ export component WindowUI inherits Window {
             Label{x:32px;y:239px;height:23px;text:"缓存目录    ·    留空时使用播放器旁的 cache 文件夹";}
             Field{x:32px;y:269px;width:536px;height:42px;value<=>root.cache-path;placeholder:root.default-dir;}
             Action{x:580px;y:269px;width:100px;height:42px;label:"浏览…";enabled:!root.setting-busy;tapped=>{root.configure("folder");}}
-            Label{x:32px;y:321px;height:25px;width:205px;text:"视频缓存上限（GiB）";}
-            Field{x:32px;y:349px;width:155px;height:39px;value<=>root.cache-gib;}
+            Label{x:32px;y:321px;height:25px;width:190px;text:"视频上限（GiB）";}
+            CheckBox{x:214px;y:318px;height:30px;text:"仅内存缓冲";checked<=>root.memory-only;}
+            if !root.memory-only: Field{x:32px;y:349px;width:155px;height:39px;value<=>root.cache-gib;}
+            if root.memory-only: Label{x:32px;y:349px;width:155px;height:39px;text:"已停用";color:#8ae595;}
             Label{x:211px;y:349px;width:290px;height:39px;text:"已缓存视频   "+root.cache-used;color:#8ae595;}
             Action{x:519px;y:349px;width:161px;height:39px;label:"一键清理缓存";enabled:!root.setting-busy;tapped=>{root.configure("clear");}}
-            Label{x:32px;y:392px;width:648px;height:24px;text:"清理已保存目录中的视频与图片，保留播放中的视频。达到上限时优先淘汰最久未用的文件。";}
+            Label{x:32px;y:392px;width:648px;height:24px;text:root.memory-only ? "仅用内存缓冲视频和图片，保留已有缓存。清理会跳过正在播放的视频。" : root.disk-space;}
             Label{x:32px;y:415px;width:200px;height:31px;text:"代理月流量提醒（GiB）";}
             Field{x:220px;y:414px;width:104px;height:32px;value<=>root.quota-gib;}
             Label{x:344px;y:415px;width:330px;height:31px;text:"按本机自然月统计，0 关闭提醒";}

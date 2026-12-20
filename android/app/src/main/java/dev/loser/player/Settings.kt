@@ -34,6 +34,9 @@ import kotlinx.coroutines.*
     var note by remember{mutableStateOf("")}
     var settings by remember{mutableStateOf<Json?>(null)}
     var used by remember {mutableLongStateOf(0)}
+    var mode by remember {mutableStateOf("smart")}
+    var capacity by remember {mutableStateOf(json())}
+    var refresh by remember {mutableIntStateOf(0)}
     var saving by remember {mutableStateOf(false)}
     val fields=remember{mutableStateMapOf<String,String>()}
     val flags=remember{mutableStateMapOf<String,Boolean>()}
@@ -41,21 +44,43 @@ import kotlinx.coroutines.*
     var metered by remember{mutableStateOf(context.preferences.getBoolean("short",true))}
     val toggles=listOf("AutoIntro" to "自动跳过片头","AutoCredits" to "自动跳过片尾","AutoNext" to "自动播放下一集","Software" to "兼容内核使用软件解码","SDR" to "兼容内核转换为 SDR")
     val numbers=listOf("Intro" to "片头秒数，0 关闭","Credits" to "片尾提前秒数，0 用最后 5%","Speed" to "默认倍速","Jump" to "快进快退秒数",
-        "Percent" to "预读百分比","CacheGiB" to "视频缓存上限 GiB","MiB" to "预读大小 MiB","Seconds" to "预读时间（秒）",
+        "Percent" to "预读百分比","Seconds" to "预读时间（秒）","MiB" to "预读大小 MiB","CacheMiB" to "视频上限 MiB（至少 64）",
         "HistoryDays" to "记录天数（7–180）","QuotaGiB" to "代理月流量提醒 GiB","SleepMinutes" to "定时停止分钟","EpisodeLimit" to "连播集数上限")
     LaunchedEffect(Unit){
         runCatching{
             val result=Api.call("settings")
             val v=result.obj("Values")
             numbers.forEach{fields[it.first]=v.s(it.first)}
+            mode=v.s("CacheMode").ifBlank{"smart"}
+            capacity=result.obj("Cache")
+            val initialLimit=v.n("CacheMiB").takeIf{it>0} ?: (v.n("CacheGiB")*1024)
+            fields["CacheMiB"]=initialLimit.toString()
             toggles.forEach{flags[it.first]=v.b(it.first)}
             note=result.s("Notice");used=result.n("VideoUsed");settings=v
         }.onFailure{note=it.explain()}
     }
+    val manual=fields["CacheMiB"]?.trim()?.toLongOrNull()?.takeIf{it in 64L..4194304L}
+    LaunchedEffect(settings,mode,manual,refresh){
+        val preview=settings?.copy()?:return@LaunchedEffect
+        preview.put("CacheMode",mode)
+        if(mode=="manual"){
+            preview.put("CacheMiB",manual?:return@LaunchedEffect)
+            delay(250)
+        }
+        if(refresh==0 && mode!="manual" && capacity.s("Mode")==mode)return@LaunchedEffect
+        runCatching{Api.call("cache-info","Settings" to preview)}.onSuccess{
+            capacity=it.obj("Cache")
+            used=it.n("VideoUsed")
+        }.onFailure{if(it is CancellationException)throw it else note=it.explain()}
+    }
     fun save(){
         val v=settings?.copy()?:return
         if(saving)return
+        if(mode=="manual" && manual==null){note="请填写 64 到 4194304 之间的整数，单位 MiB";return}
+        v.put("CacheMode",mode)
         for((k,name) in numbers){
+            if(k=="CacheMiB" && mode!="manual")continue
+            if(mode=="memory" && k in listOf("MiB","Seconds","Percent"))continue
             val text=fields[k].orEmpty().trim().ifBlank{"0"}
             val number:Number?=if(k=="Percent" || k=="Speed")text.toDoubleOrNull()?.takeIf{it.isFinite()} else text.toLongOrNull()
             if(number==null){note="请检查"+name;return}
@@ -65,7 +90,9 @@ import kotlinx.coroutines.*
         saving=true
         scope.launch{
             runCatching{
-                Api.call("save-settings","Settings" to v)
+                val saved=Api.call("save-settings","Settings" to v)
+                settings=saved
+                refresh++
                 context.preferences.edit().putString("core",core).putBoolean("short",metered).apply()
                 note="已保存，下次播放生效"
             }.onFailure{note=it.explain()}
@@ -82,17 +109,52 @@ import kotlinx.coroutines.*
             Hint("优先使用影片标记的片头和片尾。缺少标记时使用以下设置，续播不跳片头。")
             numbers.chunked(2).forEachIndexed{index,pair->
                 if(index==2){
-                    Heading("缓存与统计")
-                    Hint("大小、时间、百分比取最大值。计费网络可使用短缓冲。")
+                    Heading("播放缓存")
+                    Strip{listOf("smart","manual","memory").forEach{id->Pill(cacheLabel(id),mode==id){mode=id}}}
+                    if(mode=="manual"){
+                        Field("视频上限 MiB（至少 64）",fields["CacheMiB"].orEmpty(),Modifier.fillMaxWidth(),numeric=true){fields["CacheMiB"]=it}
+                    }
+                    CacheSummary(mode,capacity,used,mode!="manual" || manual!=null)
+                    Pill("清理缓存"){scope.launch{runCatching{
+                        val res=Api.call("clear-cache")
+                        used=res.n("VideoUsed")
+                        Api.clearImages()
+                        refresh++
+                        note=if(res.n("Kept")>0)"已清理，保留播放中或占用的文件" else "缓存已清理"
+                    }.onFailure{note=it.explain()}}}
+                    if(mode!="memory")Hint("按大小、时间和百分比中的最大值预读，实际用量受设备和空间限制。")
                     Toggle("计费网络仅预读 15 秒",metered){metered=it}
                 }
-                Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){pair.forEach{(k,label)->Field(label,fields[k].orEmpty(),Modifier.weight(1f),numeric=true){fields[k]=it}}}
+                if(index==4)Heading("统计与定时")
+                if(index !in 2..3 || mode!="memory"){
+                    Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                        pair.filterNot{it.first=="CacheMiB"}.forEach{(k,label)->Field(label,fields[k].orEmpty(),Modifier.weight(1f),numeric=true){fields[k]=it}}
+                    }
+                }
             }
-            Hint("应用专属缓存  ·  已使用 "+bytes(used)+"\n清理时保留正在播放的视频。定时、连播上限和月提醒设为 0 即关闭。")
-            Pill("清理缓存"){scope.launch{runCatching{val res=Api.call("clear-cache");used=res.n("VideoUsed");Api.clearImages();note="缓存已清理"}.onFailure{note=it.explain()}}}
+            Hint("定时、连播上限和月提醒设为 0 即关闭。")
         }
         Notice(note)
         Lead(if(saving)"保存中…" else "保存设置",Modifier.fillMaxWidth().padding(vertical=8.dp)){save()}
+    }
+}
+@Composable private fun CacheSummary(mode:String,info:Json,used:Long,valid:Boolean){
+    val free=info.n("FreeBytes")
+    val limit=info.n("VideoBytes")
+    val reserve=info.n("ReserveBytes")
+    val ram=info.n("MemoryBytes")
+    Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+        Text("可用空间  "+(if(free<0)"未知" else bytes(free))+"   ·   已缓存视频  "+bytes(used),color=Lime)
+        when {
+            !valid -> Hint("视频缓存上限为 64 到 4194304 MiB")
+            info.s("Mode")!=mode -> Hint("正在计算可用空间…")
+            mode=="memory" -> Hint("仅内存  ·  视频缓冲最多 "+bytes(ram)+"。不读写视频和图片磁盘缓存，已保存的文件会保留。")
+            limit==0L -> Hint("当前仅用内存缓冲，新视频不写入磁盘。已有缓存仍可读取，预留空间 "+bytes(reserve)+"。")
+            else -> {
+                Hint(cacheLabel(mode)+"  ·  视频实际上限 "+bytes(limit)+"   ·   图片上限 "+bytes(info.n("ImageBytes")))
+                Hint("预读最多 "+bytes(info.n("AheadBytes"))+"，为系统预留 "+bytes(reserve)+"。达到上限后循环使用空间。")
+            }
+        }
     }
 }
 @Composable internal fun History(){

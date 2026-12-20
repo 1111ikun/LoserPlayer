@@ -398,6 +398,9 @@ func (c *client) transferAsset(ctx context.Context, path string, limit int64, re
 					return nil, errors.New("图形字幕超过 256 MiB")
 				}
 				n, e := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
+				if errors.Is(e, errSubtitleSpace) {
+					return nil, e
+				}
 				if e != nil || n > limit {
 					return nil, errors.New("图形字幕下载失败或超过 256 MiB")
 				}

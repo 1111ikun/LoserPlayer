@@ -20,8 +20,14 @@ fn decimal(s: SharedString) -> Result<f64, String> {
 }
 
 fn values(ui: &WindowUI) -> Result<Value, String> {
+    let disk_limit = if ui.get_memory_only() {
+        i64::from(ui.get_saved_cache_gib())
+    } else {
+        number(ui.get_cache_gib())?
+    };
     Ok(json!({
-        "CacheGiB":number(ui.get_cache_gib())?,
+        "CacheGiB":disk_limit,
+        "CacheMode":if ui.get_memory_only() { "memory" } else { "smart" },
         "HistoryDays":number(ui.get_history_days())?,
         "AutoNext":ui.get_auto_next(),
         "AutoIntro":ui.get_auto_intro(), "AutoCredits":ui.get_auto_credits(),
@@ -40,6 +46,8 @@ fn values(ui: &WindowUI) -> Result<Value, String> {
     }))
 }
 fn populate(ui: &WindowUI, v: &Value) {
+    ui.set_memory_only(text(v, "CacheMode") == "memory");
+    ui.set_saved_cache_gib(num(v, "CacheGiB") as i32);
     ui.set_cache_gib(num(v, "CacheGiB").to_string().into());
     ui.set_history_days(num(v, "HistoryDays").to_string().into());
     ui.set_intro_seconds(num(v, "Intro").to_string().into());
@@ -61,6 +69,33 @@ fn populate(ui: &WindowUI, v: &Value) {
     ui.set_sdr(v["SDR"] == true);
     ui.set_disable_dolby_sw(v["DisableDolbySW"] == true);
     ui.set_fullscreen_start(v["Fullscreen"] == true);
+}
+
+fn capacity(ui: &WindowUI, v: &Value) {
+    ui.set_cache_used(size(num(v, "VideoUsed")).into());
+    let info = &v["Cache"];
+    let free = num(info, "FreeBytes");
+    let limit = num(info, "VideoBytes");
+    let line = if free < 0 {
+        "将于起播时检查缓存目录和可用空间，至少预留 512 MiB。".to_owned()
+    } else if limit == 0 && text(info, "Mode") != "memory" {
+        format!(
+            "可用 {}   ·   当前使用内存缓冲   ·   至少预留 512 MiB",
+            size(free)
+        )
+    } else {
+        let cap = if limit == 0 {
+            "起播时计算".to_owned()
+        } else {
+            size(limit)
+        };
+        format!(
+            "可用 {}   ·   已保存的视频上限 {}   ·   至少预留 512 MiB",
+            size(free),
+            cap
+        )
+    };
+    ui.set_disk_space(line.into());
 }
 
 pub(super) fn init(ui: &WindowUI) {
@@ -107,12 +142,12 @@ pub(super) fn init(ui: &WindowUI) {
                     Ok(v) => match action.as_str() {
                         "open" => {
                             populate(&ui, &v["Values"]);
-                            ui.set_cache_used(size(num(&v, "VideoUsed")).into());
+                            capacity(&ui, &v);
                             ui.set_default_dir(text(&v, "DefaultDir").into());
                             ui.set_setting_note(text(&v, "Notice").into());
                         }
                         "clear" => {
-                            ui.set_cache_used(size(num(&v, "VideoUsed")).into());
+                            capacity(&ui, &v);
                             let note = if num(&v, "Kept") > 0 {
                                 "，已保留正在播放或占用中的文件"
                             } else {
@@ -122,7 +157,8 @@ pub(super) fn init(ui: &WindowUI) {
                         }
                         "folder" => {
                             if let Some(dir) = v.as_str().filter(|s| !s.is_empty()) {
-                                ui.set_cache_path(dir.into())
+                                ui.set_cache_path(dir.into());
+                                ui.set_disk_space("将于起播时检查新目录，至少预留 512 MiB。".into())
                             }
                         }
                         _ => ui.set_dialog("".into()),

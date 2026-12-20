@@ -1,6 +1,9 @@
 package main
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // mpv owns the packet queue. Only fill the shortfall on disk, after playback
 // starts. Never issue a metadata probe or start a second body connection.
@@ -10,6 +13,7 @@ func (s *stream) buffer(q command) {
 	if s.ctx.Err() != nil || s.size <= 0 {
 		return
 	}
+	s.checkStorage(time.Now())
 	plan := s.snapshot().Plan
 	if s.session.Duration <= 0 && s.resolvedDuration == 0 && q.Duration > 0 {
 		s.resolvedDuration = q.Duration
@@ -22,14 +26,14 @@ func (s *stream) buffer(q command) {
 	}
 	cursor := s.cursor
 	s.limit = min(s.size, cursor+max(int64(0), plan.Bytes-queued))
-	if s.cache.stage != nil {
+	if s.cache.stage != nil && !s.cache.frozen {
 		if current := s.cache.lookup(cursor/page, s.size); current != nil && len(current.prior) > 0 {
 			// The replay reached retained bytes. Let the next ordinary hole use
 			// the full requested read-ahead again.
 			s.cache.stage = nil
 			s.cache.run = span{}
 		} else {
-			s.limit = min(s.limit, cursor+8*mib)
+			s.limit = min(s.limit, cursor+s.cache.stage.budget)
 		}
 	}
 	through := s.cache.through(cursor, s.size, s.size)

@@ -18,6 +18,8 @@ type settings struct {
 	Jump                                  int
 	Software, Fullscreen                  bool
 	CacheGiB, HistoryDays, Intro, Credits int
+	CacheMode                             string `json:",omitempty"`
+	CacheMiB                              int64  `json:",omitempty"`
 	AutoNext, AutoIntro, AutoCredits      bool
 	SleepMinutes, EpisodeLimit, QuotaGiB  int
 	Keys                                  string
@@ -42,6 +44,12 @@ func (v *settings) validate() error {
 	}
 	if v.Speed < 0.25 || v.Speed > 4 || math.IsNaN(v.Speed) || v.Jump < 1 || v.Jump > 120 {
 		return errors.New("倍速范围为 0.25–4，跳转范围为 1–120 秒")
+	}
+	if v.CacheMode != "" && v.CacheMode != "smart" && v.CacheMode != "manual" && v.CacheMode != "memory" {
+		return errors.New("请选择有效的缓存模式")
+	}
+	if v.CacheMiB != 0 && (v.CacheMiB < minVideoStore/mib || v.CacheMiB > 4096*1024) {
+		return errors.New("视频缓存上限应为 64–4194304 MiB")
 	}
 	if v.CacheGiB < 1 || v.CacheGiB > 4096 {
 		return errors.New("视频缓存上限应为 1–4096 GiB")
@@ -128,6 +136,11 @@ func readSettings() (settings, error) {
 	if v.Revision < 7 && v.MiB == 0 && v.Seconds == 0 && v.Percent == 30 {
 		v.Percent = 20
 	}
+	// Before smart caching, Android saved the TV/phone default even
+	// when the cache settings were never touched. Keep explicit overrides.
+	if v.CacheMode == "" && cacheDevice.video > 0 && v.CacheGiB != defaultCacheGiB {
+		v.CacheMode = "manual"
+	}
 	v.Revision = 7
 	return v, nil
 }
@@ -141,12 +154,19 @@ func saveSettings(v settings) (settings, error) {
 	if err != nil {
 		return v, err
 	}
-	// Check permissions without opening or overwriting any existing file.
-	d, err := newDisk(dir)
-	if err != nil {
-		return v, err
+	// Mobile settings live outside the reclaimable cache. Users must be
+	// able to reduce or turn off the disk cache even when it is unavailable.
+	if platformCache == "" && v.mode() != "memory" {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return v, errors.New("无法创建缓存目录，请检查播放设置")
+		}
+		f, err := os.CreateTemp(dir, ".write-check-*")
+		if err != nil {
+			return v, errors.New("缓存目录不可写，请更换目录")
+		}
+		f.Close()
+		os.Remove(f.Name())
 	}
-	d.close()
 	path, err := settingsPath()
 	if err != nil {
 		return v, err
@@ -159,7 +179,7 @@ func saveSettings(v settings) (settings, error) {
 		c.setImageDirectory(v)
 	}
 	pruneHistory(v.HistoryDays)
-	trimVideo(dir, int64(v.CacheGiB)<<30, false)
+	v.trim(dir)
 	return v, nil
 }
 

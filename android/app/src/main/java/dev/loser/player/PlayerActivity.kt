@@ -718,7 +718,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                             Hint("当前线路  "+bytes(stats.n("RouteBytes"))+"    本地复用  "+bytes(stats.n("Reused")))
                             Hint("读取策略  "+stats.s("ReadPolicy")+"   ·   请求 "+stats.n("Requests")+" 次")
                             if(stats.s("LastRange").isNotEmpty())Hint("最近分段  "+stats.s("LastRange"))
-                            Hint("预读目标  "+bytes(stats.obj("Plan").n("Bytes"))+"    盘上预读  "+bytes(stats.n("DiskAhead")))
+                            if(stats.s("CacheMode").isNotBlank()){
+                                val cap=stats.n("CacheLimit")
+                                Hint("缓存模式  "+cacheLabel(stats.s("CacheMode"))+if(cap>0)"    视频上限  "+bytes(cap) else "")
+                            }
+                            Hint("预读目标  "+bytes(stats.obj("Plan").n("Bytes"))+"    已缓冲  "+bytes(stats.n("DiskAhead")))
                             Hint("授权  "+stats.n("InfoMs")+" ms    首字节  "+stats.n("FirstMs")+" ms")
                             Notice(stats.s("CacheNotice"));Notice(stats.s("Problem"))
                         }

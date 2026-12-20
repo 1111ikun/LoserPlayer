@@ -38,6 +38,9 @@ func (c *client) artwork(q command) ([]byte, error) {
 	}
 	if q.Offset == 2 {
 		width, limit = 2048, 6*mib
+		if cacheDevice.encoded <= 12 {
+			width = 1280
+		}
 	}
 	if q.Offset == 4 {
 		width = 256
@@ -81,7 +84,8 @@ func (c *client) artwork(q command) ([]byte, error) {
 		}
 		a.remove(e)
 	}
-	file := c.imageFile(a.dir, path)
+	dir := a.dir
+	file := c.imageFile(dir, path)
 	if q.LocalOnly {
 		a.Unlock()
 		record := diskImage(file, q.Text != "", int64(limit))
@@ -110,12 +114,13 @@ func (c *client) artwork(q command) ([]byte, error) {
 	}
 	e.el = a.order.PushFront(e)
 	a.bytes += len(data)
-	for a.order.Len() > 1200 || a.bytes > imageMemoryLimit {
+	for a.order.Len() > 1200 || a.bytes > int(cacheDevice.encoded*mib) {
 		a.remove(a.order.Back().Value.(*artEntry))
 	}
 	close(e.done)
+	save := record.save && err == nil && file != "" && a.dir == dir
 	a.Unlock()
-	if record.save && err == nil {
+	if save {
 		saveImage(file, data, record.validator)
 	}
 	return data, err

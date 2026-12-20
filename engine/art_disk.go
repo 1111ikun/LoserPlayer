@@ -12,13 +12,11 @@ import (
 	"time"
 )
 
-const imageDiskLimit = 512 * mib
-const imageMemoryLimit = 48 * mib
-
 var imageStore struct {
 	sync.Mutex
-	next  map[string]time.Time
-	added map[string]int
+	next    map[string]time.Time
+	added   map[string]int
+	pruning map[string]bool
 }
 
 func (c *client) setupImages() {
@@ -31,7 +29,10 @@ func (c *client) setImageDirectory(prefs settings) {
 		return
 	}
 	c.art.Lock()
-	c.art.dir = filepath.Join(dir, "images-v1")
+	c.art.dir = ""
+	if prefs.mode() != "memory" {
+		c.art.dir = filepath.Join(dir, "images-v1")
+	}
 	c.art.Unlock()
 }
 
@@ -90,6 +91,9 @@ func saveImage(file string, b []byte, validator string) {
 	if os.MkdirAll(dir, 0700) != nil {
 		return
 	}
+	if free, ok := freeBytes(dir); !ok || free < reserveSpace+diskMargin+int64(len(b))+1025 {
+		return
+	}
 	f, err := os.CreateTemp(dir, ".image-*")
 	if err != nil {
 		return
@@ -107,14 +111,24 @@ func saveImage(file string, b []byte, validator string) {
 	if imageStore.next == nil {
 		imageStore.next = make(map[string]time.Time)
 		imageStore.added = make(map[string]int)
+		imageStore.pruning = make(map[string]bool)
 	}
 	imageStore.added[dir] += len(b)
-	if time.Now().Before(imageStore.next[dir]) && imageStore.added[dir] < 16*mib {
+	limit := cacheDevice.images * mib
+	batch := min(16*mib, limit/8)
+	if imageStore.pruning[dir] || (time.Now().Before(imageStore.next[dir]) && int64(imageStore.added[dir]) < batch) {
 		return
 	}
 	imageStore.next[dir] = time.Now().Add(time.Hour)
 	imageStore.added[dir] = 0
-	go pruneImages(dir, imageDiskLimit)
+	imageStore.pruning[dir] = true
+	go func() {
+		// Leave room for the next batch of posters between directory scans.
+		pruneImages(dir, limit-batch)
+		imageStore.Lock()
+		delete(imageStore.pruning, dir)
+		imageStore.Unlock()
+	}()
 }
 
 func pruneImages(dir string, limit int64) {

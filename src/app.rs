@@ -856,7 +856,9 @@ fn show_metrics(ui: &WindowUI, s: &Sample) {
         [
             format!(
                 "{} · {}",
-                if plan["Limited"] == true {
+                if text(v, "CacheMode") == "memory" {
+                    "内存缓冲"
+                } else if plan["Limited"] == true {
                     "磁盘限额"
                 } else {
                     "目标"
@@ -865,7 +867,7 @@ fn show_metrics(ui: &WindowUI, s: &Sample) {
             ),
             target,
             duration,
-            format!("磁盘预读 {}", size(num(v, "DiskAhead"))),
+            format!("已缓冲 {}", size(num(v, "DiskAhead"))),
             format!("缓存就绪 {} ms", num(v, "CacheMs")),
         ]
         .into_iter()

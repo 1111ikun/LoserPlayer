@@ -129,7 +129,7 @@ private class TvSection(library:Json){
     val first=(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
         (if(latest.isEmpty())0 else 1)+(if(libs.isEmpty())0 else 1)+
         (if(error.isEmpty())0 else 1)+(if(loading && latest.isEmpty())1 else 0)
-    val artwork=remember{Semaphore(2)}
+    val artwork=remember{Semaphore(if(Api.tier<=2)1 else 2)}
     suspend fun warm(item:Json,wide:Boolean){
         artwork.withPermit{currentCoroutineContext().ensureActive();runCatching{Api.poster(item,wide)}}
     }

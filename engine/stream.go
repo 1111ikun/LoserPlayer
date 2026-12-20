@@ -34,7 +34,8 @@ type metrics struct {
 	Selected                                                             int
 	CacheMs, WaitMs                                                      int64
 	Plan                                                                 cachePlan
-	Route, CacheNotice                                                   string
+	Route, CacheNotice, CacheMode                                        string
+	CacheLimit                                                           int64
 	ProxyBytes, RouteBytes, Reused                                       int64
 	DiskAhead                                                            int64
 	EntryMs, ConnectMs, IndexMs, IndexReadMs                             int64
@@ -130,8 +131,8 @@ func (s *stream) close() {
 	s.closed = true
 	s.session.cleanup()
 	if s.cache.store != nil {
-		if v, e := readSettings(); e == nil && v.CacheGiB != s.prefs.CacheGiB {
-			trimVideo(filepath.Dir(s.cache.store.dir), int64(v.CacheGiB)<<30, false)
+		if v, e := readSettings(); e == nil && v.videoLimit() != s.prefs.videoLimit() {
+			v.trim(filepath.Dir(s.cache.store.dir))
 		}
 	}
 }
@@ -333,10 +334,14 @@ func (s *stream) fetchOnce(dst []byte, off int64, filling bool) (int, error) {
 		s.diskMu.Lock()
 		e := s.cache.put(from, s.size, buf[:n])
 		if s.cache.stage != nil {
-			s.limit = min(s.limit, s.cursor+8*mib)
+			s.limit = min(s.limit, s.cursor+s.cache.stage.budget)
 		}
 		if e != nil {
-			s.toMemory()
+			if errors.Is(e, errNoCacheRoom) {
+				s.freezeWrites()
+			} else {
+				s.toMemory()
+			}
 			e = s.cache.put(from, s.size, buf[:n])
 		}
 		s.diskMu.Unlock()

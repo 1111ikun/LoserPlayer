@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -47,12 +48,45 @@ func hasDolbyVision(list []track) bool {
 	return false
 }
 
+var errSubtitleSpace = errors.New("可用空间不足，无法保存外挂字幕")
+
+func (s *stream) subtitleFile(ext string) (*os.File, error) {
+	dir := s.session.dir
+	if s.prefs.mode() == "memory" || !realFolder(dir) {
+		dir = os.TempDir()
+	}
+	if free, ok := freeBytes(dir); !ok || free <= reserveSpace+diskMargin {
+		return nil, errSubtitleSpace
+	}
+	return os.CreateTemp(dir, "loser-sub-*."+ext)
+}
+
+// A SUP response can be chunked. Recheck the volume per MiB instead of
+// assuming the reported Content-Length will fit for the entire transfer.
+type subtitleWriter struct {
+	file      *os.File
+	remaining int64
+}
+
+func (w *subtitleWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		free, ok := freeBytes(filepath.Dir(w.file.Name()))
+		if !ok || free < reserveSpace+diskMargin+int64(len(p)) {
+			return 0, errSubtitleSpace
+		}
+		w.remaining = min(mib, free-reserveSpace-diskMargin)
+	}
+	n, err := w.file.Write(p)
+	w.remaining -= int64(n)
+	return n, err
+}
+
 // SUP is binary, large and already timed. Spool directly to the session's
 // private temp file without materializing the whole subtitle in memory.
 func (s *stream) downloadSUP(path, canonical string) (any, error) {
-	f, err := os.CreateTemp(s.session.dir, "loser-sub-*.sup")
+	f, err := s.subtitleFile("sup")
 	if err != nil {
-		return nil, errors.New("无法创建图形字幕缓存")
+		return nil, err
 	}
 	name := f.Name()
 	keep := false
@@ -63,7 +97,7 @@ func (s *stream) downloadSUP(path, canonical string) (any, error) {
 		}
 	}()
 	write := func(link string) error {
-		if _, e := s.c.transferAsset(s.ctx, link, 256*mib, nil, f); e != nil {
+		if _, e := s.c.transferAsset(s.ctx, link, 256*mib, nil, &subtitleWriter{file: f}); e != nil {
 			return e
 		}
 		var header [13]byte

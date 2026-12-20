@@ -1,6 +1,9 @@
 package dev.loser.player
 
+import android.app.ActivityManager
 import android.app.Application
+import android.os.Build
+import android.os.StatFs
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -10,6 +13,7 @@ import android.util.AtomicFile
 import android.util.LruCache
 import android.view.Surface
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -29,7 +33,7 @@ import org.json.JSONTokener
 
 internal object Native {
     init { System.loadLibrary("lpbridge") }
-    external fun setup(root:ByteArray,cache:ByteArray,zone:ByteArray,key:ByteArray,device:Int):Boolean
+    external fun setup(root:ByteArray,cache:ByteArray,zone:ByteArray,key:ByteArray,device:Int,tier:Int):Boolean
     external fun request(command:ByteArray, image:Boolean):ByteArray?
     external fun read(key:Long,off:Long,bytes:ByteBuffer,length:Int):Int
     external fun cancel(key:Long)
@@ -80,20 +84,35 @@ class App:Application(){
     override fun onCreate(){
         super.onCreate()
         Api.ready=appScope.async {
-            val fonts=File(noBackupFilesDir,"fonts")
-            val dest=File(fonts,"wqy-zenhei.ttc")
-            if(!dest.exists()){
-                fonts.mkdirs()
-                val out=AtomicFile(dest)
-                val stream=out.startWrite()
-                try{ assets.open(dest.name).use{it.copyTo(stream)};out.finishWrite(stream) }
-                catch(e:Exception){out.failWrite(stream);throw e}
-            }
+            val manager=getSystemService(ActivityManager::class.java)
+            val info=ActivityManager.MemoryInfo().also{manager.getMemoryInfo(it)}
+            val volume=runCatching{StatFs(cacheDir.path)}.getOrNull()
+            val tier=cacheTier(tv,Build.MODEL,info.totalMem/1048576,(volume?.totalBytes ?: 0L)/1048576,manager.isLowRamDevice)
+            Api.configureCache(tier)
+            // Leave the system reserve intact on a first launch with little space.
+            if ((volume?.availableBytes ?: 0L) >= (512L + 20) * 1048576) installSubtitleFont()
             val key=appKey()
             try {
                 check(Native.setup(noBackupFilesDir.path.toByteArray(),cacheDir.path.toByteArray(),
-                    TimeZone.getDefault().id.toByteArray(),key,when { tv -> 1; pad -> 2; else -> 0 })){"无法初始化播放器"}
+                    TimeZone.getDefault().id.toByteArray(),key,when { tv -> 1; pad -> 2; else -> 0 },tier)){"无法初始化播放器"}
             } finally { key.fill(0) }
+        }
+    }
+    private fun installSubtitleFont() {
+        val dest=File(noBackupFilesDir,"fonts/wqy-zenhei.ttc")
+        if(dest.isFile) return
+        val out=AtomicFile(dest)
+        try {
+            dest.parentFile?.mkdirs()
+            val stream=out.startWrite()
+            try {
+                assets.open(dest.name).use { it.copyTo(stream) }
+                out.finishWrite(stream)
+            } catch(e:IOException) {
+                out.failWrite(stream)
+            }
+        } catch(e:IOException) {
+            // Use the system font fallback and retry on the next launch.
         }
     }
     private fun appKey():ByteArray {
@@ -121,7 +140,13 @@ class App:Application(){
         catch(e:Exception){file.failWrite(dst);throw e}
         return key
     }
-    override fun onTrimMemory(level:Int){ super.onTrimMemory(level); if (level in 10..19 || level>=40)Api.clearImages() }
+    override fun onTrimMemory(level:Int){
+        super.onTrimMemory(level)
+        if (level in 5..19 || level>=40 || (level==20 && Api.tier<=2)) {
+            Api.clearImages()
+            appScope.launch {runCatching {Api.call("trim-images")}}
+        }
+    }
 }
 internal object Api {
     lateinit var ready:Deferred<Unit>
@@ -183,10 +208,20 @@ internal object Api {
         lastPosition=null
         clearImages()
     }
-    private val slots=Semaphore(6)
-    private val decodes=Semaphore(if(BuildConfig.TV)2 else 4)
+    var tier=1
+        private set
+    private var slots=Semaphore(3)
+    private var decodes=Semaphore(1)
+    // Initialized before ready is completed, before the first artwork request.
+    fun configureCache(value:Int) {
+        tier=value
+        val decodedMiB=when(tier){1->8;2->12;3->16;else->24}
+        cache.resize(minOf(decodedMiB*1048576,(Runtime.getRuntime().maxMemory()/6).toInt()))
+        slots=Semaphore(when(tier){1->3;2->4;else->6})
+        decodes=Semaphore(when{tier<=2->1;BuildConfig.TV->2;else->3})
+    }
     // A focused row can become visible before its prefetch finishes. Serialize
-    // duplicate TV lookups outside the six network slots, with bounded locking.
+    // duplicate TV lookups outside the network slots, with bounded locking.
     private val artworkLocks=if(BuildConfig.TV)Array(128){Mutex()} else null
     fun clearImages()=cache.evictAll()
     suspend fun raw(query:Json):Any=withContext(Dispatchers.IO){

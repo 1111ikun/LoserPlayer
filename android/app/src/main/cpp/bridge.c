@@ -6,6 +6,7 @@
 #include "liblosernet.h"
 
 static char app_root[2048];
+static int cache_tier;
 #define METHOD(name) Java_dev_loser_player_Native_##name
 
 // Java strings use modified UTF-8. Pass JSON and text as UTF-8 bytes to keep
@@ -23,10 +24,11 @@ static jbyteArray bytes(JNIEnv *env, const char *s, int n) {
     if (out && n) (*env)->SetByteArrayRegion(env,out,0,n,(const jbyte *)s);
     return out;
 }
-JNIEXPORT jboolean JNICALL METHOD(setup)(JNIEnv *env, jobject obj, jbyteArray root, jbyteArray tmp, jbyteArray zone, jbyteArray key, jint device) {
+JNIEXPORT jboolean JNICALL METHOD(setup)(JNIEnv *env, jobject obj, jbyteArray root, jbyteArray tmp, jbyteArray zone, jbyteArray key, jint device, jint tier) {
     if (!key || (*env)->GetArrayLength(env,key)!=32) return JNI_FALSE;
     char *r=from_bytes(env,root), *c=from_bytes(env,tmp), *z=from_bytes(env,zone), *k=from_bytes(env,key);
-    int ok= r && c && z && k && LPAndroidInit(r,c,z,k,device);
+    int ok= r && c && z && k && LPAndroidInit(r,c,z,k,device,tier);
+    if(ok)cache_tier=tier;
     if(ok)snprintf(app_root,sizeof(app_root),"%s",r);
     free(r); free(c); free(z);
     if (k) { volatile char *p=k; for (int i=0;i<32;i++) p[i]=0; free(k); }
@@ -129,7 +131,8 @@ JNIEXPORT jlong JNICALL METHOD(create)(JNIEnv *env,jobject obj,jobject surface,j
     OPTION("sub-ass-override","no"); OPTION("sub-font","WenQuanYi Zen Hei");
     OPTION("sub-font-size","42"); OPTION("embeddedfonts","yes");
     OPTION("cache","yes"); OPTION("cache-on-disk","no"); OPTION("cache-pause-initial","no");
-    OPTION("demuxer-max-bytes","20MiB"); OPTION("demuxer-max-back-bytes","4MiB");
+    OPTION("demuxer-max-bytes",cache_tier==1 ? "12MiB" : cache_tier==2 ? "16MiB" : "20MiB");
+    OPTION("demuxer-max-back-bytes",cache_tier==1 ? "2MiB" : cache_tier==2 ? "3MiB" : "4MiB");
     OPTION("demuxer-readahead-secs","8"); OPTION("idle","yes"); OPTION("start",start);
     if(sdr){OPTION("target-trc","bt.1886");OPTION("target-prim","bt.709");}
     if(mpv_initialize(p)<0 || mpv_stream_cb_add_ro(p,"lpmedia",s,open_data)<0)goto fail;

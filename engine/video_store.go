@@ -18,9 +18,8 @@ import (
 // One compact page file per version. The index is appended only after all
 // writers stop. Never treat an interrupted write as a committed cache.
 const (
-	videoFolder  = "video-v1"
-	indexLimit   = 4 * mib
-	reserveSpace = 256 * mib
+	videoFolder = "video-v1"
+	indexLimit  = 4 * mib
 )
 
 var videoName = regexp.MustCompile("^[0-9a-f]{32}\\.lpvideo$")
@@ -31,6 +30,7 @@ type videoFile struct {
 	dir                   string
 	cap, allowed, written int64
 	saved, unchanged      bool
+	nextCheck             time.Time
 }
 type videoEntry struct {
 	path string
@@ -69,8 +69,11 @@ func scanVideo(dir string) ([]videoEntry, int64) {
 			total += st.Size()
 		}
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].used.Before(entries[j].used) })
 	return entries, total
+}
+
+func oldestFirst(entries []videoEntry) {
+	sort.Slice(entries, func(i, j int) bool { return entries[i].used.Before(entries[j].used) })
 }
 
 func videoUsage(v settings) int64 {
@@ -78,8 +81,7 @@ func videoUsage(v settings) int64 {
 	if e != nil {
 		return 0
 	}
-	_, used := scanVideo(filepath.Join(dir, videoFolder))
-	return used
+	return videoUsedIn(dir)
 }
 
 // A lease belongs to the open media handle, even in a second player process.
@@ -123,6 +125,10 @@ func trimVideo(root string, limit int64, all bool) (removed int64, kept int) {
 	}
 	if !withCatalog(dir, func() {
 		list, total := scanVideo(dir)
+		if !all && total <= limit {
+			return
+		}
+		oldestFirst(list)
 		for _, e := range list {
 			if !all && total <= limit {
 				break
@@ -139,6 +145,16 @@ func trimVideo(root string, limit int64, all bool) (removed int64, kept int) {
 	}
 	return
 }
+func clearImageMemory() {
+	if c := current.Load(); c != nil {
+		a := &c.art
+		a.Lock()
+		for a.order.Len() > 0 {
+			a.remove(a.order.Back().Value.(*artEntry))
+		}
+		a.Unlock()
+	}
+}
 func clearCache() (any, error) {
 	v, e := readSettings()
 	if e != nil {
@@ -149,14 +165,7 @@ func clearCache() (any, error) {
 		return nil, e
 	}
 	removed, kept := trimVideo(dir, 0, true)
-	if c := current.Load(); c != nil {
-		a := &c.art
-		a.Lock()
-		for a.order.Len() > 0 {
-			a.remove(a.order.Back().Value.(*artEntry))
-		}
-		a.Unlock()
-	}
+	clearImageMemory()
 	imageStore.Lock()
 	images := filepath.Join(dir, "images-v1")
 	if realFolder(images) {
@@ -175,39 +184,58 @@ func clearCache() (any, error) {
 		}
 	}
 	imageStore.Unlock()
-	return map[string]any{"Removed": removed, "Kept": kept, "VideoUsed": videoUsage(v)}, nil
+	used := videoUsage(v)
+	return map[string]any{"Removed": removed, "Kept": kept, "VideoUsed": used, "Cache": v.cacheState(used)}, nil
 }
 func ramDisk() disk {
-	return disk{memory: true, count: 24 * mib / page, budget: 8 * mib, slots: map[int64]*cachedPage{}}
+	return disk{memory: true, count: cacheDevice.memory * mib / page, budget: cacheDevice.ramAhead * mib, slots: map[int64]*cachedPage{}}
 }
 func openVideo(root, key string, limit int64) disk {
+	return openVideoPolicy(root, key, limit, 0)
+}
+func openVideoPolicy(root, key string, requested, forward int64) disk {
 	dir := filepath.Join(root, videoFolder)
 	if os.MkdirAll(dir, 0700) != nil {
 		return ramDisk()
 	}
 	path := filepath.Join(dir, key+".lpvideo")
-	var f *os.File
+	var d disk
 	withCatalog(dir, func() {
-		if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
+		free, ok := freeBytes(dir)
+		if !ok {
+			free = -1
+		}
+		_, used := scanVideo(dir)
+		limit := availableLimit(requested, free, used)
+		st, e := os.Lstat(path)
+		if e == nil && !st.Mode().IsRegular() {
 			return
 		}
-		fp, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+		flags := os.O_RDWR | os.O_CREATE
+		frozen := limit == 0 || (st != nil && st.Size() > limit && st.Size() <= requested)
+		if frozen {
+			if st == nil || st.Size() == 0 {
+				return
+			}
+			flags = os.O_RDWR
+			limit = max(requested, st.Size())
+		}
+		f, e := os.OpenFile(path, flags, 0600)
 		if e != nil {
 			return
 		}
-		if !lockVideo(fp) {
-			fp.Close()
+		if !lockVideo(f) {
+			f.Close()
 			return
 		}
-		f = fp
+		d = disk{file: f, count: (limit - indexLimit) / page, budget: forwardBudget(limit, forward), slots: map[int64]*cachedPage{}, store: &videoFile{dir: dir, cap: limit, nextCheck: time.Now().Add(spaceInterval)}}
+		if frozen {
+			d.freeze()
+			d.store.saved = true
+		}
 	})
-	if f == nil {
+	if d.file == nil {
 		return ramDisk()
-	}
-	d := disk{file: f, count: (limit - indexLimit) / page, budget: limit - indexLimit - 16*mib, slots: map[int64]*cachedPage{}, store: &videoFile{dir: dir, cap: limit}}
-	if available, ok := freeBytes(dir); ok {
-		_, used := scanVideo(dir)
-		d.budget = min(d.budget, max(8*mib, available+used-reserveSpace-20*mib))
 	}
 	return d
 }
@@ -217,7 +245,6 @@ func openVideo(root, key string, limit int64) disk {
 func (d *disk) room(end int64) bool {
 	v := d.store
 	if end <= v.allowed {
-		v.written = max(end, v.written)
 		return true
 	}
 	st, e := d.file.Stat()
@@ -227,21 +254,28 @@ func (d *disk) room(end int64) bool {
 	target := min(v.cap-indexLimit, max(end+8*mib, v.written))
 	var ok bool
 	withCatalog(v.dir, func() {
-		list, total := scanVideo(v.dir)
 		extra := max(0, target+indexLimit-st.Size())
 		free, known := freeBytes(v.dir)
+		if !known || free <= reserveSpace {
+			return
+		}
+		list, total := scanVideo(v.dir)
+		if total+extra > v.cap || free < reserveSpace+extra {
+			oldestFirst(list)
+		}
 		for _, ent := range list {
-			if total+extra <= v.cap && (!known || free >= reserveSpace+extra) {
+			if total+extra <= v.cap && free >= reserveSpace+extra {
 				break
 			}
 			if ent.path != d.file.Name() && discardVideo(ent) {
 				total -= ent.size
-				if known {
-					free, _ = freeBytes(v.dir)
+				free, known = freeBytes(v.dir)
+				if !known {
+					return
 				}
 			}
 		}
-		ok = total+extra <= v.cap && (!known || free >= reserveSpace+extra)
+		ok = total+extra <= v.cap && free >= reserveSpace+extra
 		// Reserve growth while the directory lease is held. Other instances
 		// see both the next allocation and this stream's eventual index.
 		if ok && extra > 0 {
@@ -252,7 +286,6 @@ func (d *disk) room(end int64) bool {
 		v.allowed = target
 		v.unchanged = false
 		v.saved = false
-		v.written = max(end, v.written)
 	}
 	return ok
 }
@@ -326,9 +359,12 @@ func (d *disk) loadIndex() (videoIndex, bool) {
 	}
 	payload := data[:length-32]
 	sum := sha256.Sum256(payload)
-	if !bytes.Equal(data[length-32:], sum[:]) || json.Unmarshal(payload, &idx) != nil || idx.Version != 1 || idx.Size <= 0 || idx.Size > 1<<55 || idx.Count <= 2*pin || len(idx.Runs) == 0 {
+	if !bytes.Equal(data[length-32:], sum[:]) || json.Unmarshal(payload, &idx) != nil || idx.Version != 1 || idx.Size <= 0 || idx.Size > 1<<55 || idx.Count <= 2*pin || idx.Count > (4096<<30)/page || len(idx.Runs) == 0 {
 		return idx, false
 	}
+	// Validate using the saved slot mapping. When space recovers we can
+	// expand the ring by remapping metadata alone, without copying the movie.
+	saved := disk{count: idx.Count}
 	// Never trust offsets from an old, damaged or edited file.
 	var prev int64
 	used := map[int64]int64{}
@@ -340,7 +376,7 @@ func (d *disk) loadIndex() (videoIndex, bool) {
 		prev = hi
 		for lo < hi {
 			n := lo / page
-			loc := d.slot(n, idx.Size)
+			loc := saved.slot(n, idx.Size)
 			base := physical - lo%page
 			if owner, ok := used[base]; ok && owner != n {
 				return idx, false
@@ -361,8 +397,31 @@ func (d *disk) loadIndex() (videoIndex, bool) {
 			lo = next
 		}
 	}
-	if int64(len(used)) != (end+page-1)/page || int64(len(used)) > d.count {
+	if int64(len(used)) != (end+page-1)/page || int64(len(used)) > idx.Count {
 		return idx, false
+	}
+	if d.frozen {
+		d.count = idx.Count
+	} else if idx.Count != d.count {
+		remapped := make(map[int64]*cachedPage, len(d.slots))
+		for _, p := range d.slots {
+			loc := d.slot(p.index, idx.Size)
+			if remapped[loc] != nil {
+				// A seek can leave two distant cached pages in the same new slot.
+				// Preserve both and use the saved geometry for this session.
+				if idx.Count > d.count {
+					d.freeze()
+				}
+				d.count = idx.Count
+				d.budget = min(d.budget, forwardBudget(idx.Count*page+indexLimit, 0))
+				remapped = nil
+				break
+			}
+			remapped[loc] = p
+		}
+		if remapped != nil {
+			d.slots = remapped
+		}
 	}
 	// Reserve new bytes only when data actually changes.
 	d.store.written = end
@@ -427,7 +486,7 @@ func (s *stream) rememberVersion() {
 func (s *stream) restoreVideo(src source) {
 	d := &s.cache
 	if d.memory {
-		s.toMemory()
+		s.cacheStatus()
 		return
 	}
 	if d.store == nil {
@@ -475,6 +534,12 @@ func (s *stream) restoreVideo(src source) {
 		}
 	}
 	s.size, s.tag, s.modified = 0, "", ""
+	if d.frozen {
+		d.close()
+		*d = ramDisk()
+		s.cacheStatus()
+		return
+	}
 	d.slots = map[int64]*cachedPage{}
 	d.store.allowed, d.store.written = 0, 0
 	d.store.unchanged, d.store.saved = false, false
@@ -513,6 +578,7 @@ func (s *stream) verifyPrefix(idx videoIndex) (bool, error) {
 func (s *stream) toMemory() {
 	s.cache.close()
 	s.cache = ramDisk()
+	s.cacheStatus()
 	s.update(func(m *metrics) {
 		m.CacheNotice = "磁盘空间不足、被占用或不可写，已切换为内存缓冲"
 		m.Plan = s.cache.fit(m.Plan)
@@ -526,7 +592,7 @@ func (s *stream) readCache(off int64, out []byte) (int, error) {
 		return 0, nil
 	}
 	if n > 0 {
-		p := s.cache.lookup(off/page, s.size)
+		p, _ := s.cache.pageAt(off, s.size)
 		var reused int64
 		for _, r := range p.prior {
 			lo, hi := max(off, r.lo), min(off+int64(n), r.hi)

@@ -93,6 +93,15 @@ func dispatch(q command) (any, error) {
 		return networkCommand(q)
 	case "clear-cache":
 		return clearCache()
+	case "trim-images":
+		clearImageMemory()
+		return true, nil
+	case "cache-info":
+		if err := q.Settings.validate(); err != nil {
+			return nil, err
+		}
+		used := videoUsage(q.Settings)
+		return map[string]any{"Cache": q.Settings.cacheState(used), "VideoUsed": used}, nil
 	case "settings":
 		v, err := readSettings()
 		var notice string
@@ -100,7 +109,8 @@ func dispatch(q command) (any, error) {
 			notice = err.Error()
 		}
 		dir, _ := defaults().directory()
-		return map[string]any{"Values": v, "DefaultDir": dir, "Notice": notice, "VideoUsed": videoUsage(v)}, nil
+		used := videoUsage(v)
+		return map[string]any{"Values": v, "DefaultDir": dir, "Notice": notice, "VideoUsed": used, "Cache": v.cacheState(used)}, nil
 	case "save-settings":
 		return saveSettings(q.Settings)
 	case "pick-directory":
@@ -281,7 +291,7 @@ func (c *client) play(q command) (any, error) {
 		key := videoKey(c, q, src)
 		restore := time.Now()
 		retireCancelled(key)
-		d := openVideo(dir, key, int64(prefs.CacheGiB)<<30)
+		d := prefs.openCache(dir, key)
 		ctx, cancel := context.WithCancel(context.Background())
 		s := &stream{cacheKey: key, log: newPlayLog(c, q, src.Id), ctx: ctx, cancel: cancel, cache: d, prefs: prefs, bitrate: src.Bitrate, sizeHint: src.Size, c: c, start: time.Now(), original: target, resume: q.Position > 0, stats: metrics{InfoMs: ms}}
 		p := playback{AutoNext: prefs.AutoNext, Intro: prefs.Intro, Credits: prefs.Credits, dir: dir, Speed: prefs.Speed, Jump: prefs.Jump, Software: prefs.Software, Fullscreen: prefs.Fullscreen, Key: seq.Add(1), item: q.ID, source: src.Id, session: data.PlaySessionId, Container: src.Container, Duration: src.RunTimeTicks, subs: map[int]track{}, mu: &sync.Mutex{}}
@@ -358,19 +368,22 @@ func (c *client) play(q command) (any, error) {
 			p.Subtitle = -1
 		}
 		p.ChosenAudio, p.ChosenSubtitle = q.Audio, q.Subtitle
-		if f, e := os.CreateTemp("", "lp-preview-*.bgra"); e == nil {
-			f.Close()
-			p.Preview = f.Name()
-			p.temp = append(p.temp, p.Preview)
-		}
-		if f, e := os.CreateTemp("", "lp-chapter-*.bgra"); e == nil {
-			f.Close()
-			p.ChapterPreview = f.Name()
-			p.temp = append(p.temp, p.ChapterPreview)
+		if platformCache == "" {
+			if f, e := os.CreateTemp("", "lp-preview-*.bgra"); e == nil {
+				f.Close()
+				p.Preview = f.Name()
+				p.temp = append(p.temp, p.Preview)
+			}
+			if f, e := os.CreateTemp("", "lp-chapter-*.bgra"); e == nil {
+				f.Close()
+				p.ChapterPreview = f.Name()
+				p.temp = append(p.temp, p.ChapterPreview)
+			}
 		}
 		s.session = p
 		s.policy.direct = nodeRoute(src.MediaStationRoute)
 		s.restoreVideo(src)
+		s.cacheStatus()
 		s.stats.CacheMs = time.Since(restore).Milliseconds()
 		// The first GET provides both the real file size and useful bytes.
 		buf := [1]byte{}
@@ -466,16 +479,21 @@ func (s *stream) external(index int) (any, error) {
 	if s.ctx.Err() != nil {
 		return nil, context.Canceled
 	}
-	f, err := os.CreateTemp(s.session.dir, "loser-sub-*."+ext)
+	f, err := s.subtitleFile(ext)
 	if err != nil {
 		return nil, err
 	}
-	s.session.temp = append(s.session.temp, f.Name())
-	_, err = f.Write(data)
+	writer := subtitleWriter{file: f}
+	_, err = writer.Write(data)
 	closeErr := f.Close()
 	if err != nil || closeErr != nil {
+		os.Remove(f.Name())
+		if errors.Is(err, errSubtitleSpace) {
+			return nil, err
+		}
 		return nil, errors.New("字幕缓存失败")
 	}
+	s.session.temp = append(s.session.temp, f.Name())
 	return f.Name(), nil
 }
 

@@ -16,7 +16,7 @@ import (
 // The random data key is unwrapped by Android Keystore for this app only.
 //
 //export LPAndroidInit
-func LPAndroidInit(config, cache, zone *C.char, key *C.char, device C.int) C.int {
+func LPAndroidInit(config, cache, zone *C.char, key *C.char, device, tier C.int) C.int {
 	root, temp := C.GoString(config), C.GoString(cache)
 	if !filepath.IsAbs(root) || !filepath.IsAbs(temp) || key == nil {
 		return 0
@@ -25,9 +25,8 @@ func LPAndroidInit(config, cache, zone *C.char, key *C.char, device C.int) C.int
 		return 0
 	}
 	platformCache = filepath.Join(temp, "video")
-	if os.MkdirAll(platformCache, 0700) != nil {
-		return 0
-	}
+	cacheDevice = androidProfile(int(tier))
+	_ = os.MkdirAll(platformCache, 0700) // Media caches are optional even on first launch.
 	defaultCacheGiB = 4
 	deviceLabel = "Android Mobile"
 	switch device {
