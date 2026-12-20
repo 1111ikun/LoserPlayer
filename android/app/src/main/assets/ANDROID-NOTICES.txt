@@ -1,4 +1,4 @@
-Loser Player Android 1.0.2
+Loser Player Android 1.0.3
 
 AndroidX, Jetpack Compose, Compose for TV and AndroidX Media3
 https://android.googlesource.com/platform/frameworks/support/

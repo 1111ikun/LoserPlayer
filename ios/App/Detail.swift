@@ -12,6 +12,9 @@ struct PlayRequest: Identifiable {
 struct DetailPage:View {
     let id:String
     var initialSeason = ""
+    var initialEpisode:Record?
+    @State private var anchor:Record?
+    @State private var seasonsReady = false
     @EnvironmentObject var account:Account
     @State private var detail:Record = [:]
     @State private var similar:[Record] = []
@@ -51,14 +54,21 @@ struct DetailPage:View {
                                 HStack {
                                     ForEach(seasons.indices,id:\.self) { i in
                                         let row = seasons[i]
-                                        Button(row.title) { season = row.id }
+                                        Button(row.title) {
+                                            if season != row.id { anchor = nil; season = row.id }
+                                        }
                                             .buttonStyle(.bordered).tint(season==row.id ? .lime : .gray)
                                     }
                                 }
                             }
-                            Episodes(series:id,season:season).id(season)
+                            if seasonsReady { Episodes(series:id,season:season,anchor:anchor).id(season) }
                         } else {
                             SourcePanel(item:detail) { request = $0 }.id(detail.id)
+                            if detail.text("Type")=="Episode" && !detail.text("SeriesId").isEmpty {
+                                NavigationLink("全部剧集") {
+                                    DetailPage(id:detail.text("SeriesId"),initialSeason:detail.text("SeasonId"),initialEpisode:detail)
+                                }
+                            }
                         }
                         if !detail.text("Overview").isEmpty {
                             Button { expanded.toggle() } label: {
@@ -91,7 +101,20 @@ struct DetailPage:View {
             favorite = result.object("UserData").flag("IsFavorite")
             if result.text("Type")=="Series" {
                 seasons = try await Engine.call("browse",["Kind":"detail-seasons","ID":id],login:account.login).rows()
-                if season.isEmpty { season = initialSeason.isEmpty ? seasons.first?.id ?? "" : initialSeason }
+                if season.isEmpty {
+                    anchor = initialEpisode
+                    if anchor==nil && initialSeason.isEmpty {
+                        let resume = try? await Engine.call("browse",["Kind":"resume","Refresh":true],login:account.login)
+                        anchor = resume?.rows().first { $0.text("SeriesId")==id && $0.position>0 }
+                    }
+                    let intended = initialSeason.isEmpty ? (anchor?.text("SeasonId") ?? "") : initialSeason
+                    let number = anchor?.int("ParentIndexNumber")
+                    let byID = seasons.first { $0.id == intended }
+                    let byNumber = seasons.first { $0.int("IndexNumber")==number }
+                    let regular = seasons.first { $0.int("IndexNumber")>0 }
+                    season = (byID ?? byNumber ?? regular ?? seasons.first)?.id ?? ""
+                }
+                seasonsReady = true
             }
             let recommendations = try? await Engine.call("browse",["Kind":"similar","ID":id],login:account.login)
             similar = recommendations?.rows() ?? []
@@ -111,6 +134,7 @@ struct DetailPage:View {
 struct Episodes:View {
     let series:String
     let season:String
+    let anchor:Record?
     @EnvironmentObject var account:Account
     @State private var items:[Record] = []
     @State private var busy = false
@@ -118,19 +142,34 @@ struct Episodes:View {
     @State private var problem = ""
     var body:some View {
         VStack(alignment:.leading) {
+            ScrollViewReader { proxy in
             ScrollView(.horizontal,showsIndicators:false) {
                 LazyHStack(alignment:.top) {
                     ForEach(items.indices,id:\.self) { i in
                         MediaCard(item:items[i],wide:true).frame(width:172)
+                            .overlay(RoundedRectangle(cornerRadius:13).stroke(items[i].id==anchor?.id ? Color.lime : .clear,lineWidth:2))
+                            .id(items[i].id)
                             .onAppear { if i>=items.count-3 && !done { Task { await load() } } }
                     }
                     if busy { ProgressView() }
                     else if !done { Button("更多剧集") { Task { await load() } } }
                 }
             }.frame(height:156)
+            .task {
+                await load()
+                if let anchor {
+                    for _ in 0..<19 {
+                        if items.contains(where:{ $0.id==anchor.id }) || done || !problem.isEmpty || Task.isCancelled { break }
+                        await load()
+                    }
+                    await Task.yield()
+                    if !Task.isCancelled { proxy.scrollTo(anchor.id,anchor:.center) }
+                }
+            }
+            }
             if !problem.isEmpty { Text(problem).foregroundColor(.orange) }
             if done && items.isEmpty { Text("暂无剧集").foregroundColor(.secondary) }
-        }.task { await load() }
+        }
     }
     private func load() async {
         guard !busy && !done else { return }
@@ -161,8 +200,13 @@ struct SourcePanel:View {
     var source:Record { !enriched.isEmpty && enriched.id == current.id ? enriched : current }
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
+            let local = item.int("LocalPositionTicks")
+            if local > 0 {
+                Button("本机未同步  "+clockTime(Double(local)/1e7)) { play(local) }
+                    .buttonStyle(.bordered)
+            }
             HStack {
-                Button(item.position>0 ? "续播  "+clockTime(Double(item.position)/1e7) : "立即播放") {
+                Button(item.position>0 ? (local > 0 ? "服务器  " : "续播  ")+clockTime(Double(item.position)/1e7) : "立即播放") {
                     play(item.position)
                 }.buttonStyle(.borderedProminent).foregroundColor(.ink)
                 if item.position>0 { Button("从头播放") { play(0) }.buttonStyle(.bordered) }

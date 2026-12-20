@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +14,7 @@ import (
 )
 
 type command struct {
+	FastResume, Refresh                                               bool
 	Via                                                               string
 	AudioDelay, SubDelay                                              float64
 	PickedSubtitle, PickedAudio                                       bool
@@ -36,6 +37,7 @@ type command struct {
 	Save, Metered                                                     bool
 }
 type playback struct {
+	LocalStart                                   bool
 	Video                                        *track `json:",omitempty"`
 	Bitrate                                      int64
 	Chapters                                     []chapter
@@ -199,6 +201,22 @@ func dispatch(q command) (any, error) {
 		return c.sourceTracks(q)
 	case "detail":
 		return c.detail(q.ID)
+	case "hide-resume", "mark-played":
+		if q.ID == "" {
+			return false, errors.New("缺少影片 ID")
+		}
+		path := "/Items/" + url.PathEscape(q.ID) + "/HideFromResume?Hide=true"
+		if q.Op == "mark-played" {
+			path = "/PlayedItems/" + url.PathEscape(q.ID)
+		}
+		err := c.request(c.ctx, c.path()+path, nil, nil, "POST")
+		if err == nil {
+			c.pages.reset()
+		}
+		if err == nil && q.Op == "mark-played" {
+			c.clearPending(q.ID)
+		}
+		return err == nil, err
 	case "favorite":
 		method := "POST"
 		if q.Offset == 0 {
@@ -271,135 +289,190 @@ func (c *client) play(q command) (any, error) {
 	}
 	pre := make(chan loaded, 1)
 	go func() { v, used := preferences(c, series, prefs.QuotaGiB); pre <- loaded{v, used} }()
-	var data info
-	if err := c.call(context.Background(), "/Items/"+url.PathEscape(q.ID)+"/PlaybackInfo", params, &data); err != nil {
-		return nil, err
+	var grant playGrant
+	var d disk
+	var idx videoIndex
+	var cached bool
+	if h := c.replayHint(q); h != nil && prefs.mode() != "memory" {
+		key := videoKey(c, q, h.src)
+		retireCancelled(key)
+		if st, e := os.Lstat(filepath.Join(dir, videoFolder, key+".lpvideo")); e == nil && st.Mode().IsRegular() {
+			d = prefs.openCache(dir, key)
+		}
+		if d.store != nil {
+			idx, cached = d.loadIndex()
+			cached = cached && d.through(0, min(4096, idx.Size), idx.Size) > 0
+		}
+		if cached {
+			grant.replayHint = *h
+		} else {
+			d.close()
+		}
+	}
+	if !cached {
+		grant, err = c.authorizePlay(c.ctx, q, params)
+		if err != nil {
+			if q.FastResume {
+				c.setReplay(q, nil)
+			}
+			return nil, err
+		}
 	}
 	ms := time.Since(start).Milliseconds()
-	for _, src := range data.MediaSources {
-		if q.Source != "" && src.Id != q.Source {
-			continue
-		}
-		if src.DirectStreamUrl == "" {
-			args := url.Values{"Static": {"true"}, "MediaSourceId": {src.Id}, "PlaySessionId": {data.PlaySessionId}, "DeviceId": {c.device}, "StartTimeTicks": {strconv.FormatInt(q.Position, 10)}}
-			src.DirectStreamUrl = "/emby/Videos/" + url.PathEscape(q.ID) + "/stream?" + args.Encode()
-		}
-		target, err := c.resolveURL(src.DirectStreamUrl, true)
-		if err != nil {
-			return nil, err
-		}
-		key := videoKey(c, q, src)
-		restore := time.Now()
+	src := grant.src
+	key := videoKey(c, q, src)
+	restore := time.Now()
+	if !cached {
 		retireCancelled(key)
-		d := prefs.openCache(dir, key)
-		ctx, cancel := context.WithCancel(context.Background())
-		s := &stream{cacheKey: key, log: newPlayLog(c, q, src.Id), ctx: ctx, cancel: cancel, cache: d, prefs: prefs, bitrate: src.Bitrate, sizeHint: src.Size, c: c, start: time.Now(), original: target, resume: q.Position > 0, stats: metrics{InfoMs: ms}}
-		p := playback{AutoNext: prefs.AutoNext, Intro: prefs.Intro, Credits: prefs.Credits, dir: dir, Speed: prefs.Speed, Jump: prefs.Jump, Software: prefs.Software, Fullscreen: prefs.Fullscreen, Key: seq.Add(1), item: q.ID, source: src.Id, session: data.PlaySessionId, Container: src.Container, Duration: src.RunTimeTicks, subs: map[int]track{}, mu: &sync.Mutex{}}
-		if p.Duration == 0 {
-			p.Duration = q.Duration
-		}
-		fallback := c.lastDetail.get(q.ID, src.Id)
-		p.SDR, p.AutoDolbySW = prefs.SDR, !prefs.DisableDolbySW
-		p.DolbyVision = hasDolbyVision(src.MediaStreams) || hasDolbyVision(fallback)
-		// Software is the user's explicit preference. The platform player
-		// selects a decoder after inspecting the actual Dolby Vision profile.
-		p.Bitrate = src.Bitrate
-		src.MediaStreams = mergeTracks(src.MediaStreams, fallback)
-		prior := <-pre
-		p.series, p.remembered, p.MonthProxy = series, prior.options, prior.used
-		p.AudioDelay, p.SubDelay = prior.options.AudioDelay, prior.options.SubDelay
-		p.SleepMinutes, p.EpisodeLimit, p.QuotaGiB, p.Keys = prefs.SleepMinutes, prefs.EpisodeLimit, prefs.QuotaGiB, prefs.Keys
-		p.AutoIntro, p.AutoCredits = prefs.AutoIntro, prefs.AutoCredits
-		detail := q.Chapters
-		if len(data.Chapters) > 0 && (src.ItemId == "" || src.ItemId == q.ID) {
-			detail = playbackChapters(source{Chapters: data.Chapters}, detail)
-		}
-		p.Chapters = playbackChapters(src, detail)
-		p.ChapterItemID = src.ItemId
-		if p.ChapterItemID == "" {
-			p.ChapterItemID = q.ID
-		}
-		p.Lanes = s.choices()
-		if q.Audio == nil {
-			q.Audio = prior.options.Audio.match(src.MediaStreams, "audio")
-		}
-		if q.Subtitle == nil {
-			q.Subtitle = prior.options.Subtitle.match(src.MediaStreams, "subtitle")
-		}
-		p.AutoSubtitle = autoSubtitle(src)
-		if q.Subtitle == nil {
-			q.Subtitle = p.AutoSubtitle
-		}
-		if q.Audio == nil {
-			q.Audio = src.DefaultAudioStreamIndex
-		}
-		for _, tr := range src.MediaStreams {
-			if p.Video == nil && strings.EqualFold(tr.Type, "video") {
-				v := tr
-				v.DeliveryUrl = ""
-				p.Video = &v
-			}
-			if strings.EqualFold(tr.Type, "subtitle") || strings.EqualFold(tr.Type, "audio") {
-				label := tr
-				label.DeliveryUrl = ""
-				p.Tracks = append(p.Tracks, label)
-			}
-			switch strings.ToLower(tr.Type) {
-			case "audio":
-				p.AudioTracks = append(p.AudioTracks, tr.Index)
-				if q.Audio != nil && *q.Audio == tr.Index {
-					p.Audio = len(p.AudioTracks)
-				}
-			case "subtitle":
-				if tr.IsExternal {
-					p.subs[tr.Index] = tr
-					if q.Subtitle != nil && tr.Index == *q.Subtitle {
-						p.Subtitle = -2
-					}
-				} else {
-					p.SubTracks = append(p.SubTracks, tr.Index)
-					if q.Subtitle != nil && *q.Subtitle == tr.Index {
-						p.Subtitle = len(p.SubTracks)
-					}
-				}
-			}
-		}
-		if q.Subtitle != nil && *q.Subtitle < 0 {
-			p.Subtitle = -1
-		}
-		p.ChosenAudio, p.ChosenSubtitle = q.Audio, q.Subtitle
-		if platformCache == "" {
-			if f, e := os.CreateTemp("", "lp-preview-*.bgra"); e == nil {
-				f.Close()
-				p.Preview = f.Name()
-				p.temp = append(p.temp, p.Preview)
-			}
-			if f, e := os.CreateTemp("", "lp-chapter-*.bgra"); e == nil {
-				f.Close()
-				p.ChapterPreview = f.Name()
-				p.temp = append(p.temp, p.ChapterPreview)
-			}
-		}
-		s.session = p
-		s.policy.direct = nodeRoute(src.MediaStationRoute)
-		s.restoreVideo(src)
-		s.cacheStatus()
-		s.stats.CacheMs = time.Since(restore).Milliseconds()
-		// The first GET provides both the real file size and useful bytes.
-		buf := [1]byte{}
-		if _, err = s.readAt(buf[:], 0); err != nil {
-			s.close()
-			return nil, err
-		}
-		p.Size = s.size
-		p.Plan = s.stats.Plan
-		live.Store(p.Key, s)
-		return p, nil
+		d = prefs.openCache(dir, key)
 	}
-	return nil, errors.New("选中的版本不存在或不可播放")
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &stream{cacheKey: key, log: newPlayLog(c, q, src.Id), ctx: ctx, cancel: cancel, cache: d, prefs: prefs, bitrate: src.Bitrate, sizeHint: src.Size, c: c, start: time.Now(), original: grant.target, resume: q.Position > 0, stats: metrics{InfoMs: ms}}
+	p := playback{AutoNext: prefs.AutoNext, Intro: prefs.Intro, Credits: prefs.Credits, dir: dir, Speed: prefs.Speed, Jump: prefs.Jump, Software: prefs.Software, Fullscreen: prefs.Fullscreen, Key: seq.Add(1), item: q.ID, source: src.Id, session: grant.session, Container: src.Container, Duration: src.RunTimeTicks, subs: map[int]track{}, mu: &sync.Mutex{}}
+	if p.Duration == 0 {
+		p.Duration = q.Duration
+	}
+	fallback := c.lastDetail.get(q.ID, src.Id)
+	p.SDR, p.AutoDolbySW = prefs.SDR, !prefs.DisableDolbySW
+	p.DolbyVision = hasDolbyVision(src.MediaStreams) || hasDolbyVision(fallback)
+	// Software is the user's explicit preference. The platform player
+	// selects a decoder after inspecting the actual Dolby Vision profile.
+	p.Bitrate = src.Bitrate
+	src.MediaStreams = mergeTracks(src.MediaStreams, fallback)
+	prior := <-pre
+	p.series, p.remembered, p.MonthProxy = series, prior.options, prior.used
+	p.AudioDelay, p.SubDelay = prior.options.AudioDelay, prior.options.SubDelay
+	p.SleepMinutes, p.EpisodeLimit, p.QuotaGiB, p.Keys = prefs.SleepMinutes, prefs.EpisodeLimit, prefs.QuotaGiB, prefs.Keys
+	p.AutoIntro, p.AutoCredits = prefs.AutoIntro, prefs.AutoCredits
+	detail := q.Chapters
+	if len(grant.chapters) > 0 && (src.ItemId == "" || src.ItemId == q.ID) {
+		detail = playbackChapters(source{Chapters: grant.chapters}, detail)
+	}
+	p.Chapters = playbackChapters(src, detail)
+	p.ChapterItemID = src.ItemId
+	if p.ChapterItemID == "" {
+		p.ChapterItemID = q.ID
+	}
+	p.Lanes = s.choices()
+	if q.Audio == nil {
+		q.Audio = prior.options.Audio.match(src.MediaStreams, "audio")
+	}
+	if q.Subtitle == nil {
+		q.Subtitle = prior.options.Subtitle.match(src.MediaStreams, "subtitle")
+	}
+	p.AutoSubtitle = autoSubtitle(src)
+	if q.Subtitle == nil {
+		q.Subtitle = p.AutoSubtitle
+	}
+	if q.Audio == nil {
+		q.Audio = src.DefaultAudioStreamIndex
+	}
+	for _, tr := range src.MediaStreams {
+		if p.Video == nil && strings.EqualFold(tr.Type, "video") {
+			v := tr
+			v.DeliveryUrl = ""
+			p.Video = &v
+		}
+		if strings.EqualFold(tr.Type, "subtitle") || strings.EqualFold(tr.Type, "audio") {
+			label := tr
+			label.DeliveryUrl = ""
+			p.Tracks = append(p.Tracks, label)
+		}
+		switch strings.ToLower(tr.Type) {
+		case "audio":
+			p.AudioTracks = append(p.AudioTracks, tr.Index)
+			if q.Audio != nil && *q.Audio == tr.Index {
+				p.Audio = len(p.AudioTracks)
+			}
+		case "subtitle":
+			if tr.IsExternal {
+				p.subs[tr.Index] = tr
+				if q.Subtitle != nil && tr.Index == *q.Subtitle {
+					p.Subtitle = -2
+				}
+			} else {
+				p.SubTracks = append(p.SubTracks, tr.Index)
+				if q.Subtitle != nil && *q.Subtitle == tr.Index {
+					p.Subtitle = len(p.SubTracks)
+				}
+			}
+		}
+	}
+	if q.Subtitle != nil && *q.Subtitle < 0 {
+		p.Subtitle = -1
+	}
+	p.ChosenAudio, p.ChosenSubtitle = q.Audio, q.Subtitle
+	if platformCache == "" {
+		if f, e := os.CreateTemp("", "lp-preview-*.bgra"); e == nil {
+			f.Close()
+			p.Preview = f.Name()
+			p.temp = append(p.temp, p.Preview)
+		}
+		if f, e := os.CreateTemp("", "lp-chapter-*.bgra"); e == nil {
+			f.Close()
+			p.ChapterPreview = f.Name()
+			p.temp = append(p.temp, p.ChapterPreview)
+		}
+	}
+	s.session = p
+	s.policy.direct = nodeRoute(src.MediaStationRoute)
+	if cached {
+		s.check = &resumeCheck{done: make(chan struct{})}
+		s.restoreIndex(src, idx, true, true)
+	} else if q.FastResume && q.Position > 0 && d.store != nil {
+		idx, ok := s.cache.loadIndex()
+		s.restoreIndex(src, idx, ok, true)
+	} else {
+		s.restoreVideo(src)
+	}
+	s.cacheStatus()
+	s.stats.CacheMs = time.Since(restore).Milliseconds()
+	// The first GET provides both the real file size and useful bytes.
+	buf := [1]byte{}
+	if cached {
+		// Never fall through to an uninitialized network target if storage fails.
+		s.diskMu.Lock()
+		n, e := s.readCache(0, buf[:])
+		s.diskMu.Unlock()
+		if e != nil || n != 1 {
+			s.close()
+			c.setReplay(q, nil)
+			return nil, errors.New("无法读取缓存文件头，请重试")
+		}
+		s.stats.Cached += int64(n)
+		s.cursor = int64(n)
+	} else if _, err = s.readAt(buf[:], 0); err != nil {
+		s.close()
+		return nil, err
+	}
+	p.Size = s.size
+	p.Plan = s.stats.Plan
+	p.LocalStart = s.stats.Reused > 0
+	if s.check != nil {
+		s.beginCheck(q, params, grant)
+	} else if q.FastResume && d.store != nil && grant.target != nil && c.loginID != 0 {
+		c.setReplay(q, &grant.replayHint)
+	}
+	live.Store(p.Key, s)
+	return p, nil
 }
 func (s *stream) report(q command) error {
+	if err := s.awaitCheck(); err != nil {
+		// Exit before the server answered. Keep a private bookmark, never
+		// invent a play session or post the unverified position upstream.
+		if q.Event == "Stopped" && q.Position > 0 && !q.Completed && s.ctx.Err() != nil &&
+			s.c.ctx.Err() == nil && !s.snapshot().Rejected {
+			if s.saveHistory(q) == nil && s.setSyncResult(true) == nil {
+				s.c.pages.reset()
+				return errors.New("进度已存本机，退出时尚未完成播放校验")
+			}
+		}
+		return err
+	}
 	p := s.session
+	if s.check != nil {
+		p.session = s.check.grant.session
+	}
 	body := map[string]any{"ItemId": p.item, "MediaSourceId": p.source, "PlaySessionId": p.session, "PlayMethod": "DirectPlay", "PositionTicks": q.Position, "RunTimeTicks": q.Duration, "IsPaused": q.Paused, "CanSeek": true, "EventName": q.Event}
 	if q.Audio != nil {
 		body["AudioStreamIndex"] = *q.Audio
@@ -419,7 +492,15 @@ func (s *stream) report(q command) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	saved := s.saveHistory(q)
-	if err := s.c.call(ctx, path, body, nil); err != nil {
+	err := s.c.call(ctx, path, body, nil)
+	if q.Event == "Stopped" && saved == nil {
+		saved = s.setSyncResult(err != nil && !q.Completed)
+		s.c.pages.reset()
+	}
+	if err != nil {
+		if saved == nil && q.Event == "Stopped" && !q.Completed {
+			return fmt.Errorf("进度已存本机，未同步到服务器 · %w", err)
+		}
 		return err
 	}
 	if saved != nil {
@@ -428,7 +509,10 @@ func (s *stream) report(q command) error {
 	return nil
 }
 func (s *stream) external(index int) (any, error) {
-	tr, ok := s.session.subs[index]
+	if err := s.awaitCheck(); err != nil {
+		return nil, err
+	}
+	tr, ok := s.checkedSubtitle(index)
 	if !ok {
 		return nil, errors.New("未找到外挂字幕")
 	}

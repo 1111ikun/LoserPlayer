@@ -31,6 +31,7 @@ func (t *transfer) close() {
 }
 
 type metrics struct {
+	Checking, Rejected                                                   bool
 	Selected                                                             int
 	CacheMs, WaitMs                                                      int64
 	Plan                                                                 cachePlan
@@ -43,6 +44,8 @@ type metrics struct {
 	ReadPolicy, LastRange, LastMode, Problem                             string
 }
 type stream struct {
+	check             *resumeCheck
+	discard           bool
 	entryRoute        string
 	versionRoute      *networkPair
 	lane              playbackLane
@@ -114,8 +117,12 @@ func (s *stream) finish() metrics {
 		s.active, s.tail = nil, nil
 		s.lane.close()
 		s.diskMu.Lock()
-		s.cache.persist(s.size, s.tag, s.modified)
-		s.rememberVersion()
+		if s.discard && s.cache.store != nil {
+			s.cache.store.saved = false
+		} else {
+			s.cache.persist(s.size, s.tag, s.modified)
+			s.rememberVersion()
+		}
 		s.cache.close()
 		s.diskMu.Unlock()
 	}
@@ -504,9 +511,12 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 		}
 		expected = min(expected, total)
 		tag := resp.Header.Get("ETag")
-		if s.size != 0 && (s.size != total || s.tag != "" && s.tag != tag || s.modified != "" && s.modified != resp.Header.Get("Last-Modified")) {
+		exact := s.check != nil && s.check.prefix != nil && start == 0
+		tagChanged := (exact || s.tag != "") && s.tag != tag
+		modifiedChanged := (exact || s.modified != "") && s.modified != resp.Header.Get("Last-Modified")
+		if s.size != 0 && (s.size != total || tagChanged || modifiedChanged) {
 			closeResp()
-			return nil, errors.New("文件版本已变化，请重新播放")
+			return nil, errVersionChanged
 		}
 		// A matching 206 from the same route revalidates the cached version.
 		// Local reads do not extend its lifetime.

@@ -44,10 +44,12 @@ fn time(seconds: f64) -> String {
 }
 fn position(item: &Value) -> i64 {
     let data = &item["UserData"];
-    if data["Played"] == true {
+    let length = num(item, "RunTimeTicks");
+    let ticks = num(data, "PlaybackPositionTicks").max(0);
+    if data["Played"] == true || (length > 0 && ticks >= length) {
         0
     } else {
-        num(data, "PlaybackPositionTicks").max(0)
+        ticks
     }
 }
 
@@ -232,12 +234,28 @@ fn load_continue(ui: &WindowUI) {
     let next = refresh.fetch_add(1, Ordering::Relaxed) + 1;
     let ticket = gen.load(Ordering::Relaxed);
     thread::spawn(move || {
-        let res = net::request(json!({"op":"browse","kind":"home-resume","loginID":login}));
+        let res = net::request(
+            json!({"op":"browse","kind":"home-resume","refresh":true,"loginID":login}),
+        );
         let _ = weak.upgrade_in_event_loop(move |w| {
             if gen.load(Ordering::Relaxed) != ticket || refresh.load(Ordering::Relaxed) != next {
                 return;
             }
-            let Ok(v) = res else { return };
+            let v = match res {
+                Ok(data) => data,
+                Err(error) => {
+                    if error.contains("登录")
+                        || error.contains("HTTP 403")
+                        || error.contains("HTTP 401")
+                    {
+                        w.set_continuing(ModelRc::default());
+                        state(|s| s.continuing.clear());
+                    }
+                    w.set_continue_issue(true);
+                    return;
+                }
+            };
+            w.set_continue_issue(false);
             let items: Vec<_> = v["Items"]
                 .as_array()
                 .into_iter()
@@ -248,7 +266,12 @@ fn load_continue(ui: &WindowUI) {
                 .collect();
             let previous = w.get_continuing().row_count();
             let y = w.get_scroll();
-            w.set_shelf_pos(0);
+            let selected = w.get_resume_index();
+            let focused = state(|s| s.continuing.get(selected as usize).map(|it| text(it, "Id")));
+            let anchor = focused.and_then(|id| items.iter().position(|it| it["Id"] == id));
+            w.set_resume_index(anchor.map_or(-1, |i| i as i32));
+            w.set_shelf_pos(w.get_shelf_pos().min((items.len() as i32 - 1).max(0)));
+            w.set_resume_menu(-1);
             w.set_continuing(
                 Rc::new(VecModel::from(items.iter().map(card).collect::<Vec<_>>())).into(),
             );
@@ -267,6 +290,9 @@ fn home(ui: &WindowUI, p: Page, mode: &str) {
     if !ui.get_playing() {
         detail::reset(ui)
     }
+    ui.set_continue_issue(false);
+    ui.set_resume_menu(-1);
+    ui.set_resume_index(-1);
     ui.set_continuing(ModelRc::default());
     ui.set_shelves(ModelRc::default());
     ui.set_cards(ModelRc::default());
@@ -662,8 +688,8 @@ fn set_tracks(ui: &WindowUI, index: i32) {
     });
 }
 
-fn select(ui: &WindowUI, index: usize, resume: bool) {
-    if ui.get_busy() {
+fn select(ui: &WindowUI, index: usize, resume: bool, autoplay: bool) {
+    if ui.get_busy() || (autoplay && ui.get_playing()) {
         return;
     }
     let Some((it, page)) = state(|s| {
@@ -675,7 +701,7 @@ fn select(ui: &WindowUI, index: usize, resume: bool) {
     if !ui.get_playing() {
         state(|s| s.parents.clear());
     }
-    open_item(ui, it, page);
+    open_detail(ui, it, page, autoplay);
 }
 fn open_item(ui: &WindowUI, it: Value, page: Page) {
     open_detail(ui, it, page, false)
@@ -777,6 +803,7 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         w.set_status("没有可播放的媒体源".into());
         return;
     };
+    let single_source = srcs.len() == 1;
     let names = srcs
         .iter()
         .enumerate()
@@ -789,6 +816,15 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
             }
         })
         .collect();
+    let local = num(&detail, "LocalPositionTicks");
+    w.set_local_resume(
+        if local > 0 {
+            time(local as f64 / 1e7)
+        } else {
+            String::new()
+        }
+        .into(),
+    );
     let resume = position(&detail);
     w.set_resume(
         if resume > 0 {
@@ -822,7 +858,7 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         w.set_queued_play(false);
     } else {
         w.set_drawer(true);
-        if autoplay || w.get_queued_play() {
+        if single_source && local <= 0 && (autoplay || w.get_queued_play()) {
             launch(w, resume > 0);
         }
     }
@@ -968,6 +1004,8 @@ fn store_progress(ui: &WindowUI, last: Option<&Sample>) {
             };
             state.detail["UserData"]["PlaybackPositionTicks"] = json!((pos * 1e7) as i64);
             state.detail["UserData"]["Played"] = json!(s.duration > 1. && s.pos >= s.duration - 1.);
+            ui.set_local_resume("".into());
+            state.detail["LocalPositionTicks"] = json!(0);
             ui.set_resume(if pos > 0. { time(pos) } else { String::new() }.into());
         }
     });
@@ -991,6 +1029,9 @@ fn chapters_for_source(item: &Value, source: &Value) -> Value {
     item["Chapters"].clone()
 }
 fn launch(ui: &WindowUI, resume: bool) {
+    launch_at(ui, resume, false)
+}
+fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
     if ui.get_playing() || ui.get_busy() || !ui.get_can_play() {
         return;
     }
@@ -1017,7 +1058,7 @@ fn launch(ui: &WindowUI, resume: bool) {
         } else {
             String::new()
         };
-        json!({"op":"play","loginID":s.login,"series":series,"series_name":d["SeriesName"],"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if resume{position(d)}else{0},
+        json!({"op":"play","loginID":s.login,"series":series,"series_name":d["SeriesName"],"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
             "title":ui.get_selection().to_string(),"audio":audio,"subtitle":sub,"duration":num(d,"RunTimeTicks")})
     });
     ui.set_playing(true);
@@ -1137,7 +1178,27 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let w = ui.as_weak();
     ui.on_nav(move |kind| navigate(&w.unwrap(), kind.as_str()));
     let w = ui.as_weak();
-    ui.on_select_card(move |idx, from_resume| select(&w.unwrap(), idx as usize, from_resume));
+    ui.on_select_card(move |idx, from_resume| {
+        select(&w.unwrap(), idx as usize, from_resume, false)
+    });
+    let w = ui.as_weak();
+    ui.on_resume_now(move |i| select(&w.unwrap(), i as usize, true, true));
+    let w = ui.as_weak();
+    ui.on_retry_continue(move || load_continue(&w.unwrap()));
+    let w = ui.as_weak();
+    ui.on_change_resume(move |i, played| {
+        let ui = w.unwrap();
+        if ui.get_busy() {
+            return;
+        }
+        let Some(id) = state(|s| s.continuing.get(i as usize).map(|it| text(it, "Id"))) else {
+            return;
+        };
+        let op = if played { "mark-played" } else { "hide-resume" };
+        dispatch(&ui, json!({"op":op,"id":id}), move |ui, _| {
+            load_continue(ui)
+        });
+    });
     let w = ui.as_weak();
     ui.on_slide_to(move |idx| art::slide(&w.unwrap(), idx));
     let w = ui.as_weak();
@@ -1170,6 +1231,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             })
         }
     });
+    let w = ui.as_weak();
+    ui.on_local_play(move || launch_at(&w.unwrap(), true, true));
     let w = ui.as_weak();
     ui.on_play(move |resume| launch(&w.unwrap(), resume));
     let w = ui.as_weak();

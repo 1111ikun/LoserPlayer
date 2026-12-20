@@ -9,21 +9,30 @@ import androidx.compose.foundation.lazy.layout.NestedPrefetchScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Shader
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlin.math.roundToInt
+
 
 // The remote moves focus before scrolling starts. Give Compose idle frames to
 // measure the adjacent shelves even when no touch scroll has taken place.
@@ -48,14 +57,14 @@ private class TvPrefetch:LazyListPrefetchStrategy {
 @Composable internal fun Modifier.tvCard(item:Json,click:()->Unit):Modifier {
     var focused by remember(item){mutableStateOf(false)}
     val scope=rememberCoroutineScope()
-    var warm by remember(item){mutableStateOf<Job?>(null)}
-    DisposableEffect(item){onDispose{warm?.cancel()}}
+    val warm=remember(item){mutableStateOf<Job?>(null)}
+    DisposableEffect(item){onDispose{warm.value?.cancel()}}
     return onFocusChanged{state->
         if(focused!=state.isFocused){
             focused=state.isFocused
-            warm?.cancel()
+            warm.value?.cancel()
             if(focused && (item.s("Type")=="Movie" || item.s("Type")=="Episode")){
-                warm=scope.launch{delay(420);runCatching{Api.call("warm-detail","ID" to item.s("Id"))}}
+                warm.value=scope.launch{delay(420);runCatching{Api.call("warm-detail","ID" to item.s("Id"))}}
             }
         }
     }.drawWithContent{
@@ -69,36 +78,70 @@ private class TvPrefetch:LazyListPrefetchStrategy {
     }.clickable(interactionSource=null,indication=null,onClick=click)
 }
 
-// A completed poster invalidates its draw pass only. The image and placeholder
-// have the same dimensions throughout focus search and scrolling.
-@Composable internal fun TvPoster(req:Api.ArtRequest?,name:String,modifier:Modifier){
-    var image by remember(req){mutableStateOf(req?.let{Api.cached(it)}?.asImageBitmap())}
-    LaunchedEffect(req){
-        if(req!=null && image==null){
-            val bitmap=runCatching{Api.poster(req)}.getOrNull()
-            ensureActive()
-            image=bitmap?.asImageBitmap()
+// Rasterize the fixed TV shelf size during decoding. Retain only this small
+// bitmap in the shared size-bounded LRU, never an additional copy per shelf.
+internal fun tvThumbnail(art:Bitmap,density:Float):Bitmap {
+    val width=(137*density+.5f).toInt().coerceIn(1,480)
+    val height=(width/.68f+.5f).toInt()
+    val out=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+    val scale=maxOf(width.toFloat()/art.width,height.toFloat()/art.height)
+    val brush=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{
+        shader=BitmapShader(art,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP).apply{
+            setLocalMatrix(Matrix().apply{
+                setScale(scale,scale)
+                postTranslate((width-art.width*scale)/2,(height-art.height*scale)/2)
+            })
         }
     }
-    Canvas(modifier.semantics{contentDescription=name}){
-        val art=image
-        if(art==null){drawRect(Panel);return@Canvas}
-        if(size.minDimension<=0f)return@Canvas
-        val scale=maxOf(size.width/art.width,size.height/art.height)
-        val w=(size.width/scale).roundToInt().coerceIn(1,art.width)
-        val h=(size.height/scale).roundToInt().coerceIn(1,art.height)
-        drawImage(art,srcOffset=IntOffset((art.width-w)/2,(art.height-h)/2),srcSize=IntSize(w,h),
-            dstSize=IntSize(size.width.roundToInt(),size.height.roundToInt()))
-    }
+    val radius=width*11f/137f
+    android.graphics.Canvas(out).drawRoundRect(0f,0f,width.toFloat(),height.toFloat(),radius,radius,brush)
+    return out
 }
 
-@Composable internal fun TvRow(items:List<Json>,width:Dp,library:Boolean=false,card:@Composable (Json,Modifier)->Unit){
+
+@Composable internal fun TvPoster(req:Api.ArtRequest?,name:String,modifier:Modifier,corner:Dp=0.dp){
+    val initial=remember(req){req?.let{Api.cached(it)}}
+    val image=remember(req){mutableStateOf(initial)}
+    if(req!=null && initial==null)LaunchedEffect(req){
+        val bitmap=runCatching{Api.poster(req)}.getOrNull()
+        ensureActive()
+        image.value=bitmap
+    }
+    Spacer(modifier.semantics{contentDescription=name}.drawWithCache{
+        val art=image.value
+        val radius=corner.toPx()
+        val prepared=req?.card==true && art!=null
+        val bounds=android.graphics.RectF(0f,0f,size.width,size.height)
+        val brush=if(prepared || art==null)null else Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply{
+            val scale=maxOf(size.width/art.width,size.height/art.height)
+            shader=BitmapShader(art,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP).apply{
+                setLocalMatrix(Matrix().apply{
+                    setScale(scale,scale)
+                    postTranslate((size.width-art.width*scale)/2,(size.height-art.height*scale)/2)
+                })
+            }
+        }
+        onDrawBehind{
+            if(prepared)drawContext.canvas.nativeCanvas.drawBitmap(art,null,bounds,null)
+            else if(brush==null)drawRoundRect(Panel,cornerRadius=CornerRadius(radius))
+            else drawContext.canvas.nativeCanvas.drawRoundRect(0f,0f,size.width,size.height,radius,radius,brush)
+        }
+    })
+}
+
+@Composable internal fun TvRow(items:List<Json>,width:Dp,library:Boolean=false,more:(()->Unit)?=null,card:@Composable (Json,Modifier)->Unit){
     val inset=if(library)Inset else Inset-4.dp
     val gap=if(library)12.dp else 6.dp
     val fit=((LocalConfiguration.current.screenWidthDp.dp-2*inset+gap)/(width+gap)).toInt().coerceIn(1,9)
-    if(items.size<=fit){
-        Row(Modifier.padding(horizontal=inset),horizontalArrangement=Arrangement.spacedBy(gap)){
+    @Composable fun moreCard(){
+        if(more!=null)Box(Modifier.width(width).aspectRatio(1.78f).action(run=more),contentAlignment=androidx.compose.ui.Alignment.Center){
+            Hint("查看全部  ›")
+        }
+    }
+    if(items.size+(if(more!=null)1 else 0)<=fit){
+        Row(Modifier.padding(horizontal=inset).focusGroup(),horizontalArrangement=Arrangement.spacedBy(gap)){
             items.forEach{card(it,Modifier.width(width))}
+            moreCard()
         }
         return
     }
@@ -112,7 +155,14 @@ private class TvPrefetch:LazyListPrefetchStrategy {
         itemsIndexed(items,key={i,_->ids[i]},contentType={_,_->if(library)"view" else "card"}){_,item->
             card(item,Modifier.width(width))
         }
+        if(more!=null)item{moreCard()}
     }
+}
+
+// Keep the skeleton and a two-line shelf the same height. D-pad navigation
+// must not change the position of every row below one arriving response.
+@Composable internal fun tvPosterRowHeight()=with(LocalDensity.current){
+    137.dp/.68f + 23.dp + 24.sp.toDp() + 38.sp.toDp()
 }
 
 private class TvSection(library:Json){
@@ -121,17 +171,22 @@ private class TvSection(library:Json){
     var items by mutableStateOf<List<Json>?>(null)
 }
 
-@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String){
-    val sections=remember(libs,r.refresh){libs.distinctBy{it.s("Id")}.take(14).map{TvSection(it)}}
+@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,retry:()->Unit){
+    val sections=remember(libs.map{it.s("Id") to it.s("Name")}){libs.distinctBy{it.s("Id")}.take(14).map{TvSection(it)}}
     val state=rememberLazyListState(prefetchStrategy=remember{TvPrefetch()})
     val banners=remember(latest){latest.take(6)}
     val cards=((LocalConfiguration.current.screenWidthDp-56)/151+1).coerceIn(3,10)
-    val first=(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
+    val first=(if(resumeError.isNotEmpty())1 else 0)+(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
         (if(latest.isEmpty())0 else 1)+(if(libs.isEmpty())0 else 1)+
         (if(error.isEmpty())0 else 1)+(if(loading && latest.isEmpty())1 else 0)
     val artwork=remember{Semaphore(if(Api.tier<=2)1 else 2)}
     suspend fun warm(item:Json,wide:Boolean){
-        artwork.withPermit{currentCoroutineContext().ensureActive();runCatching{Api.poster(item,wide)}}
+        artwork.withPermit{
+            withContext(Dispatchers.Default){
+                ensureActive()
+                runCatching{Api.tvPosterRequest(item,wide)?.let{Api.poster(it)}}
+            }
+        }
     }
     LaunchedEffect(latest,libs,cards){
         delay(180)
@@ -142,19 +197,22 @@ private class TvSection(library:Json){
     // own state, so arriving data cannot invalidate already visible shelves.
     val requests=remember(sections){Semaphore(2)}
     val firstRow by rememberUpdatedState(first)
-    LaunchedEffect(state,sections,cards){
+    LaunchedEffect(state,sections,cards,r.refresh){
         val requested=mutableSetOf<String>()
         snapshotFlow{(state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0)-firstRow}.collect{last->
             val through=(last+2).coerceAtMost(sections.lastIndex)
             for(i in maxOf(0,through-4)..through){
                 val section=sections[i]
-                if(section.items!=null || !requested.add(section.id))continue
+                if(!requested.add(section.id))continue
                 launch{
                     val items=requests.withPermit{
                         ensureActive()
-                        runCatching{Api.browse("shelf",section.id).list("Items")}.getOrDefault(emptyList())
+                        runCatching{Api.browse("shelf",section.id).list("Items")}.getOrElse{section.items.orEmpty()}
                     }
                     ensureActive()
+                    // Delay structural remeasure until the D-pad scroll settles if we have a row.
+                    if(section.items!=null && state.isScrollInProgress)
+                        snapshotFlow{state.isScrollInProgress}.first{!it}
                     section.items=items
                     items.take(cards).forEach{launch{warm(it,false)}}
                 }
@@ -164,14 +222,15 @@ private class TvSection(library:Json){
     LazyColumn(Modifier.fillMaxSize(),state=state,verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(bottom=22.dp)){
         if(loading && latest.isEmpty())item("loading","loading"){Box(Modifier.padding(Inset)){androidx.compose.material3.CircularProgressIndicator()}}
         if(error.isNotEmpty())item("error","error"){Column(Modifier.padding(horizontal=Inset)){Notice(error);Pill("重试"){r.refresh++}}}
-        if(banners.isNotEmpty())item("hero","hero"){HomeBanner(r,banners)}
+        if(banners.isNotEmpty())item("hero","hero"){HomeBanner(r,banners,resumeError.isNotEmpty())}
+        if(resumeError.isNotEmpty())item("resumeError","error"){ResumeError(resumeError,retry,if(resume.isEmpty())Modifier.focusRequester(r.resumeFirst) else Modifier)}
         if(resume.isNotEmpty())item("resume","resume"){Shelf(r,"继续观看",resume,true)}
         if(latest.isNotEmpty())item("latest","shelf"){Shelf(r,"最近添加",latest)}
         if(libs.isNotEmpty())item("libraries","libraries"){TvRow(libs,212.dp,true){it,m->LibraryTile(r,it,m)}}
         items(sections,key={"lib-"+it.id},contentType={"shelf"}){section->
             val rows=section.items
             if(rows==null){
-                Column(Modifier.fillMaxWidth().height(292.dp).padding(horizontal=Inset)){
+                Column(Modifier.fillMaxWidth().height(tvPosterRowHeight()).padding(horizontal=Inset)){
                     Heading(section.label)
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement=Arrangement.spacedBy(14.dp)){

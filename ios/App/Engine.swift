@@ -11,7 +11,11 @@ extension Dictionary where Key == String, Value == Any {
     func object(_ key: String) -> Record { self[key] as? Record ?? [:] }
     func rows(_ key: String = "Items") -> [Record] { self[key] as? [Record] ?? [] }
     var id: String { text("Id") }
-    var position: Int64 { object("UserData").int("PlaybackPositionTicks") }
+    var position: Int64 {
+        let ticks = object("UserData").int("PlaybackPositionTicks")
+        let total = int("RunTimeTicks")
+        return ticks > 0 && (total <= 0 || ticks < total) && !object("UserData").flag("Played") ? ticks : 0
+    }
     var title: String {
         guard text("Type") == "Episode" else { return text("Name") }
         let code = String(format: "S%02ldE%02ld", Int(int("ParentIndexNumber")), Int(int("IndexNumber")))

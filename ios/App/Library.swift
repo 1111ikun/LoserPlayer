@@ -61,14 +61,35 @@ struct Shelf:View {
     let title:String
     let records:[Record]
     var wide = false
+    var resume:((Record)->Void)?
+    var action:((Record,Bool)->Void)?
     var body:some View {
         if !records.isEmpty {
             VStack(alignment:.leading,spacing:12) {
-                Text(title).font(.title3.bold()).padding(.horizontal,17)
+                HStack {
+                    Text(title).font(.title3.bold())
+                    Spacer()
+                    if resume != nil { NavigationLink("查看全部") { GridPage(kind:"resume",name:"继续观看") } }
+                }.padding(.horizontal,17)
                 ScrollView(.horizontal,showsIndicators:false) {
                     LazyHStack(alignment:.top,spacing:12) {
                         ForEach(records.indices,id:\.self) { index in
-                            MediaCard(item:records[index],wide:wide).frame(width:wide ? 197 : 123)
+                            let item = records[index]
+                            MediaCard(item:item,wide:wide).frame(width:wide ? 197 : 123)
+                                .overlay(alignment:.topLeading) {
+                                    if let resume {
+                                        Button { resume(item) } label: {
+                                            Label(clockTime(Double(item.position)/1e7),systemImage:"play.fill")
+                                                .font(.caption.bold()).padding(9).background(.black.opacity(0.8),in:Capsule())
+                                        }.padding(6).accessibilityLabel("续播 "+item.title)
+                                    }
+                                }
+                                .contextMenu {
+                                    if let action {
+                                        Button("从继续观看移除") { action(item,false) }
+                                        Button("标记已看") { action(item,true) }
+                                    }
+                                }
                         }
                     }.padding(.horizontal,17)
                 }.frame(height:wide ? 165 : 237,alignment:.top)
@@ -83,6 +104,14 @@ struct HomePage:View {
     @State private var resume:[Record] = []
     @State private var views:[Record] = []
     @State private var problem = ""
+    @State private var resumeError = ""
+    @State private var request:PlayRequest?
+    @State private var pending:PlayRequest?
+    @State private var versionItem:Record = [:]
+    @State private var choosing = false
+    @State private var starting = false
+    @State private var resumeRequest = UUID()
+    @State private var resumeOwner:Int64 = 0
     @State private var slide = 0
     @State private var busy = false
     var body:some View {
@@ -112,7 +141,17 @@ struct HomePage:View {
                         if latest.count > 1 { withAnimation { slide = (slide+1)%min(6,latest.count) } }
                     }
                 }
-                Shelf(title:"继续观看",records:resume,wide:true)
+                if !resumeError.isEmpty {
+                    HStack {
+                        Text(resumeError).foregroundColor(.orange)
+                        Spacer()
+                        Button("重试") { Task { await refreshResume() } }
+                    }.padding(.horizontal,17)
+                }
+                if starting { ProgressView().frame(maxWidth:.infinity) }
+                Shelf(title:"继续观看",records:resume,wide:true,resume:{ item in
+                    Task { await play(item) }
+                },action:{ item,played in Task { await change(item,played) } })
                 Shelf(title:"最近添加",records:latest)
                 Shelf(title:"媒体库",records:views,wide:true)
                 ForEach(views.indices,id:\.self) { i in LibraryShelf(library:views[i]).id(views[i].id) }
@@ -120,6 +159,68 @@ struct HomePage:View {
         }.background(Color.ink)
         .refreshable { await load() }
         .task(id:account.revision) { await load() }
+        .fullScreenCover(item:$request,onDismiss:{ account.revision += 1 }) {
+            PlaybackScreen(request:$0,login:account.login)
+        }
+        .confirmationDialog("选择播放版本",isPresented:$choosing) {
+            ForEach(versionItem.rows("MediaSources"),id:\.id) { source in
+                Button(source.title.isEmpty ? "原画" : source.title) { begin(versionItem,source) }
+            }
+        }
+        .alert("选择播放位置",isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),presenting:pending) { choice in
+            let local = choice.item.int("LocalPositionTicks")
+            Button("本机  "+clockTime(Double(local)/1e7)) {
+                request = PlayRequest(item:choice.item,source:choice.source,start:local,audio:nil,subtitle:nil)
+            }
+            Button("服务器  "+clockTime(Double(choice.start)/1e7)) { request = choice }
+            Button("取消",role:.cancel) {}
+        } message: { _ in
+            Text("上次退出时未能同步进度。请选择从哪里开始。")
+        }
+    }
+    private func begin(_ item:Record,_ source:Record) {
+        let choice = PlayRequest(item:item,source:source,start:item.position,audio:nil,subtitle:nil)
+        if item.int("LocalPositionTicks") > 0 { pending = choice }
+        else { request = choice }
+    }
+    private func play(_ item:Record) async {
+        guard !starting else { return }
+        let owner = account.login
+        starting = true
+        defer { starting = false }
+        do {
+            var detail = try await Engine.call("detail",["ID":item.id],login:owner)
+            guard owner==account.login else { return }
+            if detail["UserData"] == nil { detail["UserData"] = item["UserData"] }
+            let sources = detail.rows("MediaSources")
+            if sources.count>1 { versionItem = detail; choosing = true }
+            else { begin(detail,sources.first ?? [:]) }
+        } catch { if owner==account.login { resumeError = "无法加载影片，请再次点续播" } }
+    }
+    private func change(_ item:Record,_ played:Bool) async {
+        let owner = account.login
+        do {
+            try await Engine.call(played ? "mark-played" : "hide-resume",["ID":item.id],login:owner)
+            guard owner==account.login else { return }
+            resume.removeAll { $0.id==item.id }
+            await refreshResume()
+        } catch { if owner==account.login { resumeError = "更新失败，请确认服务器支持该操作" } }
+    }
+    private func refreshResume() async {
+        let owner = account.login
+        let ticket = UUID()
+        resumeRequest = ticket
+        if owner != resumeOwner { resume = []; resumeOwner = owner }
+        do {
+            let items = try await Engine.call("browse",["Kind":"home-resume","Refresh":true],login:owner).rows()
+            guard account.login==owner, resumeRequest==ticket, !Task.isCancelled else { return }
+            resume = items.filter { !$0.object("UserData").flag("Played") }
+            resumeError = ""
+        } catch {
+            guard account.login==owner, resumeRequest==ticket, !Task.isCancelled else { return }
+            if ["登录","HTTP 401","HTTP 403"].contains(where:{error.localizedDescription.contains($0)}) { resume = [] }
+            resumeError = resume.isEmpty ? "继续观看加载失败" : "继续观看更新失败，显示上次记录"
+        }
     }
     private func load() async {
         guard !busy else { return }
@@ -127,8 +228,9 @@ struct HomePage:View {
         problem = ""
         defer { busy = false }
         let owner = account.login
+        async let resumed:Void = refreshResume()
         await withTaskGroup(of:(String,[Record],String).self) { group in
-            for kind in ["home-resume","latest","views","preview"] {
+            for kind in ["latest","views","preview"] {
                 group.addTask {
                     do {
                         let data = try await Engine.call(kind=="preview" ? "preview" : "browse",["Kind":kind],login:owner)
@@ -139,13 +241,13 @@ struct HomePage:View {
             for await (kind,items,message) in group {
                 guard !Task.isCancelled, account.login == owner else { return }
                 switch kind {
-                case "home-resume": resume = items
                 case "views": views = items
                 case "latest": latest = items; problem = message; slide = 0
                 default: if latest.isEmpty { latest = items }
                 }
             }
         }
+        await resumed
     }
 }
 
@@ -209,7 +311,7 @@ struct GridPage:View {
         error = ""
         defer { if generation == current { busy = false } }
         do {
-            let page = try await Engine.call("browse",["Kind":kind,"ID":id,"Text":term,"Offset":items.count],login:account.login)
+            let page = try await Engine.call("browse",["Kind":kind,"ID":id,"Text":term,"Offset":items.count,"Refresh":kind=="resume"],login:account.login)
             guard current == generation else { return }
             let more = page.rows()
             items += more

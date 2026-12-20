@@ -83,7 +83,8 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
     var forward=0L
     var firstFrame=false
     var codecName=""
-    val route=VideoRoute(view.display,forceBase,blocked)
+    @Suppress("DEPRECATION")
+    val route=VideoRoute(view.display?:(ctx as? android.app.Activity)?.windowManager?.defaultDisplay,forceBase,blocked)
     private var lastInfo=0L
     private var readySince=0L
     private var released=false
@@ -93,6 +94,7 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
     private var picture=Picture()
     private var handle=0L
     private var exo:ExoPlayer?=null
+    private var pendingPlay:Boolean?=null
     private val key=data.n("Key")
     private val size=data.n("Size")
     private var sidecar:Subtitle?=null
@@ -116,7 +118,7 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             val ram=ctx.getSystemService(ActivityManager::class.java).memoryClass
             val ceiling=when(Api.tier){1->16;2->24;3->32;else->48}
             val target=(ram/5).coerceIn(12,ceiling)*1024*1024
-            val load=DefaultLoadControl.Builder().setBufferDurationsMs(6000,20000,650,1800).setTargetBufferBytes(target).build()
+            val load=DefaultLoadControl.Builder().setBufferDurationsMs(6000,20000,if(data.b("LocalStart"))180 else 650,1800).setTargetBufferBytes(target).build()
             val player=ExoPlayer.Builder(ctx,SystemRenderers(ctx,route)).setMediaSourceFactory(sources).setLoadControl(load).build()
             exo=player
             player.addAnalyticsListener(object:AnalyticsListener{
@@ -178,7 +180,8 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             player.setVideoSurfaceView(view)
             player.setMediaItem(MediaItem.fromUri(url),start)
             player.setPlaybackSpeed(speed)
-            player.playWhenReady=!paused
+            // Avoid starting audio alone during an orientation transition.
+            if(view.holder.surface.isValid)player.playWhenReady=!paused else pendingPlay=!paused
             player.prepare()
         }
     }
@@ -219,7 +222,12 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             aspect.setAspectRatio(picture.aspect(originalAspect))
         }
     }
-    fun dimensions(w:Int,h:Int){if(w>0 && h>0)cmd("redraw")}
+    fun dimensions(w:Int,h:Int){
+        if(w>0 && h>0){
+            pendingPlay?.let{exo?.playWhenReady=it;pendingPlay=null}
+            cmd("redraw")
+        }
+    }
     fun tick(){
         exo?.let{p->
             pos=p.currentPosition.coerceAtLeast(0)
@@ -271,7 +279,7 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             buffering=prop("paused-for-cache")=="yes"||prop("seeking")=="yes"
         }
     }
-    fun pause(p:Boolean){exo?.playWhenReady=!p;cmd("set","pause",if(p)"yes" else "no")}
+    fun pause(p:Boolean){if(pendingPlay!=null)pendingPlay=!p else exo?.playWhenReady=!p;cmd("set","pause",if(p)"yes" else "no")}
     fun speed(rate:Float){exo?.setPlaybackSpeed(rate);cmd("set","speed",rate.toString())}
     fun seek(ms:Long){
         pos=ms;buffering=true;ahead=0.0;forward=0;exo?.seekTo(ms)

@@ -149,7 +149,11 @@ struct LoginPage: View {
     }
 }
 
+extension Notification.Name {
+    static let progressReportFailed = Notification.Name("player.progressReportFailed")
+}
 struct LibraryTabs: View {
+    @State private var progressWarning = false
     @EnvironmentObject var account: Account
     var body: some View {
         TabView {
@@ -170,5 +174,11 @@ struct LibraryTabs: View {
                 }.navigationTitle("我的")
             }.tabItem { Label("我的",systemImage:"person.fill") }
         }
+        .onReceive(NotificationCenter.default.publisher(for:.progressReportFailed)) { event in
+            if event.object as? Int64 == account.login { progressWarning = true }
+        }
+        .alert("未能确认进度已同步",isPresented:$progressWarning) {
+            Button("知道了",role:.cancel) {}
+        } message: { Text("请检查网络和本机存储。换设备前请核对观看位置。") }
     }
 }

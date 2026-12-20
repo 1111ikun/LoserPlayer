@@ -1,6 +1,9 @@
 package dev.loser.player
 
 import android.app.ActivityManager
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.app.Application
 import android.os.Build
 import android.os.StatFs
@@ -88,7 +91,7 @@ class App:Application(){
             val info=ActivityManager.MemoryInfo().also{manager.getMemoryInfo(it)}
             val volume=runCatching{StatFs(cacheDir.path)}.getOrNull()
             val tier=cacheTier(tv,Build.MODEL,info.totalMem/1048576,(volume?.totalBytes ?: 0L)/1048576,manager.isLowRamDevice)
-            Api.configureCache(tier)
+            Api.configureCache(tier,resources.displayMetrics.density)
             // Leave the system reserve intact on a first launch with little space.
             if ((volume?.availableBytes ?: 0L) >= (512L + 20) * 1048576) installSubtitleFont()
             val key=appKey()
@@ -157,6 +160,8 @@ internal object Api {
         override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
     }
     var restoreAttempted=false
+    var resumeRows:List<Json> = emptyList()
+    private val lastDetails=LruCache<String,Json>(8)
 
     // Start exactly one fresh, authorized play request at the point of the
     // user action. Activity startup and screen rotation can run in parallel.
@@ -172,7 +177,7 @@ internal object Api {
         return call("play","LoginID" to owner,"ID" to item.s("Id"),"Source" to version.s("Id"),
             "Position" to ticks,"Title" to item.display(),"Audio" to audio,"Subtitle" to sub,
             "Duration" to item.n("RunTimeTicks"),"Series" to item.s("SeriesId"),
-            "Chapters" to playbackChapters(item,version),"Metered" to limited)
+            "Chapters" to playbackChapters(item,version),"Metered" to limited,"FastResume" to context.preferences.getBoolean("instantResume",true))
     }
     fun beginLaunch(context:Context,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?):Long?{
         if(pending!=null || login==0L)return null
@@ -206,6 +211,9 @@ internal object Api {
     fun clearSession(){
         pending?.let{discardLaunch(it.ticket)}
         lastPosition=null
+        syncWarning=""
+        resumeRows=emptyList()
+        lastDetails.evictAll()
         clearImages()
     }
     var tier=1
@@ -213,7 +221,9 @@ internal object Api {
     private var slots=Semaphore(3)
     private var decodes=Semaphore(1)
     // Initialized before ready is completed, before the first artwork request.
-    fun configureCache(value:Int) {
+    private var tvDensity=1f
+    fun configureCache(value:Int,density:Float=1f) {
+        tvDensity=density
         tier=value
         val decodedMiB=when(tier){1->8;2->12;3->16;else->24}
         cache.resize(minOf(decodedMiB*1048576,(Runtime.getRuntime().maxMemory()/6).toInt()))
@@ -240,17 +250,32 @@ internal object Api {
             else ->json("Value" to reply)
         }
     }
-    suspend fun browse(kind:String,id:String="",series:String="",query:String="",offset:Int=0)=
-        call("browse","Kind" to kind,"ID" to id,"Series" to series,"Text" to query,"Offset" to offset)
+    suspend fun browse(kind:String,id:String="",series:String="",query:String="",offset:Int=0,refresh:Boolean=false)=
+        call("browse","Kind" to kind,"ID" to id,"Series" to series,"Text" to query,"Offset" to offset,"Refresh" to refresh)
+    var syncWarning by mutableStateOf("")
+    fun reportIssue(account:Long,id:String,problem:String){
+        if(account!=login || id.isBlank() || problem.contains("context canceled"))return
+        syncWarning=if(problem.contains("统计") || problem.contains("已存本机"))problem else "上次观看进度未同步，请检查网络。"
+    }
     private data class Recent(val account:Long,val id:String,val ticks:Long,val time:Long)
     @Volatile private var lastPosition:Recent?=null
+    fun forgetPosition(id:String) {
+        if(lastPosition?.id==id)lastPosition=null
+        lastDetails.remove("$login/$id")
+    }
     fun trackPosition(id:String,ticks:Long) {
         lastPosition=Recent(login,id,ticks,android.os.SystemClock.elapsedRealtime())
     }
     suspend fun detail(id:String):Json {
-        return withPosition(call("detail","ID" to id))
+        val account=login
+        val item=call("detail","LoginID" to account,"ID" to id)
+        if(account==login && item.list("MediaSources").isNotEmpty())lastDetails.put("$account/$id",item)
+        return withPosition(item)
     }
+    fun recentDetail(id:String)=lastDetails.get("$login/$id")
+
     fun withPosition(value:Json):Json {
+        if(value.n("LocalPositionTicks")>0L)return value
         val id=value.s("Id")
         // The server may still be processing Stopped when the detail page resumes.
         lastPosition?.takeIf{it.account==login && it.id==id && android.os.SystemClock.elapsedRealtime()-it.time<30000}?.let{
@@ -261,8 +286,8 @@ internal object Api {
         return value
     }
     data class ArtRequest(val loginId:Long,val id:String,val kind:String,val tag:String,val offset:Int,
-        val alternative:Triple<String,String,String>?){
-        val cacheKey="$loginId/$id/$tag/$kind/$offset"
+        val alternative:Triple<String,String,String>?,val card:Boolean=false){
+        val cacheKey="$loginId/$id/$tag/$kind/$offset/$card"
     }
     fun imageRequest(item:Json,wide:Boolean,hero:Boolean):ArtRequest? {
         val loginId=login
@@ -291,6 +316,7 @@ internal object Api {
         }
         return ArtRequest(loginId,id,kind,tag,offset,alt)
     }
+    fun tvPosterRequest(item:Json,wide:Boolean)=imageRequest(item,wide,false)?.let{if(wide)it else it.copy(card=true)}
     fun cached(request:ArtRequest)=cache.get(request.cacheKey)
     suspend fun poster(item:Json,wide:Boolean,hero:Boolean=false):Bitmap? =
         imageRequest(item,wide,hero)?.let{poster(it)}
@@ -319,7 +345,9 @@ internal object Api {
                 opts.inJustDecodeBounds=false
                 opts.inSampleSize=1
                 while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>limit*1.25) opts.inSampleSize*=2
-                BitmapFactory.decodeByteArray(raw,0,raw.size,opts)?.also{
+                BitmapFactory.decodeByteArray(raw,0,raw.size,opts)?.let{
+                    if(request.card)tvThumbnail(it,tvDensity) else it
+                }?.also{
                     if(login==loginId){
                         it.prepareToDraw()
                         cache.put(k,it)

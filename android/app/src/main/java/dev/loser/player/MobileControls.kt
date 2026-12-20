@@ -105,6 +105,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
             Text(title.ifBlank{"正在准备播放"},maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
             Text(listOf(kernel,format).filter{it.isNotBlank()}.joinToString("   ·   "),color=Color.White.copy(.78f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp)
         }
+        Text("锁屏",Modifier.clip(Shape).clickable{act("锁屏")}.padding(12.dp),fontSize=14.sp)
         Tool("章节"){act("章节")}
         if(isSeries)Tool("选集"){act("选集")}
         Tool("信息"){act("信息")}
@@ -120,6 +121,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
     }
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.53f),Shade)))
         .safeDrawingPadding().padding(horizontal=25.dp).padding(top=30.dp,bottom=7.dp)){
+        if(length>0){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             Text(duration(preview),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=Lime)
             Text("/  "+duration(length),fontSize=13.sp,color=Color.White.copy(.85f))
@@ -148,6 +150,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
                 }finally{drag=null}
             }
         },played,buffered,chapters,length,drag!=null)
+        }
         BoxWithConstraints(Modifier.fillMaxWidth()){
             Row(Modifier.widthIn(min=maxWidth).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 Tool("音轨"){act("音轨")}

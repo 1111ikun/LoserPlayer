@@ -17,4 +17,40 @@ class InteractionTest{
         assertEquals(0f,slideLevel(.2f,700f,600),.001f)
         assertEquals(1f,slideLevel(.2f,-700f,600),.001f)
     }
+    @Test fun gesturesClampToPlayableRange(){
+        assertEquals(-1,tapDirection(96f,900))
+        assertEquals(0,tapDirection(480f,900))
+        assertEquals(1,tapDirection(840f,900))
+        assertEquals(0L,swipeTarget(1000,40000,-90f,100))
+        assertEquals(39999L,swipeTarget(38000,40000,90f,100))
+        assertEquals(100000L,swipeTarget(10000,8000000,50f,100))
+        assertEquals(0L,swipeTarget(0,0,10f,0))
+    }
+    private fun episode(n:Int,progress:Long=0L,played:Boolean=false)=json(
+        "Id" to "e$n","SeriesId" to "series","ParentIndexNumber" to 2,"IndexNumber" to n,
+        "RunTimeTicks" to 1000L,"UserData" to json("PlaybackPositionTicks" to progress,"Played" to played))
+    @Test fun requestedEpisodeWinsAndSpecialsDoNotBecomeDefault(){
+        val list=listOf(episode(2,100,true),episode(24,500))
+        val seasons=(0..2).map{json("Id" to "s$it","IndexNumber" to it)}
+        assertEquals("s1",episodeSeason(seasons,null))
+        assertEquals("s2",episodeSeason(seasons,episodeAnchor(null,list,"series")))
+        assertEquals("e24",episodeAnchor(null,list,"series")?.s("Id"))
+        assertEquals("e7",episodeAnchor(episode(7),list,"series")?.s("Id"))
+        assertEquals(500L,resumeTicks(list[1]))
+        assertEquals(0L,resumeTicks(list[0]))
+        assertEquals(0L,resumeTicks(episode(1,1000)))
+        assertEquals(0L,resumeTicks(episode(1,-1)))
+    }
+    @Test fun sparseEpisodePageUsesId()=kotlinx.coroutines.runBlocking{
+        val all=(15..64).map{episode(it)}
+        val page=anchoredPage(episode(24)){start->EpisodePage(all.drop(start).take(20),all.size)}
+        assertEquals(0,page.first)
+        assertEquals("e24",page.second.items[9].s("Id"))
+        assertEquals(40,anchoredPage(episode(60)){start->EpisodePage(all.drop(start).take(20),all.size)}.first)
+    }
+    @Test fun reportNetworkBeforeDecoder(){
+        assertTrue(playbackProblem("面板接口返回 HTTP 503",true).contains("服务器"))
+        assertTrue(playbackProblem("播放节点 HTTP 403",false).contains("权限"))
+        assertTrue(playbackProblem("codec",true).contains("解码"))
+    }
 }

@@ -30,7 +30,19 @@ func (p *pageCache) reset() {
 
 func (c *client) page(q command) (any, error) {
 	k := pageKey{"list/" + q.Kind, q.ID, q.Series, q.Text, q.Offset}
-	return c.pages.get(k, func() (any, error) { return c.browse(q) })
+	if q.Refresh {
+		c.pages.Lock()
+		delete(c.pages.rows, k)
+		c.pages.Unlock()
+	}
+	data, err := c.pages.get(k, func() (any, error) { return c.browse(q) })
+	if page, ok := data.(*itemPage); err == nil && ok && (q.Kind == "home-resume" || q.Kind == "resume") {
+		copyPage := *page
+		copyPage.Items = append([]item(nil), page.Items...)
+		c.localPositions(copyPage.Items)
+		return &copyPage, nil
+	}
+	return data, err
 }
 func (p *pageCache) get(k pageKey, fetch func() (any, error)) (any, error) {
 	p.Lock()

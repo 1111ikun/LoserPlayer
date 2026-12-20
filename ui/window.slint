@@ -42,6 +42,12 @@ component NavItem inherits Rectangle {
 }
 component Tile inherits Rectangle {
     in property<Card> card;
+    in property<bool> quick;
+    in property<bool> active;
+    in property<bool> actions;
+    callback more();
+    callback play-now();
+    callback change(bool);
     in property<bool> landscape;
     callback hit();
     artbox:=Rectangle {
@@ -63,14 +69,33 @@ component Tile inherits Rectangle {
             Rectangle {y:parent.height - 4px;height:4px;background:#ffffff55;
                 Rectangle{x:0;width:parent.width * root.card.fraction;background:#60d76b;}}
         }
-        if hover.has-hover: Rectangle {border-radius:8px;border-width:2px;border-color:#71d479;background:#0000001f;}
+        if hover.has-hover || root.active: Rectangle {border-radius:8px;border-width:2px;border-color:#71d479;background:#0000001f;}
     }
     Label { y:artbox.height + 7px;height:20px;text:root.card.title;color:hover.has-hover ? #7cdb83 : #fafafa;font-weight:600;font-size:15px;}
     Label { y:artbox.height + 29px;height:18px;text:root.card.info;color:#92999c;font-size:12px;}
     property<bool> warmed;
     Timer{running:hover.has-hover && !root.warmed && root.card.item-id!="";interval:270ms;
         triggered=>{root.warmed=true;Preview.warm(root.card.item-id);}}
-    hover:=TouchArea{mouse-cursor:pointer;changed has-hover=>{if !self.has-hover {root.warmed=false;}}clicked=>{root.hit();}}
+    hover:=TouchArea{
+        mouse-cursor:pointer;
+        changed has-hover=>{if !self.has-hover {root.warmed=false;}}
+        clicked=>{root.hit();}
+        pointer-event(e)=>{if root.quick && e.button==PointerEventButton.right && e.kind==PointerEventKind.down {root.more();}}
+    }
+    if root.quick && (hover.has-hover || root.active || quick-hit.has-hover): Rectangle {
+        x:parent.width - 72px;y:9px;width:62px;height:30px;border-radius:15px;background:#8ae47e;
+        Label {text:"续播";color:#102a20;font-weight:700;horizontal-alignment:center;}
+    }
+    quick-hit:=TouchArea {x:parent.width - 72px;y:9px;width:62px;height:30px;mouse-cursor:pointer;
+        enabled:root.quick;clicked=>{root.play-now();}}
+    if root.actions: Rectangle{
+        x:parent.width - 168px;y:2px;width:164px;height:121px;border-radius:9px;background:#10171c;
+        VerticalLayout{padding:5px;spacing:2px;
+            Action{label:"查看详情";tapped=>{root.hit();}}
+            Action{label:"从继续观看移除";tapped=>{root.change(false);}}
+            Action{label:"标记已看";tapped=>{root.change(true);}}
+        }
+    }
 }
 export struct Shelf { title:string, cards:[Card], wide:bool, more:bool, loading:bool }
 component Rail inherits Rectangle {
@@ -154,7 +179,33 @@ export component WindowUI inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; }
     title:"Loser Player";
     forward-focus:keys;
-    keys:=FocusScope {key-pressed(e)=>{if e.text==Key.Escape && TransferUI.visible {TransferUI.choose(-1);return accept;}if e.text==Key.Escape && root.dialog=="update" {UpdateUI.action("close");return accept;}if e.text==Key.Escape && root.dialog=="synopsis" {root.dialog="";return accept;}if e.text==Key.Escape && root.dialog=="network" {NetworkUI.action("close",0);return accept;}if e.text==Key.Escape && root.dialog=="playback" {root.configure("close");return accept;}if e.text==Key.Escape && root.dialog=="history" {root.dialog="";return accept;}if e.text==Key.Escape && root.drawer {root.close-detail();return accept;}if e.text==Key.Escape && root.dialog=="" && root.has-back {root.nav("back");return accept;}return reject;}}
+    changed logged => { if root.logged { keys.focus(); } }
+    changed drawer => { if root.logged && root.dialog=="" { keys.focus(); } }
+    changed dialog => { if root.dialog=="" && root.logged { keys.focus(); } }
+    changed playing => { if !root.playing && root.logged && root.dialog=="" { keys.focus(); } }
+    keys:=FocusScope {key-pressed(e)=>{
+        if root.logged && root.home && !root.drawer && !root.playing && root.dialog=="" && !TransferUI.visible && root.continuing.length>0 {
+            if e.text==Key.Escape && root.resume-menu>=0 { root.resume-menu=-1;return accept; }
+            if e.text==Key.UpArrow && root.resume-index>=0 {
+                root.scroll=0px;root.resume-menu=-1;root.resume-index=-1;return accept;
+            }
+            if e.text==Key.DownArrow || e.text==Key.LeftArrow || e.text==Key.RightArrow {
+                root.resume-menu=-1;
+                root.resume-index=min(root.continuing.length - 1,max(0,root.resume-index+(e.text==Key.LeftArrow ? -1 : 1)));
+                if root.resume-index<root.shelf-pos || root.resume-index>=root.shelf-pos+root.rail-cols {
+                    root.shelf-pos=floor(root.resume-index/root.rail-cols)*root.rail-cols;
+                }
+                if root.banner+root.history-height+root.scroll>root.height || root.banner+root.scroll<76px {
+                    root.scroll=-max(0px,root.banner - 100px);
+                }
+                return accept;
+            }
+            if e.text==Key.Return && root.resume-index>=0 && root.resume-menu<0 {
+                root.resume-now(root.resume-index);return accept;
+            }
+            if e.text==Key.Escape && root.resume-index>=0 {root.resume-index=-1;return accept;}
+        }
+        if e.text==Key.Escape && TransferUI.visible {TransferUI.choose(-1);return accept;}if e.text==Key.Escape && root.dialog=="update" {UpdateUI.action("close");return accept;}if e.text==Key.Escape && root.dialog=="synopsis" {root.dialog="";return accept;}if e.text==Key.Escape && root.dialog=="network" {NetworkUI.action("close",0);return accept;}if e.text==Key.Escape && root.dialog=="playback" {root.configure("close");return accept;}if e.text==Key.Escape && root.dialog=="history" {root.dialog="";return accept;}if e.text==Key.Escape && root.drawer {root.close-detail();return accept;}if e.text==Key.Escape && root.dialog=="" && root.has-back {root.nav("back");return accept;}return reject;}}
     icon: @image-url("mark.svg");
     preferred-width:1320px; preferred-height:825px;
     min-width:960px; min-height:610px;
@@ -191,6 +242,12 @@ export component WindowUI inherits Window {
     callback open-row(bool,int,int);
     callback load-shelves();
     in property<[Card]> continuing;
+    in property<bool> continue-issue;
+    in-out property<int> resume-index:-1;
+    in-out property<int> resume-menu:-1;
+    callback retry-continue();
+    callback resume-now(int);
+    callback change-resume(int,bool);
     in-out property<int> shelf-pos;
     in property<bool> wide;
     in property<int> slide;
@@ -211,11 +268,11 @@ export component WindowUI inherits Window {
     property<length> right-pad: self.width * 0.032;
     property<length> banner: home && (home-loading || feature-count>0) ? min(580px,max(374px, self.height*0.54)) : 0px;
     property<length> gap:16px;
-    property<bool> show-history: home && continuing.length>0;
+    property<bool> show-history: home && (continuing.length>0 || continue-issue);
     property<int> rail-cols:max(2,floor((self.width - left-pad - right-pad)/255px));
     property<length> rail-step:(self.width - left-pad - right-pad)/rail-cols;
     property<length> rail-height: (rail-step - gap)*0.5625 + 51px;
-    out property<length> history-height: rail-height + 74px;
+    out property<length> history-height: continuing.length>0 ? rail-height + 74px : 56px;
     property<bool> scrolled: scroll< -10px;
 
     in property<bool> logged;
@@ -236,6 +293,8 @@ export component WindowUI inherits Window {
     in property<string> summary;
     in property<string> description;
     in property<string> resume;
+    in property<string> local-resume;
+    callback local-play();
     in property<string> timeline;
     in property<float> progress;
     in property<[string]> versions;
@@ -386,8 +445,10 @@ export component WindowUI inherits Window {
             
             if root.show-history: Rectangle {
                 x:root.left-pad;y:root.banner>0px ? root.banner + 6px : 86px;
-                width:page.visible-width - self.x - root.right-pad;height:root.rail-height + 52px;
+                width:page.visible-width - self.x - root.right-pad;height:root.history-height - 22px;
                 Label {y:0;height:32px;text:"继续观看";color:white;font-size:21px;font-weight:700;}
+                if root.continue-issue: Action{x:116px;y:0;width:166px;height:32px;
+                    label:root.continuing.length>0 ? "更新失败 · 重试" : "加载失败 · 重试";tapped=>{root.retry-continue();}}
                 Rectangle {x:parent.width - 150px;y:0;width:68px;height:32px;
                     Label{text:"查看全部";color:all.has-hover ? #73d97d : #b8c0c3;font-size:13px;}
                     all:=TouchArea{mouse-cursor:pointer;clicked=>{root.nav("resume");}}
@@ -401,7 +462,12 @@ export component WindowUI inherits Window {
                         x:(i - min(root.shelf-pos,max(0,root.continuing.length - root.rail-cols)))*root.rail-step;
                         animate x {duration:240ms;easing:ease-out;}
                         y:0;height:root.rail-height;width:root.rail-step - root.gap;
-                        landscape:true;card:c;hit=>{root.select-card(i,true);}
+                        landscape:true;card:c;quick:c.playable;
+                        active:root.resume-index==i;actions:root.resume-menu==i;
+                        hit=>{keys.focus();root.resume-index=i;root.resume-menu=-1;root.select-card(i,true);}
+                        more=>{keys.focus();root.resume-index=i;root.resume-menu=root.resume-menu==i ? -1 : i;}
+                        change(played)=>{root.resume-menu=-1;root.change-resume(i,played);}
+                        play-now=>{keys.focus();root.resume-index=i;root.resume-menu=-1;root.resume-now(i);}
                     }
                 }
             }
@@ -510,7 +576,9 @@ export component WindowUI inherits Window {
                             if root.is-series: Action{width:192px;strong:true;enabled:!root.busy && root.episode-label!="";
                                 label:root.episode-loading?"正在加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label;
                                 tapped=>{root.open-episode(-1,true);}}
-                            if !root.is-series && !root.playing: Action{width:166px;strong:true;enabled:!root.busy;label:root.resume==""?"立即播放":"继续播放  "+root.resume;tapped=>{root.play(root.resume!="");}}
+                            if !root.is-series && !root.playing && root.local-resume!="": Action{
+                                width:143px;enabled:!root.busy;label:"本机 "+root.local-resume;tapped=>{root.local-play();}}
+                            if !root.is-series && !root.playing: Action{width:166px;strong:true;enabled:!root.busy;label:root.resume==""?"立即播放":(root.local-resume==""?"继续播放  ":"服务器  ")+root.resume;tapped=>{root.play(root.resume!="");}}
                             if !root.is-series && !root.playing && root.resume!="": Action{width:108px;enabled:!root.busy;label:"从头播放";tapped=>{root.play(false);}}
                             if root.playing: Action{width:94px;label:"后退 "+root.jump-seconds+" 秒";tapped=>{root.control("rew");}}
                             if root.playing: Action{width:96px;label:root.paused?"继续":"暂停";strong:true;tapped=>{root.control("pause");}}

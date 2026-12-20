@@ -41,9 +41,9 @@ struct PlaybackScreen:View {
     @Environment(\.dismiss) var dismiss
     var body:some View {
         let current = next ?? request
-        PhoneControls(request:current,login:login,number:count) { item in
+        PhoneControls(request:current,login:login,number:count,retry:{ next = $0 }) { item in
             if let item {
-                next = PlayRequest(item:item,source:item.rows("MediaSources").first ?? [:],start:0,audio:nil,subtitle:nil)
+                next = PlayRequest(item:item,source:item.rows("MediaSources").first ?? [:],start:item.position,audio:nil,subtitle:nil)
                 count += 1
             } else { dismiss() }
         }.id(current.id)
@@ -54,7 +54,10 @@ private struct PhoneControls:View {
     let request:PlayRequest
     let login:Int64
     let number:Int
+    let retry:(PlayRequest) -> Void
     let complete:(Record?) -> Void
+    @State private var pendingEpisode:Record?
+    @State private var canRestart = true
     @StateObject private var player = PhonePlayer()
     @State private var show = true
     @State private var panel = ""
@@ -73,25 +76,59 @@ private struct PhoneControls:View {
             }
             if !player.problem.isEmpty {
                 VStack(spacing:18) {
+                    Text((pendingEpisode ?? request.item).title).font(.headline)
                     Text(player.problem).multilineTextAlignment(.center)
+                    Button("重试") {
+                        if let target = pendingEpisode { advance(target) }
+                        else { replay(player.ready ? Int64(player.time*1e7) : request.start) }
+                    }.buttonStyle(.borderedProminent)
                     Button("返回") { exit() }.buttonStyle(.bordered)
                 }.padding()
             } else {
-                if player.waiting || switching { ProgressView().tint(.white) }
-                if show { controls }
+                if show && !switching { controls }
+                if player.waiting || switching {
+                    VStack(spacing:10) {
+                        ProgressView().tint(.white)
+                        Text(switching ? "正在加载选中的剧集" : player.ready ? "正在缓冲，已保留播放位置" :
+                            request.start>0 ? "准备从 "+clockTime(Double(request.start)/1e7)+" 继续播放" : "正在准备播放")
+                        Button("返回") { exit() }
+                    }.padding().background(.black.opacity(0.72),in:RoundedRectangle(cornerRadius:16))
+                }
                 VStack {
                     Spacer()
                     HStack {
                         Spacer()
+                        if request.start>0 && player.ready && canRestart && !player.inCredits {
+                            chip("从头播放") { replay(0) }
+                        }
+                        if player.introOrigin != nil { chip("撤销跳过片头") { player.undoIntro() } }
                         if player.canSkipIntro { chip("跳过片头") { player.skipIntro() } }
-                        if player.inCredits && player.nextEpisode != nil {
-                            chip("下一集") { advance() }
-                        } else if player.inCredits && !player.media.flag("AutoCredits") {
-                            chip("跳过片尾") { player.skipCredits() }
+                        if player.inCredits {
+                            if player.countdown>0 {
+                                chip("取消跳过 · "+String(player.countdown)) { player.cancelCredits() }
+                            } else {
+                                let bonus = (player.timeline.credits?.upperBound ?? player.duration)<player.duration
+                                chip(bonus ? "跳到彩蛋" : "跳过片尾") { player.skipCredits() }
+                            }
+                            if player.nextEpisode != nil { chip("下一集") { advance() } }
                         }
                     }.padding(.horizontal,20).padding(.bottom,show ? 128 : 24)
                 }
             }
+        }
+        .overlay(alignment:.top) {
+            if !player.notice.isEmpty {
+                Text(player.notice).padding().background(.ultraThinMaterial,in:Capsule()).padding(.top,52)
+                    .task(id:player.notice) {
+                        do { try await Task.sleep(nanoseconds:3_500_000_000) } catch { return }
+                        player.notice = ""
+                    }
+            }
+        }
+        .task(id:player.ready) {
+            guard player.ready else { return }
+            do { try await Task.sleep(nanoseconds:6_000_000_000) } catch { return }
+            canRestart = false
         }
         .statusBarHidden(true)
         .task(id:reset) {
@@ -116,7 +153,10 @@ private struct PhoneControls:View {
         }
         .onDisappear { player.close() }
         .sheet(isPresented:Binding(get:{ !panel.isEmpty },set:{ if !$0 { panel = ""; show = true; reset += 1 } })) {
-            PlaybackList(player:player,title:panel).presentationDetents([.medium,.large])
+            PlaybackList(player:player,title:panel,current:request.item.id) { item in
+                panel = ""
+                if item.id != request.item.id { advance(item) }
+            }.presentationDetents([.medium,.large])
         }
     }
     private var controls:some View {
@@ -125,6 +165,7 @@ private struct PhoneControls:View {
                 Button { exit() } label: { Image(systemName:"chevron.left").frame(width:36,height:44) }
                 Text(request.item.title).font(.headline).lineLimit(1)
                 Spacer()
+                if !player.episodes.isEmpty { Button("选集") { panel = "选集" } }
                 Button("章节") { panel = "章节" }
                 Button { panel = "播放信息" } label: { Image(systemName:"info.circle").frame(width:34,height:44) }
             }
@@ -143,12 +184,14 @@ private struct PhoneControls:View {
                 }.shadow(radius:6)
             }
             Spacer()
-            HStack {
-                Text(clockTime(drag ?? player.time))
-                Spacer()
-                Text(clockTime(player.duration))
-            }.font(.caption.monospacedDigit())
-            scrubber
+            if player.ready && player.duration>0 {
+                HStack {
+                    Text(clockTime(drag ?? player.time))
+                    Spacer()
+                    Text(clockTime(player.duration))
+                }.font(.caption.monospacedDigit())
+                scrubber
+            }
             HStack {
                 Button("音轨") { panel = "音轨" }
                 Spacer()
@@ -191,17 +234,29 @@ private struct PhoneControls:View {
     private func chip(_ text:String,action:@escaping ()->Void) -> some View {
         Button(text,action:action).buttonStyle(.borderedProminent).foregroundColor(.ink)
     }
-    private func exit() { player.close(); complete(nil) }
-    private func advance() {
-        guard !switching, let target = player.nextEpisode else { return }
+    private func exit() { switching = false; player.close(); complete(nil) }
+    private func replay(_ ticks:Int64) {
+        player.close()
+        retry(PlayRequest(item:request.item,source:request.source,start:ticks,
+            audio:player.chosenAudio ?? request.audio,subtitle:player.chosenSubtitle ?? request.subtitle))
+    }
+    private func advance(_ choice:Record? = nil) {
+        guard !switching, let target = choice ?? player.nextEpisode else { return }
         switching = true
+        pendingEpisode = target
+        player.problem = ""
+        if player.ready && !player.paused && !player.finished { player.pause(true) }
         Task {
             do {
                 let detail = try await Engine.call("detail",["ID":target.id],login:login)
                 guard switching else { return }
                 player.close()
                 complete(detail)
-            } catch { player.problem = error.localizedDescription; player.close() }
+            } catch {
+                guard switching else { return }
+                switching = false
+                player.problem = error.localizedDescription
+            }
         }
     }
 }
@@ -209,11 +264,26 @@ private struct PhoneControls:View {
 private struct PlaybackList:View {
     @ObservedObject var player:PhonePlayer
     let title:String
+    let current:String
+    let choose:(Record)->Void
     @Environment(\.dismiss) var dismiss
     var body:some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             List {
                 switch title {
+                case "选集":
+                    ForEach(player.episodes,id:\.id) { row in
+                        Button {
+                            dismiss()
+                            choose(row)
+                        } label: {
+                            HStack {
+                                Text(row.title)
+                                if current==row.id { Image(systemName:"play.fill") }
+                            }
+                        }.id(row.id)
+                    }
                 case "章节":
                     if player.timeline.chapters.isEmpty { Text("暂无章节").foregroundColor(.secondary) }
                     ForEach(Array(player.timeline.chapters.enumerated()),id:\.offset) { i,point in
@@ -258,6 +328,9 @@ private struct PlaybackList:View {
                     LabeledContent("缓存复用",value:bytes(player.stats.int("Reused")))
                     LabeledContent("分段策略",value:player.stats.text("ReadPolicy"))
                 }
+            }.onAppear {
+                if title=="选集" { proxy.scrollTo(current,anchor:.center) }
+            }
             }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
         }

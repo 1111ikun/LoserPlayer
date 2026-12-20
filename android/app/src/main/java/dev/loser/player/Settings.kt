@@ -41,6 +41,8 @@ import kotlinx.coroutines.*
     val fields=remember{mutableStateMapOf<String,String>()}
     val flags=remember{mutableStateMapOf<String,Boolean>()}
     var core by remember{mutableStateOf(context.preferences.getString("core","auto")?:"auto")}
+    var boost by remember{mutableFloatStateOf(context.preferences.getFloat("holdSpeed",2f))}
+    var instant by remember{mutableStateOf(context.preferences.getBoolean("instantResume",true))}
     var metered by remember{mutableStateOf(context.preferences.getBoolean("short",true))}
     val toggles=listOf("AutoIntro" to "自动跳过片头","AutoCredits" to "自动跳过片尾","AutoNext" to "自动播放下一集","Software" to "兼容内核使用软件解码","SDR" to "兼容内核转换为 SDR")
     val numbers=listOf("Intro" to "片头秒数，0 关闭","Credits" to "片尾提前秒数，0 用最后 5%","Speed" to "默认倍速","Jump" to "快进快退秒数",
@@ -93,7 +95,7 @@ import kotlinx.coroutines.*
                 val saved=Api.call("save-settings","Settings" to v)
                 settings=saved
                 refresh++
-                context.preferences.edit().putString("core",core).putBoolean("short",metered).apply()
+                context.preferences.edit().putString("core",core).putBoolean("short",metered).putBoolean("instantResume",instant).putFloat("holdSpeed",boost).apply()
                 note="已保存，下次播放生效"
             }.onFailure{note=it.explain()}
             saving=false
@@ -104,6 +106,11 @@ import kotlinx.coroutines.*
             Heading("播放内核")
             Strip{listOf("mpv" to "兼容 mpv","auto" to "自动","exo" to "系统 Exo").forEach{(id,title)->Pill(title,core==id){core=id}}}
             Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")
+            if(!tv){
+                Heading("手势")
+                Hint("双击两侧快退或快进，双击中间暂停或播放。横滑定位，双指开合切换铺满或原比例。长按临时倍速，松手恢复。")
+                Strip{listOf(1.5f,2f,2.5f,3f).forEach{rate->Pill("长按 ${rate}×",rate==boost){boost=rate}}}
+            }
             Heading("跳过与追剧")
             toggles.forEach{(k,t)->Toggle(t,flags[k]==true){flags[k]=it}}
             Hint("优先使用影片标记的片头和片尾。缺少标记时使用以下设置，续播不跳片头。")
@@ -123,6 +130,10 @@ import kotlinx.coroutines.*
                         note=if(res.n("Kept")>0)"已清理，保留播放中或占用的文件" else "缓存已清理"
                     }.onFailure{note=it.explain()}}}
                     if(mode!="memory")Hint("按大小、时间和百分比中的最大值预读，实际用量受设备和空间限制。")
+                    if(mode!="memory"){
+                        Toggle("优先从本地缓存续播",instant){instant=it}
+                        Hint("开启后，校验期间可播放已有片段。校验失败会停播。关闭后每次先等待授权。")
+                    }
                     Toggle("计费网络仅预读 15 秒",metered){metered=it}
                 }
                 if(index==4)Heading("统计与定时")

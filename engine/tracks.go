@@ -3,14 +3,16 @@ package main
 import (
 	"strings"
 	"sync"
+	"time"
 )
 
 // Keep URLs with credentials inside the network process. PlaybackInfo often
 // omits sidecars already advertised by the detail endpoint.
 type sourceSnapshot struct {
-	mu    sync.Mutex
-	items map[string]map[string][]track
-	order []string
+	mu     sync.Mutex
+	items  map[string]map[string]source
+	order  []string
+	stored map[string]time.Time
 }
 
 func (d *sourceSnapshot) store(id string, sources []source) {
@@ -19,24 +21,35 @@ func (d *sourceSnapshot) store(id string, sources []source) {
 	// A slow detail may finish after the user has navigated back and
 	// opened another movie. Keep a small set keyed by both item and source.
 	if d.items == nil {
-		d.items = make(map[string]map[string][]track)
+		d.items = make(map[string]map[string]source)
+		d.stored = make(map[string]time.Time)
 	}
 	if _, ok := d.items[id]; !ok {
 		if len(d.order) >= 8 {
 			delete(d.items, d.order[0])
+			delete(d.stored, d.order[0])
 			d.order = d.order[1:]
 		}
 		d.order = append(d.order, id)
 	}
-	d.items[id] = make(map[string][]track, len(sources))
+	d.items[id] = make(map[string]source, len(sources))
+	d.stored[id] = time.Now()
 	for _, s := range sources {
-		d.items[id][s.Id] = append([]track(nil), s.MediaStreams...)
+		s.DirectStreamUrl = ""
+		s.MediaStreams = append([]track(nil), s.MediaStreams...)
+		d.items[id][s.Id] = s
 	}
 }
 func (d *sourceSnapshot) get(id, src string) []track {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.items[id][src]
+	return d.items[id][src].MediaStreams
+}
+func (d *sourceSnapshot) version(id, src string) (source, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, ok := d.items[id][src]
+	return v, ok && time.Since(d.stored[id]) < versionWindow
 }
 func mergeTracks(primary, fallback []track) []track {
 	out := make([]track, 0, len(primary)+len(fallback))

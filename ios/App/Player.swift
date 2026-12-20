@@ -129,6 +129,14 @@ final class Decoder {
     @Published var hardware = ""
     @Published var finished = false
     @Published var nextEpisode:Record?
+    @Published var episodes:[Record] = []
+    @Published var notice = ""
+    @Published var introOrigin:Double?
+    @Published var countdown = 0
+    private var introDeadline = 0.0
+    private var creditsElapsed = 0.0
+    private var subtitleRevision = 0
+    private var owner:Int64 = 0
     @Published var chosenAudio:Int?
     @Published var chosenSubtitle:Int?
     @Published var speed = 1.0
@@ -152,6 +160,7 @@ final class Decoder {
     func start(_ request:PlayRequest,login:Int64,layer:CALayer) async {
         guard original == nil && !stopped else { return }
         original = request
+        owner = login
         let item = request.item
         let source = request.source
         network.start(queue:DispatchQueue.global(qos:.utility))
@@ -197,7 +206,9 @@ final class Decoder {
             }
             if !item.text("SeriesId").isEmpty {
                 let episodes = try? await Engine.call("playlist",["Series":item.text("SeriesId")],login:login).rows()
+                guard !stopped else { return }
                 if let episodes, let index = episodes.firstIndex(where:{ $0.id==item.id }) {
+                    self.episodes = episodes
                     let current = episodes[index]
                     let season = current.int("ParentIndexNumber")
                     nextEpisode = episodes.dropFirst(index+1).first {
@@ -235,12 +246,19 @@ final class Decoder {
         }
         let now = ProcessInfo.processInfo.systemUptime
         if ready && !started { started = true; report("Start") }
-        if ready && !paused && !waiting && lastTime>0 { watched += min(0.6,max(0,now-lastTime)) }
+        let elapsed = lastTime>0 ? min(0.6,max(0,now-lastTime)) : 0
+        if ready && !paused && !waiting { watched += elapsed }
+        if introOrigin != nil && now > introDeadline { introOrigin = nil }
+        if !inCredits { creditsElapsed = 0; countdown = 0 }
         lastTime = now
         if ready && now-lastReport>=12 { report("TimeUpdate") }
         if ready && !paused && !waiting {
             if canSkipIntro && media.flag("AutoIntro") { skipIntro() }
-            if inCredits && media.flag("AutoCredits") && !creditsSkipped { skipCredits() }
+            if inCredits && media.flag("AutoCredits") && !creditsSkipped {
+                creditsElapsed += elapsed
+                countdown = max(0,Int(ceil(5-creditsElapsed)))
+                if countdown==0 { skipCredits() }
+            }
         }
         if !statsPending && now-lastStats>=1 {
             let delta = max(1,now-lastStats)
@@ -266,29 +284,40 @@ final class Decoder {
         if user { pickedAudio = true }
     }
     func selectSubtitle(_ index:Int,user:Bool = true) {
-        chosenSubtitle = index
-        if user { pickedSubtitle = true }
-        guard index>=0 else { decoder?.command("set","sid","no"); return }
-        if let ordinal = (media["SubTracks"] as? [Int])?.firstIndex(of:index) {
+        subtitleRevision += 1
+        let revision = subtitleRevision
+        if index<0 {
+            decoder?.command("set","sid","no")
+        } else if let ordinal = (media["SubTracks"] as? [Int])?.firstIndex(of:index) {
             decoder?.command("set","sid",String(ordinal+1))
         } else if let ordinal = loadedSubs[index] {
             decoder?.command("set","sid",String(ordinal))
         } else {
             let key = session
             Task {
-                guard let path = try? await Engine.call("subtitle",["Key":key,"Offset":index]).text("Value"),
-                      !path.isEmpty, session==key, chosenSubtitle==index else { return }
+                let path = try? await Engine.call("subtitle",["Key":key,"Offset":index]).text("Value")
+                guard session==key, subtitleRevision==revision, !stopped else { return }
+                guard let path, !path.isEmpty else {
+                    if !user { chosenSubtitle = nil }
+                    notice = "外挂字幕加载失败，请重新选择字幕"
+                    return
+                }
                 loadedSubs[index] = ((media["SubTracks"] as? [Int])?.count ?? 0)+loadedSubs.count+1
                 decoder?.command("sub-add",path,"select")
+                chosenSubtitle = index
+                if user { pickedSubtitle = true }
             }
+            return
         }
+        chosenSubtitle = index
+        if user { pickedSubtitle = true }
     }
     var lanes:[String] { media["Lanes"] as? [String] ?? [] }
     func changeLane(_ index:Int) {
         let key = session
         Task {
             do { try await Engine.call("switch-lane",["Key":key,"Offset":index]) }
-            catch { if key==session { problem = error.localizedDescription; close() } }
+            catch { if key==session { notice = "切换线路失败，保留原线路。"+error.localizedDescription } }
         }
     }
     func changeSpeed(_ value:Double) { speed = value; decoder?.command("set","speed",String(value)) }
@@ -302,8 +331,17 @@ final class Decoder {
         time = min(max(0,target),duration)
         decoder?.command("seek",String(time),"absolute+exact")
     }
-    func skipIntro() { if let point = timeline.intro?.upperBound { skipped = true; seek(point) } }
-    func skipCredits() { if let point = timeline.credits?.upperBound { creditsSkipped = true; seek(point) } }
+    func skipIntro() {
+        if let point = timeline.intro?.upperBound {
+            introOrigin = time
+            introDeadline = ProcessInfo.processInfo.systemUptime+6
+            skipped = true
+            seek(point)
+        }
+    }
+    func undoIntro() { if let origin = introOrigin { introOrigin = nil; seek(origin) } }
+    func cancelCredits() { creditsSkipped = true; countdown = 0 }
+    func skipCredits() { if let point = timeline.credits?.upperBound { cancelCredits(); seek(point) } }
     private func ticks(_ seconds:Double) -> Int64 { Int64(min(1e9,max(0,seconds))*1e7) }
     private func report(_ event:String,completed:Bool = false) {
         let key = session
@@ -315,8 +353,18 @@ final class Decoder {
         if let subtitle = chosenSubtitle { data["Subtitle"] = subtitle }
         let args = data
         let send = started || completed
+        let login = owner
         reports.async {
-            if send { _ = try? Engine.sync("report",args) }
+            if send {
+                do { _ = try Engine.sync("report",args) }
+                catch {
+                    if event=="Stopped" {
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name:.progressReportFailed,object:login)
+                        }
+                    }
+                }
+            }
             if event=="Stopped" { _ = try? Engine.sync("close",["Key":key]) }
         }
     }

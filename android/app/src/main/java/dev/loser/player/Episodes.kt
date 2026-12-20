@@ -10,12 +10,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 internal const val EPISODE_BATCH=20
 internal data class Chunk(val first:Int,val limit:Int)
@@ -80,58 +83,129 @@ internal suspend fun episodeNeighbors(item:Json):List<Json>{
     return emptyList()
 }
 
-// Ask for ascending slices from the end. Some servers ignore SortOrder on /Episodes.
-internal class EpisodeFeed(val series:String,val season:String) {
+internal fun episodeAnchor(requested:Json?,resume:List<Json>,series:String):Json? =
+    requested?.takeIf{it.s("SeriesId")==series && it.s("Id").isNotBlank()}
+        ?:resume.firstOrNull{it.s("SeriesId")==series && it.progress()>0 && !it.obj("UserData").b("Played")}
+
+internal fun episodeSeason(seasons:List<Json>,anchor:Json?):String {
+    val number=anchor?.optInt("ParentIndexNumber",-1)
+    return (seasons.firstOrNull{it.s("Id")==anchor?.s("SeasonId")}
+        ?:seasons.firstOrNull{it.optInt("IndexNumber",-2)==number}
+        ?:seasons.firstOrNull{it.n("IndexNumber")>0 && it.obj("UserData").optInt("UnplayedItemCount",-1)>0}
+        ?:seasons.firstOrNull{it.n("IndexNumber")>0}?:seasons.firstOrNull())?.s("Id").orEmpty()
+}
+
+internal fun episodeStart(number:Long)=((number-1).coerceIn(0,Int.MAX_VALUE.toLong()-EPISODE_BATCH)/EPISODE_BATCH*EPISODE_BATCH).toInt()
+
+// Episode numbers can skip and special episodes can be interleaved. An
+// estimated offset is only a hint. Verify the ID and search actual pages.
+internal suspend fun anchoredPage(anchor:Json,fetch:suspend(Int)->EpisodePage):Pair<Int,EpisodePage>{
+    val number=anchor.n("IndexNumber")
+    val id=anchor.s("Id")
+    var start=episodeStart(number)
+    var low=0
+    var high=Int.MAX_VALUE
+    for(probe in 0 until 18){
+        val page=fetch(start)
+        if(page.items.any{it.s("Id")==id})return start to page
+        if(page.total>0)high=minOf(high,(page.total-1)/EPISODE_BATCH)
+        val first=page.items.firstOrNull()
+        if(first==null || first.n("IndexNumber")>number)high=minOf(high,start/EPISODE_BATCH-1)
+        else low=start/EPISODE_BATCH+1
+        if(low>high || high==Int.MAX_VALUE)break
+        start=(low+(high-low)/2)*EPISODE_BATCH
+    }
+    return 0 to fetch(0)
+}
+
+// Keep both sides reachable when the first loaded page is in the middle.
+internal class EpisodeFeed(val series:String,val season:String,private val anchor:Json?=null) {
     var total by mutableIntStateOf(0)
     var reverse by mutableStateOf(false)
     var rows by mutableStateOf(emptyList<Json>())
     var loading by mutableStateOf(false)
     var finished by mutableStateOf(false)
     var error by mutableStateOf("")
+    var revision by mutableIntStateOf(0)
+    var before by mutableIntStateOf(0)
+    var initialId by mutableStateOf("")
+    private var jump:Int?=null
     private var seen=0
-    private var revision=0
-    fun reset(desc:Boolean){
+    fun reset(desc:Boolean,at:Int?=null){
         revision++
-        reverse=desc;rows=emptyList();seen=0;loading=false;finished=false;error=""
+        jump=at
+        reverse=desc;rows=emptyList();seen=0;before=0;initialId="";loading=false;finished=false;error=""
     }
-    suspend fun more(){
-        if(loading||finished||series.isEmpty())return
+    suspend fun more(earlier:Boolean=false){
+        if(loading || (if(earlier)before<=0 else finished) || series.isEmpty())return
         val run=revision
         loading=true;error=""
         try {
-            var request=window(total,seen,reverse)
+            val initial=rows.isEmpty()
+            var offset=if(earlier)(before-EPISODE_BATCH).coerceAtLeast(0) else seen
+            var request=window(total,offset,reverse)
+            if(earlier && before<EPISODE_BATCH)request=Chunk(if(reverse)total-before else 0,before)
             if(request.limit==0){finished=true;return}
-            var result=episodePage(series,season,request.first,request.limit)
-            if(run!=revision)return
-            if(seen==0 && result.total>0)total=result.total
-            if(reverse && seen==0 && total>0){
-                val last=window(total,0,true)
-                if(last.first!=request.first) {
-                    request=last
-                    result=episodePage(series,season,last.first,last.limit)
-                    if(run!=revision)return
+            val target=anchor?.takeIf{initial && jump==null}
+            val result=if(target!=null || (initial && jump!=null)){
+                val (start,page)=if(target!=null)anchoredPage(target){episodePage(series,season,it)}
+                    else jump!! to episodePage(series,season,jump!!)
+                if(run!=revision)return
+                if(page.total>0)total=page.total
+                if(reverse && total==0)reverse=false
+                offset=if(reverse)(total-start-page.items.size).coerceAtLeast(0) else start
+                request=Chunk(start,EPISODE_BATCH)
+                page
+            }else{
+                var page=episodePage(series,season,request.first,request.limit)
+                if(run!=revision)return
+                if(page.total>0)total=page.total
+                if(reverse && initial && total>0){
+                    val last=window(total,0,true)
+                    if(last.first!=request.first){
+                        request=last
+                        page=episodePage(series,season,last.first,last.limit)
+                    }
                 }
+                page
             }
+            if(run!=revision)return
             val incoming=if(reverse)result.items.asReversed() else result.items
             val ids=rows.mapTo(hashSetOf()){it.s("Id")}
             val unique=incoming.filter{it.s("Id").isNotEmpty() && ids.add(it.s("Id"))}
-            rows=rows+unique
-            seen+=incoming.size
-            finished=unique.isEmpty() || if(total>0)seen>=total else incoming.size<request.limit
+            if(initial){
+                before=offset
+                initialId=target?.s("Id").orEmpty()
+            }
+            if(earlier){
+                before=if(unique.isEmpty())0 else offset
+                rows=unique+rows
+            }else{
+                rows=rows+unique
+                seen=offset+incoming.size
+                finished=unique.isEmpty() || if(total>0)seen>=total else incoming.size<request.limit
+            }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){if(run==revision)error=e.explain()}
         finally{if(run==revision)loading=false}
     }
 }
 
-@Composable internal fun rememberFeed(series:String,season:String,initialDesc:Boolean=false):EpisodeFeed {
+@Composable internal fun rememberFeed(series:String,season:String,initialDesc:Boolean=false,anchor:Json?=null):EpisodeFeed {
     var reverse by rememberSaveable(series,season){mutableStateOf(initialDesc)}
-    val feed=remember(series,season){EpisodeFeed(series,season).apply{reset(reverse)}}
-    LaunchedEffect(feed,feed.reverse){
+    val feed=remember(series,season,anchor?.s("Id")){EpisodeFeed(series,season,anchor).apply{reset(reverse)}}
+    LaunchedEffect(feed,feed.revision){
         reverse=feed.reverse
         if(feed.rows.isEmpty())feed.more()
     }
     return feed
+}
+@Composable internal fun EarlierEpisodes(feed:EpisodeFeed){
+    val scope=rememberCoroutineScope()
+    Pill(if(feed.error.isNotEmpty())"重试上一段" else "上一段"){scope.launch{feed.more(true)}}
+}
+internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}.let{
+    if(it<0)0 else it+if(before>0)1 else 0
 }
 
 @Composable internal fun EpisodeEnd(feed:EpisodeFeed){
@@ -144,6 +218,19 @@ internal class EpisodeFeed(val series:String,val season:String) {
     }
 }
 @Composable internal fun OrderButton(feed:EpisodeFeed) {
+    var choosing by remember{mutableStateOf(false)}
+    if(feed.total>EPISODE_BATCH)Pill("分段"){choosing=true}
+    if(choosing)AlertDialog(onDismissRequest={choosing=false},title={Heading("选择剧集区间")},text={
+        LazyColumn{
+            items((feed.total-1)/EPISODE_BATCH+1){i->
+                val start=i*EPISODE_BATCH
+                Text("${start+1} – ${minOf(start+EPISODE_BATCH,feed.total)}",Modifier.fillMaxWidth().action{
+                    feed.reset(feed.reverse,start);choosing=false
+                }.padding(14.dp))
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    },confirmButton={Pill("关闭"){choosing=false}})
     Pill(if(feed.reverse)"↓ 倒序" else "↑ 正序",feed.reverse){feed.reset(!feed.reverse)}
 }
 
@@ -171,10 +258,15 @@ internal class EpisodeFeed(val series:String,val season:String) {
         Row(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             Box(Modifier.weight(1f)){Heading(if(feed.total>0)"选集 · "+feed.total+" 集" else "选集")}
             OrderButton(feed)
-            Pill("全部  ›"){r.go(Page("season",seasonTitle,feed.season,feed.series,desc=feed.reverse))}
+            Pill("全部  ›"){r.go(Page("season",seasonTitle,feed.season,feed.series,desc=feed.reverse,anchor=feed.rows.find{it.s("Id")==selected}))}
         }
-        key(feed,feed.reverse){
-            LazyRow(Modifier.fillMaxWidth(),contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        key(feed,feed.revision){
+            val state=rememberLazyListState()
+            LaunchedEffect(feed.initialId){
+                if(feed.initialId.isNotEmpty())state.scrollToItem(feed.initialIndex())
+            }
+            LazyRow(Modifier.fillMaxWidth(),state=state,contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                if(feed.before>0)item{EarlierEpisodes(feed)}
                 items(feed.rows,key={it.s("Id")}){ep->
                     EpisodeCard(ep,ep.s("Id")==selected,Modifier.width(if(tv || pad)213.dp else 164.dp)){select(ep)}
                 }
@@ -186,17 +278,29 @@ internal class EpisodeFeed(val series:String,val season:String) {
 }
 
 @Composable internal fun SeasonGrid(r:Router,p:Page){
-    val feed=rememberFeed(p.series,p.id,p.desc)
+    val feed=rememberFeed(p.series,p.id,p.desc,p.anchor)
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){Hint(if(feed.total>0)"共 "+feed.total+" 集" else "选集")}
             OrderButton(feed)
         }
         if(feed.finished && feed.rows.isEmpty())Box(Modifier.padding(Inset)){Hint("暂无剧集")}
-        key(feed.reverse){
-            LazyVerticalGrid(GridCells.Adaptive(if(tv || pad)200.dp else 144.dp),contentPadding=PaddingValues(Inset-4.dp,10.dp),
+        key(feed.revision){
+            val state=rememberLazyGridState()
+            val current=remember{FocusRequester()}
+            LaunchedEffect(feed.initialId){
+                if(feed.initialId.isNotEmpty()){
+                    state.scrollToItem(feed.initialIndex())
+                    if(tv){withFrameNanos{};runCatching{current.requestFocus()}}
+                }
+            }
+            LazyVerticalGrid(GridCells.Adaptive(if(tv || pad)200.dp else 144.dp),state=state,contentPadding=PaddingValues(Inset-4.dp,10.dp),
                 verticalArrangement=Arrangement.spacedBy(7.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                items(feed.rows,key={it.s("Id")}){ep->EpisodeCard(ep,false,Modifier.fillMaxWidth()){r.open(ep)}}
+                if(feed.before>0)item(span={GridItemSpan(maxLineSpan)}){EarlierEpisodes(feed)}
+                items(feed.rows,key={it.s("Id")}){ep->
+                    val on=ep.s("Id")==p.anchor?.s("Id")
+                    EpisodeCard(ep,on,if(on)Modifier.fillMaxWidth().focusRequester(current) else Modifier.fillMaxWidth()){r.open(ep)}
+                }
                 if(!feed.finished)item(span={GridItemSpan(maxLineSpan)}){EpisodeEnd(feed)}
             }
         }

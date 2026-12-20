@@ -50,6 +50,7 @@ type info struct {
 	PlaySessionId string
 }
 type item struct {
+	LocalPositionTicks                                                                           int64 `json:",omitempty"`
 	PrimaryImageItemId, ParentThumbImageTag                                                      string
 	ChildCount                                                                                   int
 	Chapters                                                                                     []chapter
@@ -243,6 +244,7 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 		page.TotalRecordCount = len(rows)
 	}
 	for i := range page.Items {
+		page.Items[i].LocalPositionTicks = 0
 		page.Items[i].MediaSources = nil
 		page.Items[i].sanitize()
 	}
@@ -328,6 +330,12 @@ func (c *client) detail(id string) (any, error) {
 	}
 	c.lastDetail.store(id, it.MediaSources)
 	it.sanitize()
+	it.LocalPositionTicks = 0
+	if len(it.MediaSources) > 0 && c.loginID != 0 {
+		items := []item{it}
+		c.localPositions(items)
+		it = items[0]
+	}
 	return it, nil
 }
 

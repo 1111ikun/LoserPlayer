@@ -105,6 +105,20 @@ internal fun timeline(server:List<Chapter>,file:List<Chapter>,d:Long,head:Long,t
     val intro=si?:fi?:if(head in 1 until credits.start)Window(0,head,false) else null
     return Timeline(points,intro,credits)
 }
+internal fun resumeTicks(item:Json):Long{
+    val ticks=item.progress()
+    val length=item.n("RunTimeTicks")
+    return if(ticks>0 && (length<=0 || ticks<length) && !item.obj("UserData").b("Played"))ticks else 0L
+}
+
+internal fun playbackProblem(message:String,decoder:Boolean):String=when{
+    message.contains("校验失败")->message
+    message.contains("HTTP 401") || message.contains("HTTP 403") || message.contains("登录")->"请检查登录状态和播放权限 · $message"
+    message.contains("HTTP 5")->"服务器暂时不可用，请稍后重试 · $message"
+    decoder->"当前内核解码失败 · $message"
+    message.contains("IO_") || message.contains("节点")->"视频读取中断，请检查网络或线路 · $message"
+    else->message
+}
 internal fun nextIndex(episodes:List<Json>,id:String):Int {
     val i=episodes.indexOfFirst{it.s("Id")==id}
     if(i<0)return -1

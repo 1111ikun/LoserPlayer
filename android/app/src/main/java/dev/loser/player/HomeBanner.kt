@@ -35,7 +35,7 @@ internal fun Json.metadata():String=listOfNotNull(
     optJSONArray("Genres").strings().take(3).joinToString(" / ").ifBlank{null}
 ).joinToString("   ·   ")
 
-@Composable internal fun HomeBanner(r:Router,items:List<Json>){
+@Composable internal fun HomeBanner(r:Router,items:List<Json>,resumeError:Boolean=false){
     if(items.isEmpty())return
     var index by rememberSaveable{mutableIntStateOf(0)}
     val current=index%items.size
@@ -79,7 +79,7 @@ internal fun Json.metadata():String=listOfNotNull(
     val focus=remember{FocusRequester()}
     var entered by rememberSaveable{mutableStateOf(false)}
     LaunchedEffect(Unit){
-        if(!entered){
+        if(!entered && r.returnToResume.isEmpty()){
             entered=true
             input.requestInputMode(InputMode.Keyboard)
             focus.requestFocus()
@@ -90,6 +90,10 @@ internal fun Json.metadata():String=listOfNotNull(
     Box(Modifier.padding(horizontal=Inset).fillMaxWidth().height(224.dp)
         .focusRequester(focus).onFocusChanged{held=it.isFocused}
         .onPreviewKeyEvent{event->
+            if(event.key==Key.DirectionDown && event.type==KeyEventType.KeyDown && (Api.resumeRows.isNotEmpty() || resumeError)){
+                val moved=runCatching{r.resumeFirst.requestFocus()}.getOrDefault(false)
+                if(moved)return@onPreviewKeyEvent true
+            }
             val direction=when(event.key){
                 Key.DirectionLeft->-1
                 Key.DirectionRight->1

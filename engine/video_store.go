@@ -493,18 +493,36 @@ func (s *stream) restoreVideo(src source) {
 		return
 	}
 	idx, ok := d.loadIndex()
+	s.restoreIndex(src, idx, ok, false)
+}
+func (s *stream) restoreIndex(src source, idx videoIndex, ok, background bool) {
+	d := &s.cache
 	if ok {
-		// PlaybackInfo was just authorized. A versioned source is already
-		// validated. Otherwise compare a tiny range before reuse, including
-		// STRM libraries which report the shortcut size instead of the movie.
+		// Versioned sources do not need a separate GET. For a local start,
+		// beginCheck still requires a new grant with the identical cache key.
 		verified := (src.ETag != "" || src.DateModified != "") && src.Size == idx.Size
-		// Only after a fresh successful PlaybackInfo response. The lease is
-		// tied to one authenticated client and never extended by a local read.
+		// Only a previous successful network validation can create this
+		// lease. Local reads do not extend its lifetime.
 		if !verified && s.c != nil && s.c.loginID != 0 && s.cacheKey != "" {
 			if v := s.c.validatedVideo(s.cacheKey, idx); v != nil {
 				verified = true
 				s.versionRoute = v.network
 				s.validated = v.validated
+			}
+		}
+		if !verified && background {
+			n := d.through(0, min(4096, idx.Size), idx.Size)
+			if n > 0 {
+				head := make([]byte, n)
+				if got, e := d.get(0, idx.Size, head); e == nil && int64(got) == n {
+					s.check = &resumeCheck{done: make(chan struct{}), prefix: head, index: idx}
+					verified = true // provisional disk-only reads
+				}
+			}
+			if !verified && s.original == nil {
+				s.terminal = errors.New("无法读取缓存文件头，请重试")
+				d.slots = map[int64]*cachedPage{}
+				return
 			}
 		}
 		if !verified {
@@ -557,6 +575,10 @@ func (s *stream) verifyPrefix(idx videoIndex) (bool, error) {
 	if got, e := s.cache.get(0, idx.Size, old); e != nil || int64(got) != n {
 		return false, nil
 	}
+	return s.comparePrefix(idx, old)
+}
+func (s *stream) comparePrefix(idx videoIndex, old []byte) (bool, error) {
+	n := int64(len(old))
 	t, e := s.getRange(0, n, false)
 	if e != nil {
 		return false, e
@@ -569,7 +591,7 @@ func (s *stream) verifyPrefix(idx videoIndex) (bool, error) {
 	if read > 0 {
 		s.accountDownload(t.route, int64(read), s.bytes.add(0, int64(read)), 0)
 	}
-	if e != nil && t.end == n {
+	if e != nil && s.size == idx.Size {
 		return false, errors.New("缓存校验未完成，请检查网络后重试")
 	}
 	return e == nil && s.size == idx.Size && idx.Tag == s.tag && idx.Modified == s.modified && bytes.Equal(buf, old), nil

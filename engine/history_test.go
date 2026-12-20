@@ -81,3 +81,53 @@ func TestMigratePlayerSettings(t *testing.T) {
 		t.Fatal(v, e)
 	}
 }
+
+func TestUnsentPositionIsScopedAndNeverOverridesServer(t *testing.T) {
+	isolate(t)
+	c, err := newClient("https://demo.invalid/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.user = "alice"
+	c.loginID = 11
+	defer c.cancel()
+	start := func(pos int64) *stream {
+		q := command{ID: "episode", Title: "demo", Duration: 2000000000, Position: pos, Event: "Start"}
+		s := &stream{c: c, prefs: defaults(), log: newPlayLog(c, q, "v1"), session: playback{item: q.ID}}
+		if err := s.saveHistory(q); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	prior := start(300000000)
+	if err := prior.setSyncResult(true); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int64) {
+		t.Helper()
+		rows := []item{{Id: "episode"}, {Id: "episode2"}}
+		rows[0].UserData.PlaybackPositionTicks = 950000000
+		c.localPositions(rows)
+		if rows[0].LocalPositionTicks != want || rows[0].UserData.PlaybackPositionTicks != 950000000 || rows[1].LocalPositionTicks != 0 {
+			t.Fatal(rows)
+		}
+	}
+	check(300000000)
+	c.user = "bob"
+	check(0)
+	c.user = "alice"
+	newer := start(500000000)
+	if err := newer.setSyncResult(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := prior.setSyncResult(true); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := newer.setSyncResult(true); err != nil {
+		t.Fatal(err)
+	}
+	check(500000000)
+	c.clearPending("episode")
+	check(0)
+}

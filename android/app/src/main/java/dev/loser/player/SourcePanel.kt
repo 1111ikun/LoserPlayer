@@ -1,6 +1,9 @@
 package dev.loser.player
 
 import android.content.Intent
+import android.content.Context
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -79,7 +82,23 @@ internal fun Json.tracksOf(kind:String)=list("MediaStreams").filter{
     }
 }
 
-@Composable internal fun PlayOptions(item:Json,extra:@Composable RowScope.()->Unit){
+internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=item.progress(),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false){
+    val id=item.s("Id")
+    val known=if(quick)Api.recentDetail(id) else item
+    val source=src.ifEmpty{known?.list("MediaSources")?.firstOrNull()?.s("Id").orEmpty()}
+    val cmd=Intent(context,PlayerActivity::class.java).putExtra("id",id).putExtra("src",source)
+        .putExtra("ticks",ticks).putExtra("owner",Api.login).putExtra("label",item.display())
+    audio?.let{cmd.putExtra("audio",it)}
+    subtitle?.let{cmd.putExtra("subtitle",it)}
+    val ticket=if(known!=null)Api.beginLaunch(context,known,source,ticks,audio,subtitle)?:return else 0L
+    try{context.startActivity(cmd.putExtra("ticket",ticket))}
+    catch(e:android.content.ActivityNotFoundException){
+        Api.discardLaunch(ticket)
+        android.widget.Toast.makeText(context,"找不到播放窗口",android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable internal fun PlayOptions(item:Json,allEpisodes:(()->Unit)?=null,extra:@Composable RowScope.()->Unit){
     val context=LocalContext.current
     val id=item.s("Id")
     val sources=item.list("MediaSources")
@@ -117,22 +136,34 @@ internal fun Json.tracksOf(kind:String)=list("MediaStreams").filter{
             val named=tracks.find{it.optInt("Index")==value}?:tracks.find{it.b("IsDefault")}
             return if(choice==null)named?.let{"自动 · "+it.trackTitle()}?:"自动" else named?.trackTitle()?:"自动"
         }
-        fun play(from:Long){
-            val cmd=Intent(context,PlayerActivity::class.java).putExtra("id",id).putExtra("src",sid).putExtra("ticks",from).putExtra("owner",Api.login)
-            audio?.let{cmd.putExtra("audio",it)}
-            subtitle?.let{cmd.putExtra("subtitle",it)}
-            val ticket=Api.beginLaunch(context,item,sid,from,audio,subtitle)?:return
-            cmd.putExtra("ticket",ticket)
-            try{context.startActivity(cmd)}
-            catch(e:android.content.ActivityNotFoundException){Api.discardLaunch(ticket);meta="找不到播放窗口"}
+        fun play(from:Long)=startPlayback(context,item,sid,from,audio,subtitle)
+        val initial=remember{FocusRequester()}
+        var entered by rememberSaveable{mutableStateOf(false)}
+        LaunchedEffect(Unit){
+            if(tv && !entered && (allEpisodes!=null || resumeTicks(item)>0L)){
+                entered=true
+                runCatching{initial.requestFocus()}
+            }
         }
+        val ep=if(item.s("Type")=="Episode")" · 第 "+item.n("IndexNumber")+" 集" else ""
+        val resume=resumeTicks(item)
+        val local=item.n("LocalPositionTicks")
+        val label=if(resume>0L)(if(local>0)"服务器  " else "续播  ")+duration(resume/10000) else "立即播放"+ep
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+            if(local>0L){
+                Hint("本机进度尚未同步，选择这次从哪里继续")
+                Pill("本机  "+duration(local/10000)){play(local)}
+            }
+            if(!tv && allEpisodes!=null){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Lead(label,Modifier.weight(1f)){play(resume)}
+                    Pill("选集",click=allEpisodes)
+                }
+            }
             Strip{
-                val ep=if(item.s("Type")=="Episode")" · 第 "+item.n("IndexNumber")+" 集" else ""
-                if(item.progress()>0L){
-                    Lead("续播  "+duration(item.progress()/10000)){play(item.progress())}
-                    Pill("从头播放"){play(0)}
-                }else Lead("立即播放"+ep){play(0)}
+                if(tv || allEpisodes==null)Lead(label,Modifier.focusRequester(initial)){play(resume)}
+                if(tv && allEpisodes!=null)Pill("全部剧集",click=allEpisodes)
+                if(resume>0L)Pill("从头播放"){play(0)}
                 extra()
             }
             if(src!=null)Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(3.dp)){

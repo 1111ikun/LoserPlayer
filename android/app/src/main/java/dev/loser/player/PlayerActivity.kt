@@ -111,11 +111,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private var tailStart=-1L
     private var tailDone=false
     private var jumpedAt=0L
-    private var ready=false
+    private var ready by mutableStateOf(false)
     private var loadTime=0L
     private var firstFrameMs by mutableLongStateOf(0L)
     private var askedQuota=false
-    private var inForeground=true
+    private var inForeground=false
     private var closed=false
     private var resumeFocus=false
     private var audioReq:AudioFocusRequest?=null
@@ -170,17 +170,19 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         val extras=savedInstanceState?:intent.extras
         fun choice(name:String)=extras?.takeIf{it.containsKey(name)}?.getInt(name)
         load(savedInstanceState?.getString("item")?:intent.getStringExtra("id").orEmpty(),
-            savedInstanceState?.getString("src")?:intent.getStringExtra("src").orEmpty(),savedInstanceState?.getLong("pos")?:intent.getLongExtra("ticks",0),requestedAudio=choice("audio"),requestedSub=choice("subtitle"),ticket=if(savedInstanceState==null)intent.getLongExtra("ticket",0L) else 0L)
+            savedInstanceState?.getString("src")?:intent.getStringExtra("src").orEmpty(),savedInstanceState?.getLong("pos")?:intent.getLongExtra("ticks",0),requestedAudio=choice("audio"),requestedSub=choice("subtitle"),
+            label=savedInstanceState?.getString("label")?:intent.getStringExtra("label").orEmpty(),ticket=if(savedInstanceState==null)intent.getLongExtra("ticket",0L) else 0L)
         scope.launch {
             while(isActive){
-                delay(if(!ready && !closed && now()-loadTime<3000L)50L else 260L)
+                delay(if(!ready && !closed && now()-loadTime<3000L)32L else 260L)
                 try{tick()}catch(e:Exception){if(e !is CancellationException)fail(e.explain())}
             }
         }
     }
     override fun onSaveInstanceState(outState:Bundle){
-        if(detail.s("Id").isNotBlank()){
-            outState.putString("item",detail.s("Id"));outState.putLong("pos",position*10000)
+        if(targetId.isNotBlank()){
+            outState.putString("label",targetLabel)
+            outState.putString("item",targetId);outState.putLong("pos",position*10000)
             outState.putString("src",source)
             audio?.let{outState.putInt("audio",it)}
             sub?.let{outState.putInt("subtitle",it)}
@@ -188,9 +190,34 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         super.onSaveInstanceState(outState)
     }
     private var source=""
+    private var targetId=""
+    private var targetLabel by mutableStateOf("")
+    private var choosingVersion by mutableStateOf(false)
+    private var decoderError by mutableStateOf(false)
+    private var locked by mutableStateOf(false)
+    private var boosting by mutableStateOf(false)
+    private var restartUntil by mutableLongStateOf(0L)
+    private var requestedKernel:Boolean?=null
+    private var restoreSpeed:Float?=null
+    private var failureNext=false
+    private var failureTicks=0L
+    private fun hold(active:Boolean){
+        val enable=active && !paused && ready && !locked && !loading
+        if(enable==boosting)return
+        boosting=enable
+        backend?.speed(if(enable)preferences.getFloat("holdSpeed",2f) else speed)
+    }
+    private fun retry(mpv:Boolean?=requestedKernel){
+        restoreSpeed=if(ready)speed else restoreSpeed
+        load(targetId,source,if(failureNext)failureTicks else position*10000,consecutive=failureNext,
+            requestedAudio=audio,requestedSub=sub,tryMpv=mpv,label=targetLabel)
+    }
     private fun load(id:String,src:String="",ticks:Long=0,consecutive:Boolean=false,
-                     requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L){
+                     requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L,label:String=""){
         stopStream(false)
+        targetId=id;source=src;targetLabel=label;requestedKernel=tryMpv
+        failureNext=consecutive;failureTicks=ticks
+        decoderError=false;choosingVersion=false;boosting=false;restartUntil=0;locked=false
         val gen=++generation
         if(!consecutive)sequence=0
         loadTime=now();firstFrameMs=0
@@ -211,15 +238,25 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         appScope.launch(Dispatchers.Main.immediate){
             try{
                 val it=handoff?.item?:Api.detail(id)
-                if(gen!=generation || closed)return@launch
+                if(gen!=generation || closed || owner!=Api.login){
+                    handoff?.let{job->Api.call("close","Key" to job.result.await().n("Key"))}
+                    return@launch
+                }
                 detail=it
+                targetLabel=it.display()
                 val series=if(it.s("Type")=="Episode")it.s("SeriesId") else ""
                 if(series.isNotEmpty())scope.launch{
                     val rows=runCatching{episodeNeighbors(it)}.getOrDefault(emptyList())
                     if(gen==generation){episodes=rows;next=nextIndex(rows,id)}
                 }
                 val sources=it.list("MediaSources")
-                val version=sources.firstOrNull{v->v.s("Id")==src}?:sources.firstOrNull()?:json()
+                if(handoff==null && src.isEmpty() && sources.size>1 && !consecutive){
+                    choosingVersion=true
+                    loading=false
+                    return@launch
+                }
+                val version=if(src.isEmpty())sources.firstOrNull()?:json() else
+                    sources.firstOrNull{v->v.s("Id")==src}?:error("原版本已不可用，请返回详情选择其他版本")
                 source=version.s("Id")
                 val result=handoff?.result?.await()?:Api.authorize(applicationContext,owner,it,source,ticks,requestedAudio,requestedSub)
                 val handle=result.n("Key")
@@ -229,7 +266,8 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 audio=result.optInt("ChosenAudio",-1).takeIf{v->v>=0}
                 sub=if(result.isNull("ChosenSubtitle"))null else result.optInt("ChosenSubtitle")
                 audioDelay=result.optDouble("AudioDelay",0.0);subDelay=result.optDouble("SubDelay",0.0)
-                speed=result.optDouble("Speed",1.0).toFloat().coerceIn(.25f,4f)
+                speed=restoreSpeed?:result.optDouble("Speed",1.0).toFloat().coerceIn(.25f,4f)
+                restoreSpeed=null
                 val prefer=preferences.getString("core","auto")
                 automatic=prefer=="auto" && tryMpv==null
                 serverChapters=result.chapters()
@@ -252,7 +290,10 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         return 0
     }
     private fun startBackend(){
-        if(closed || !hasSurface || backend!=null || key<=0 || error.isNotEmpty() || !inForeground)return
+        // Exo can open the local container and select tracks while the first
+        // layout/rotation creates the Surface. mpv/EGL needs a valid Surface.
+        if(closed || backend!=null || key<=0 || error.isNotEmpty() || !inForeground)return
+        if(!hasSurface && (activeMpv || !media.b("LocalStart")))return
         try{
             focus()
             val current=media.copy().put("Audio",trackOrdinal("AudioTracks",audio)).put("Subtitle",trackOrdinal("SubTracks",sub))
@@ -307,10 +348,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 swapped=true;diagnosis="$message，尝试 "+kernel(!activeMpv)
                 switchTo(!activeMpv)
             }
-            else->fail(message)
+            else->{decoderError=decoder;fail(message)}
         }
     }
     private fun releaseBackend(){
+        hold(false)
         val old=backend?:return
         backend=null
         pendingStats?.cancel();pendingStats=null
@@ -323,11 +365,16 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             "Paused" to paused,"Event" to event,"Completed" to completed,"Audio" to audio,"Subtitle" to sub,
             "PickedAudio" to pickedAudio,"PickedSubtitle" to pickedSub,"AudioDelay" to audioDelay,"SubDelay" to subDelay)
         val previous=lastWrite
+        val owner=Api.login
+        val itemId=detail.s("Id")
         lastReport=now()
         val started=ready
+        val checking=media.b("LocalStart") && (stats.length()==0 || stats.b("Checking") || stats.b("Rejected"))
         lastWrite=appScope.launch{
             previous?.join()
-            try{ if(event!="Stopped" || started || completed)Api.raw(q) }catch(_:Exception){}
+            try{ if(event!="Stopped" || started || completed)Api.raw(q) }catch(e:Exception){
+                if(event=="Stopped" && owner==Api.login && (!checking || e.explain().contains("已存本机")))Api.reportIssue(owner,itemId,e.explain())
+            }
             finally{ if(event=="Stopped") runCatching{Api.call("close","Key" to k)} }
         }
     }
@@ -337,11 +384,15 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         releaseBackend()
         if(key!=0L) {
             report("Stopped",done)
-            if(ready)Api.trackPosition(detail.s("Id"),if(done)0L else position*10000)
+            if(ready && !stats.b("Rejected"))Api.trackPosition(detail.s("Id"),if(done)0L else position*10000)
         }
         key=0
     }
-    private fun fail(text:String){error=text;menu="";loading=false;controls();stopStream(false)}
+    private fun fail(text:String){
+        note="";locked=false;error=text;menu="";loading=false;controls()
+        if(ready)failureTicks=position*10000
+        stopStream(false)
+    }
     private fun finishPlayback(){
         position=length
         val target=episodes.getOrNull(next)
@@ -349,7 +400,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         sequence++
         stopStream(true)
         if(media.b("AutoNext") && target!=null && (limit==0L || sequence<limit)){
-            load(target.s("Id"),consecutive=true)
+            playEpisode(target,true)
         }else finish()
     }
     private fun tick(){
@@ -363,10 +414,13 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         b.tick()
         if(!b.loaded && rollback!=null && now-startedAt>18000 && b.error.isEmpty())b.error="等待首帧超时"
         if(b.error.isNotEmpty()){
-            recover(b.error,b.decoderFailure && stats.s("Problem").isBlank())
+            val reason=stats.s("Problem")
+            if(reason.isNotBlank())fail(reason)
+            else recover(b.error,b.decoderFailure)
             return
         }
-        if(b.ended){finishPlayback();return}
+        val checking=media.b("LocalStart") && (stats.length()==0 || stats.b("Checking"))
+        if(b.ended && !checking){finishPlayback();return}
         loading=b.buffering || !b.loaded
         if(b.total>0)length=b.total
         if(b.loaded){
@@ -382,12 +436,17 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             if(!before && sub!=null && sub!!>=0){
                 media.list("Tracks").find{it.s("Type").equals("subtitle",true) && it.b("IsExternal") && it.n("Index")==sub?.toLong()}?.let{external(it)}
             }
-            if(!ready){firstFrameMs=now()-loadTime;ready=true;report("Start");controls();publishState()}
+            if(!ready){
+                firstFrameMs=now()-loadTime;ready=true
+                if(fromResume)restartUntil=now+6000
+                report("Start");controls();publishState()
+            }
+            if(now>=restartUntil)restartUntil=0
             if(!paused && !loading && before && inForeground)watched+=(now-lastTick).coerceIn(0,800)
             if(now-lastReport>=12000)report("TimeUpdate")
             if(now-jumpedAt>650)actions(now)
             if(backend!==b)return
-            if(!warmed && next>=0 && length>0 && position>length*.8 && length-position<480000){
+            if(!checking && !warmed && next>=0 && length>0 && position>length*.8 && length-position<480000){
                 warmed=true
                 val nextId=episodes[next].s("Id");val sid=detail.s("SeriesId")
                 scope.launch{runCatching{Api.call("warm-episode","ID" to nextId,"Series" to sid)}}
@@ -395,7 +454,8 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         }
         lastTick=now
         if(media.n("SleepMinutes")>0 && now-created>=media.n("SleepMinutes")*60000){finish();return}
-        if(now-lastStats>=1000 && pendingStats?.isActive!=true){
+        val interval=if(checking)200 else 1000
+        if(now-lastStats>=interval && pendingStats?.isActive!=true){
             val gap=(now-lastStats).coerceAtLeast(1000);lastStats=now
             val k=key
             val seekTime=jumpedAt
@@ -403,6 +463,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 runCatching{
                     val m=Api.call("stats","Key" to k,"Paused" to paused,"Ready" to b.loaded,"Seeking" to (now-jumpedAt<500),"Duration" to length*10000,"Buffered" to b.ahead,"Forward" to b.forward)
                     if(key==k && backend===b && seekTime==jumpedAt){
+                        if(m.b("Rejected")){
+                            stats=m
+                            fail(m.s("Problem").ifBlank{"缓存校验失败，请重试"})
+                            return@launch
+                        }
                         diskExtra=if(now-seekTime>650)m.n("DiskAhead").coerceAtLeast(0) else 0
                         stats=m;rate=(m.n("Received")-lastTraffic).coerceAtLeast(0)*1000/gap;lastTraffic=m.n("Received")
                         if(!askedQuota && media.n("QuotaGiB")>0 && m.n("ProxyBytes")>0 && media.n("MonthProxy")+m.n("ProxyBytes")>=media.n("QuotaGiB")*1073741824L){
@@ -431,7 +496,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 if(tailStart<0 || position<tailStart)tailStart=position
                 val left=5000-(position-tailStart)
                 if(left<=0 && !paused && !loading)doTail(true) else skipTail="取消跳片尾 ${(left.coerceAtLeast(0)+999)/1000} 秒"
-            }else skipTail=if(c.explicit)"跳过片尾" else "跳过片尾 · 估计"
+            }else skipTail=when{
+                c.explicit && c.end<length->"跳到彩蛋"
+                c.explicit->"跳过片尾"
+                else->"跳过片尾 · 估计"
+            }
         }else tailStart=-1
     }
     private fun doIntro(auto:Boolean=false){
@@ -457,7 +526,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         controls();publishState()
     }
     private fun jump(sign:Int)=seek(position+sign*media.n("Jump").coerceAtLeast(1)*1000)
-    private fun advance(){episodes.getOrNull(next)?.let{load(it.s("Id"))}}
+    private fun playEpisode(ep:Json,consecutive:Boolean=false){
+        val item=Api.withPosition(ep)
+        load(item.s("Id"),ticks=resumeTicks(item),consecutive=consecutive,label=item.display())
+    }
+    private fun advance(){episodes.getOrNull(next)?.let{playEpisode(it)}}
     private fun publishState(){
         if(!::session.isInitialized)return
         val actions=PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_SEEK_TO or
@@ -465,6 +538,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         session.setPlaybackState(PlaybackState.Builder().setActions(actions).setState(if(paused)PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING,position,speed).build())
     }
     private fun pause(p:Boolean){
+        if(p)hold(false)
         if(!p && paused)focus()
         paused=p;backend?.pause(p);controls();publishState()
         if(p)window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -529,6 +603,12 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         val e=event
         if(e.action==KeyEvent.ACTION_DOWN && error.isBlank()){
             val hidden=!shown && menu.isEmpty()
+            val prompt=skipIntro.isNotEmpty() || skipTail.isNotEmpty() || timeline.hasNext(position,detail.s("Type")=="Episode",next)
+            // Leave the complete down/up pair to the focused Compose button.
+            // Showing controls here used to steal focus and run the wrong action.
+            if(hidden && prompt && (e.keyCode==KeyEvent.KEYCODE_DPAD_CENTER || e.keyCode==KeyEvent.KEYCODE_ENTER ||
+                e.keyCode==KeyEvent.KEYCODE_DPAD_LEFT || e.keyCode==KeyEvent.KEYCODE_DPAD_RIGHT))
+                return super.dispatchKeyEvent(e)
             when(e.keyCode){
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,KeyEvent.KEYCODE_SPACE->{pause(!paused);return true}
                 KeyEvent.KEYCODE_MEDIA_PLAY->{pause(false);return true}
@@ -547,12 +627,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                         when(e.keyCode){
                             KeyEvent.KEYCODE_DPAD_LEFT->jump(-1)
                             KeyEvent.KEYCODE_DPAD_RIGHT->jump(1)
-                            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER->when{
-                                skipIntro.isNotEmpty()->doIntro()
-                                timeline.hasNext(position,detail.s("Type")=="Episode",next)->advance()
-                                skipTail.isNotEmpty()->doTail()
-                                else->pause(!paused)
-                            }
+                            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER->if(e.repeatCount==0)pause(!paused)
                         }
                         return true
                     }
@@ -566,24 +641,81 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         BackHandler(menu.isNotBlank()){menu="";controls()}
         var sliding by remember{mutableStateOf<Float?>(null)}
         val initial=remember{FocusRequester()}
+        val inputs=androidx.compose.ui.platform.LocalInputModeManager.current
         Box(Modifier.fillMaxSize().background(Color.Black)){
             AndroidView(factory={layer},modifier=Modifier.fillMaxSize())
+            if(stats.b("Rejected") || error.contains("403") || error.contains("登录"))Box(Modifier.matchParentSize().background(Color.Black))
             if(mini)return@Box
-            PlaybackGestures(this@PlayerActivity,audioManager,!tv && menu.isEmpty() && !loading && error.isEmpty()){
+            if(choosingVersion){
+                val sources=detail.list("MediaSources")
+                Column(Modifier.align(Alignment.Center).widthIn(max=440.dp).background(Panel,Shape).padding(20.dp),
+                    verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    Heading("选择播放版本")
+                    LazyColumn(Modifier.weight(1f,false),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        itemsIndexed(sources){i,v->
+                            Pill(v.s("Name").ifBlank{"版本 "+(i+1)},modifier=Modifier.fillMaxWidth()){
+                                load(targetId,v.s("Id"),position*10000,label=targetLabel)
+                            }
+                        }
+                    }
+                    Pill("返回"){finish()}
+                }
+                return@Box
+            }
+            BackHandler(locked){locked=false;controls()}
+            if(locked){
+                var showUnlock by remember{mutableStateOf(true)}
+                LaunchedEffect(showUnlock){if(showUnlock){delay(3000);showUnlock=false}}
+                Box(Modifier.matchParentSize().clickable{showUnlock=!showUnlock})
+                if(showUnlock)Pill("解除锁屏",modifier=Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(24.dp)){
+                    locked=false;controls()
+                }
+                return@Box
+            }
+            PlaybackGestures(this@PlayerActivity,audioManager,!tv && menu.isEmpty() && !loading && error.isEmpty(),
+                playhead={position to length},seek=::seek,skip={direction->
+                    if(direction==0)pause(!paused) else jump(direction)
+                },boost=::hold,zoom={inward->
+                    changePicture(Picture(if(picture.stretch)PictureRatio.Original else picture.ratio,inward))
+                    say(if(inward)"已铺满屏幕" else "已恢复完整画面")
+                }){
                 if(menu.isNotBlank()){menu="";controls()}else if(shown)shown=false else controls()
             }
-            if(loading && error.isEmpty())CircularProgressIndicator(Modifier.align(Alignment.Center))
+            if(boosting)Text("临时 "+preferences.getFloat("holdSpeed",2f)+"×",Modifier.align(Alignment.TopCenter)
+                .padding(top=65.dp).background(Panel,Shape).padding(10.dp),color=Lime)
+            if(loading && error.isEmpty())Column(Modifier.align(Alignment.Center).background(Bg.copy(alpha=.80f),Shape)
+                .padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
+                CircularProgressIndicator(Modifier.size(28.dp),strokeWidth=3.dp)
+                val stage=when{
+                    detail.length()==0->"正在获取影片信息"
+                    key==0L->"正在获取播放授权与视频数据"
+                    stats.b("Checking")->"已读取本地缓存，正在校验片源"
+                    ready->"正在缓冲"+if(rate>0)" · "+bytes(rate)+"/s" else ""
+                    media.b("LocalStart")->"正在读取本地缓存"
+                    else->"正在准备首帧"
+                }
+                Text(stage,fontSize=14.sp)
+                if(!ready && position>0)Hint("从 "+duration(position)+" 继续播放")
+                if(!ready)Pill("取消"){finish()}
+            }
             if(error.isNotEmpty()){
-                Column(Modifier.align(Alignment.Center).padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
-                    Notice(error)
+                Column(Modifier.align(Alignment.Center).background(Bg.copy(alpha=.92f),Shape).padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    Text(targetLabel.ifBlank{"播放失败"},maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Notice(playbackProblem(error,decoderError))
+                    if(position>0)Hint("已保留播放位置 "+duration(position))
+                    val retryFocus=remember{FocusRequester()}
+                    LaunchedEffect(Unit){if(tv)runCatching{retryFocus.requestFocus()}}
                     Strip{
+                        Lead("重试",Modifier.focusRequester(retryFocus)){retry()}
                         Pill("返回"){finish()}
-                        Lead("重试"){load(detail.s("Id").ifBlank{intent.getStringExtra("id").orEmpty()},source,position*10000,requestedAudio=audio,requestedSub=sub)}
-                        if(Native.hasMpv() && detail.s("Id").isNotBlank())Pill("改用 "+kernel(!activeMpv)){
-                            load(detail.s("Id"),source,position*10000,requestedAudio=audio,requestedSub=sub,tryMpv=!activeMpv)
+                        if(detail.list("MediaSources").size>1)Pill("换版本"){choosingVersion=true}
+                        if(Native.hasMpv() && decoderError)Pill("改用 "+kernel(!activeMpv)){
+                            retry(!activeMpv)
                         }
                     }
                 }
+            }else if(key==0L || !ready){
+                // Keep the first layout cheap while opening the file and decoder.
             }else if(shown && menu.isEmpty() && !tv){
                 val kind=videoDecoder.substringBefore(" · ").takeIf{it=="硬解" || it=="软解"}.orEmpty()
                 MobileControls(detail.display(),videoFormat(media.obj("Video")),kernel(activeMpv)+if(kind.isEmpty())"" else "  $kind",Native.hasMpv(),
@@ -597,6 +729,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                         "暂停"->pause(!paused)
                         "内核"->swap()
                         "小窗"->pip()
+                        "锁屏"->{hold(false);locked=true;shown=false}
                         else->menu=action
                     }
                 }
@@ -612,7 +745,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     Pill("信息"){menu="信息"}
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xe7081016),Bg))).safeDrawingPadding().padding(horizontal=Inset,vertical=9.dp)){
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                    if(length>0)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                         Text(duration(sliding?.let{(it*length).toLong()}?:position),fontSize=13.sp)
                         Slider(value=sliding?:(position.toFloat()/length.coerceAtLeast(1)).coerceIn(0f,1f),onValueChange={controls();sliding=it},
                             onValueChangeFinished={sliding?.let{seek((it*length).toLong())};sliding=null},modifier=Modifier.weight(1f),
@@ -633,16 +766,33 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             }
             if(menu.isEmpty() && error.isBlank()){
                 Strip(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end=Inset,bottom=if(shown)128.dp else 28.dp)){
-                    if(skipIntro.isNotEmpty())Pill(skipIntro,true){doIntro()}
-                    if(skipTail.isNotEmpty())Pill(skipTail){doTail()}
-                    if(timeline.hasNext(position,detail.s("Type")=="Episode",next))Lead("播放下一集"){advance()}
+                    val prompt=remember{FocusRequester()}
+                    val hasNext=timeline.hasNext(position,detail.s("Type")=="Episode",next)
+                    val first=when{
+                        skipIntro.isNotEmpty()->1
+                        skipTail.isNotEmpty()->2
+                        hasNext->3
+                        else->0
+                    }
+                    fun target(i:Int)=if(i==first)Modifier.focusRequester(prompt) else Modifier
+                    LaunchedEffect(first,shown){
+                        if(tv && !shown && first>0){
+                            inputs.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                            withFrameNanos{}
+                            runCatching{prompt.requestFocus()}
+                        }
+                    }
+                    if(first==0 && restartUntil>0 && shown)Pill("从头播放"){restartUntil=0;seek(0)}
+                    if(skipIntro.isNotEmpty())Pill(skipIntro,true,target(1)){doIntro()}
+                    if(skipTail.isNotEmpty())Pill(skipTail,modifier=target(2)){doTail()}
+                    if(hasNext)Lead("播放下一集",target(3)){advance()}
                 }
             }
             if(menu.isNotEmpty() && error.isEmpty())Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(max=if(tv)410.dp else 356.dp).fillMaxWidth()
                 .background(Bg.copy(alpha=.96f)).safeDrawingPadding().padding(horizontal=20.dp,vertical=10.dp)){
                 PanelContent()
             }
-            if(note.isNotEmpty())Box(Modifier.align(Alignment.TopCenter).padding(top=68.dp).background(Panel,Shape).padding(10.dp)){Notice(note)}
+            if(note.isNotEmpty() && error.isEmpty())Box(Modifier.align(Alignment.TopCenter).padding(top=68.dp).background(Panel,Shape).padding(10.dp)){Notice(note)}
         }
     }
     @Composable private fun PanelContent(){
@@ -780,26 +930,43 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         var sid by remember(id){mutableStateOf(detail.s("SeasonId"))}
         var seasons by remember(series){mutableStateOf(emptyList<Json>())}
         LaunchedEffect(series){runCatching{seasons=Api.browse("detail-seasons",series).list("Items")}}
-        val feed=rememberFeed(series,sid)
+        val feed=rememberFeed(series,sid,anchor=detail.takeIf{it.s("SeasonId")==sid})
         val close=remember{FocusRequester()}
-        LaunchedEffect(Unit){if(tv)runCatching{close.requestFocus()}}
+        val current=remember{FocusRequester()}
         Column(verticalArrangement=Arrangement.spacedBy(9.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 Heading("选集"+if(feed.total>0)"  "+feed.total else "")
                 OrderButton(feed)
                 Pill("收起",modifier=Modifier.focusRequester(close)){menu="";controls()}
             }
-            if(seasons.size>1)LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            val seasonList=rememberLazyListState()
+            LaunchedEffect(sid,seasons){
+                val i=seasons.indexOfFirst{it.s("Id")==sid}
+                if(i>=0)seasonList.scrollToItem(i)
+            }
+            if(seasons.size>1 || feed.before>0 || feed.total>EPISODE_BATCH)LazyRow(state=seasonList,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                item{Pill("回到本集"){
+                    if(sid!=detail.s("SeasonId"))sid=detail.s("SeasonId") else feed.reset(feed.reverse)
+                }}
                 items(seasons){season->Pill(season.s("Name"),sid==season.s("Id")){sid=season.s("Id")}}
             }
-            key(feed,feed.reverse){
-                LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
+            key(feed,feed.revision){
+                val list=rememberLazyListState()
+                LaunchedEffect(feed.initialId){
+                    if(feed.initialId.isNotEmpty()){
+                        list.scrollToItem((feed.initialIndex()-1).coerceAtLeast(0))
+                        withFrameNanos{}
+                        if(tv)runCatching{current.requestFocus()}.onFailure{runCatching{close.requestFocus()}}
+                    }else if(tv)runCatching{close.requestFocus()}
+                }
+                LazyColumn(Modifier.weight(1f),state=list,verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    if(feed.before>0)item{EarlierEpisodes(feed)}
                     items(feed.rows,key={it.s("Id")}){ep->
                         val selected=ep.s("Id")==id
                         Text(listOf(ep.episodeCode(),ep.episodeTitle()).filter{it.isNotBlank()}.joinToString("    ")+if(selected)"    正在播放" else "",
-                            Modifier.fillMaxWidth().action(selected){
+                            Modifier.fillMaxWidth().then(if(selected)Modifier.focusRequester(current) else Modifier).action(selected){
                                 menu="";controls()
-                                if(!selected)load(ep.s("Id"))
+                                if(!selected)playEpisode(ep)
                             }.padding(14.dp),color=if(selected)Lime else Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                     item{EpisodeEnd(feed)}

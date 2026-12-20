@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS plays (
  position_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, received INTEGER NOT NULL,
  proxied INTEGER NOT NULL, reused INTEGER NOT NULL, ended INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS plays_scope ON plays(owner,started DESC);
+CREATE TABLE IF NOT EXISTS resume_status (
+ item TEXT PRIMARY KEY, play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, pending INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS traffic (
  play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, route TEXT NOT NULL,
  name TEXT NOT NULL, proxy INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(play,route));
@@ -185,12 +187,12 @@ func (s *stream) saveHistory(q command) error {
 			return err
 		}
 	}
-	_, err = tx.Exec("INSERT OR REPLACE INTO plays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", l.id, l.owner, l.media, l.title, l.started, time.Now().Unix(), max(0, q.WatchedMs), max(0, q.Position/10000), max(0, q.Duration/10000), m.Received, m.ProxyBytes, m.Reused, q.Completed)
+	_, err = tx.Exec("INSERT INTO plays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,watched_ms=excluded.watched_ms,position_ms=excluded.position_ms,duration_ms=excluded.duration_ms,received=excluded.received,proxied=excluded.proxied,reused=excluded.reused,ended=excluded.ended", l.id, l.owner, l.media, l.title, l.started, time.Now().Unix(), max(0, q.WatchedMs), max(0, q.Position/10000), max(0, q.Duration/10000), m.Received, m.ProxyBytes, m.Reused, q.Completed)
 	if err != nil {
 		return err
 	}
 	for r, n := range traffic {
-		if _, err = tx.Exec("INSERT INTO traffic VALUES(?,?,?,?,?)", l.id, digest(r.ID+"\x00"+r.label()), r.label(), r.Proxy, n); err != nil {
+		if _, err = tx.Exec("INSERT OR REPLACE INTO traffic VALUES(?,?,?,?,?)", l.id, digest(r.ID+"\x00"+r.label()), r.label(), r.Proxy, n); err != nil {
 			return err
 		}
 	}
@@ -276,4 +278,65 @@ func history(c *client, offset int) (historyPage, error) {
 		h.Routes = append(h.Routes, r)
 	}
 	return h, rows.Err()
+}
+
+// Keep a failure marker against the existing history row. A delayed response
+// from a previous player must not replace the outcome of a newer viewing.
+// Never replay an old Stopped message over progress from another device.
+func resumeID(c *client, id string) string {
+	return digest(ownerID(c) + "\x00" + id)
+}
+
+func (s *stream) setSyncResult(pending bool) error {
+	if s.log.id == "" || s.session.item == "" {
+		return nil
+	}
+	db, err := openHistory()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT INTO resume_status(item,play,pending)
+		VALUES(?,?,?) ON CONFLICT(item) DO UPDATE SET play=excluded.play,pending=excluded.pending
+		WHERE (SELECT rowid FROM plays WHERE id=excluded.play) >=
+		      (SELECT rowid FROM plays WHERE id=resume_status.play)`, resumeID(s.c, s.session.item), s.log.id, pending)
+	return err
+}
+
+func (c *client) clearPending(id string) {
+	if db, e := openHistory(); e == nil {
+		defer db.Close()
+		_, _ = db.Exec("UPDATE resume_status SET pending=0 WHERE item=?", resumeID(c, id))
+	}
+}
+
+func (c *client) localPositions(rows []item) {
+	if c.loginID == 0 || len(rows) == 0 {
+		return
+	}
+	db, err := openHistory()
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	owner := ownerID(c)
+	stmt, err := db.Prepare(`SELECT position_ms FROM resume_status JOIN plays ON play=id
+		WHERE item=? AND owner=? AND pending=1 AND ended=0 AND position_ms>0`)
+	if err != nil {
+		return
+	}
+	defer stmt.Close()
+	for i := range rows {
+		it := &rows[i]
+		if it.Id == "" {
+			continue
+		}
+		var ms int64
+		if stmt.QueryRow(resumeID(c, it.Id), owner).Scan(&ms) == nil && ms > 0 && ms < 1e12 {
+			pos := ms * 10000
+			if (it.RunTimeTicks <= 0 || pos < it.RunTimeTicks) && pos/10000 != it.UserData.PlaybackPositionTicks/10000 {
+				it.LocalPositionTicks = pos
+			}
+		}
+	}
 }
