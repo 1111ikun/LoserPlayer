@@ -21,6 +21,7 @@ type settings struct {
 	CacheMode                             string `json:",omitempty"`
 	CacheMiB                              int64  `json:",omitempty"`
 	AutoNext, AutoIntro, AutoCredits      bool
+	PreloadNext, InstantResume            bool
 	SleepMinutes, EpisodeLimit, QuotaGiB  int
 	Keys                                  string
 	Revision                              int
@@ -32,7 +33,7 @@ var platformCache string
 var defaultCacheGiB = 20
 
 func defaults() settings {
-	return settings{Revision: 7, Percent: 20, Speed: 1, Jump: 10, CacheGiB: defaultCacheGiB, HistoryDays: 30, Intro: 30}
+	return settings{Revision: 7, InstantResume: true, Percent: 20, Speed: 1, Jump: 10, CacheGiB: defaultCacheGiB, HistoryDays: 30, Intro: 30}
 }
 
 func (v *settings) validate() error {
@@ -171,12 +172,21 @@ func saveSettings(v settings) (settings, error) {
 	if err != nil {
 		return v, err
 	}
+	prior, _ := readSettings()
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil || os.MkdirAll(filepath.Dir(path), 0700) != nil || atomicSave(path, raw) != nil {
 		return v, errors.New("无法保存播放设置，请检查当前用户的配置目录")
 	}
+	old, oldErr := prior.directory()
+	reset := !v.PreloadNext || old != dir || v.mode() == "memory"
 	if c := current.Load(); c != nil {
 		c.setImageDirectory(v)
+		if reset || prior.videoLimit() != v.videoLimit() {
+			c.episode.cancelJob(0, true)
+		}
+	}
+	if prior.PreloadNext && oldErr == nil && reset {
+		clearEpisode(old)
 	}
 	pruneHistory(v.HistoryDays)
 	v.trim(dir)

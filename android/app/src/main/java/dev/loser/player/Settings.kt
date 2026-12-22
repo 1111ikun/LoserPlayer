@@ -44,7 +44,9 @@ import kotlinx.coroutines.*
     var boost by remember{mutableFloatStateOf(context.preferences.getFloat("holdSpeed",2f))}
     var instant by remember{mutableStateOf(context.preferences.getBoolean("instantResume",true))}
     var metered by remember{mutableStateOf(context.preferences.getBoolean("short",true))}
-    val toggles=listOf("AutoIntro" to "自动跳过片头","AutoCredits" to "自动跳过片尾","AutoNext" to "自动播放下一集","Software" to "兼容内核使用软件解码","SDR" to "兼容内核转换为 SDR")
+    val toggles=listOf("AutoIntro" to "自动跳过片头","AutoCredits" to "自动跳过片尾","AutoNext" to "自动播放下一集",
+        "PreloadNext" to "播到 70% 预缓存下一集",
+        "Software" to "兼容内核使用软件解码","SDR" to "兼容内核转换为 SDR")
     val numbers=listOf("Intro" to "片头秒数，0 关闭","Credits" to "片尾提前秒数，0 用最后 5%","Speed" to "默认倍速","Jump" to "快进快退秒数",
         "Percent" to "预读百分比","Seconds" to "预读时间（秒）","MiB" to "预读大小 MiB","CacheMiB" to "视频上限 MiB（至少 64）",
         "HistoryDays" to "记录天数（7–180）","QuotaGiB" to "代理月流量提醒 GiB","SleepMinutes" to "定时停止分钟","EpisodeLimit" to "连播集数上限")
@@ -112,7 +114,13 @@ import kotlinx.coroutines.*
                 Strip{listOf(1.5f,2f,2.5f,3f).forEach{rate->Pill("长按 ${rate}×",rate==boost){boost=rate}}}
             }
             Heading("跳过与追剧")
-            toggles.forEach{(k,t)->Toggle(t,flags[k]==true){flags[k]=it}}
+            toggles.forEach{(k,t)->
+                Toggle(t,flags[k]==true){flags[k]=it}
+                if(k=="PreloadNext" && flags[k]==true){
+                    Hint(if(mode=="memory")"请在播放缓存中选择智能或手动模式，纯内存模式不预缓存下一集。"
+                        else "非计费网络下支持本地和网盘，只保留一集，重启后可用。命中时先播放并同步校验，会产生额外流量。")
+                }
+            }
             Hint("优先使用影片标记的片头和片尾。缺少标记时使用以下设置，续播不跳片头。")
             numbers.chunked(2).forEachIndexed{index,pair->
                 if(index==2){
@@ -131,8 +139,8 @@ import kotlinx.coroutines.*
                     }.onFailure{note=it.explain()}}}
                     if(mode!="memory")Hint("按大小、时间和百分比中的最大值预读，实际用量受设备和空间限制。")
                     if(mode!="memory"){
-                        Toggle("优先从本地缓存续播",instant){instant=it}
-                        Hint("开启后，校验期间可播放已有片段。校验失败会停播。关闭后每次先等待授权。")
+                        Toggle("优先从本地缓存起播",instant){instant=it}
+                        Hint("从头播放和续播都可先读缓存。校验失败会停播。如需每次先等授权，请同时关闭下一集预缓存。")
                     }
                     Toggle("计费网络仅预读 15 秒",metered){metered=it}
                 }

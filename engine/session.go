@@ -14,6 +14,9 @@ import (
 )
 
 type command struct {
+	DiskNext                                                          bool
+	NextID                                                            string
+	Constrained, AutoAdvance, UseResumeSetting                        bool
 	FastResume, Refresh                                               bool
 	Via                                                               string
 	AudioDelay, SubDelay                                              float64
@@ -37,6 +40,9 @@ type command struct {
 	Save, Metered                                                     bool
 }
 type playback struct {
+	localNode                                    bool
+	nextSeries                                   string
+	QuickStart, PreloadNext, Preloaded           bool
 	LocalStart                                   bool
 	Video                                        *track `json:",omitempty"`
 	Bitrate                                      int64
@@ -147,13 +153,17 @@ func dispatch(q command) (any, error) {
 			return nil, errors.New("播放已结束")
 		}
 		switch q.Op {
+		case "prepare-next":
+			return s.prepareNext(q), nil
 		case "switch-lane":
 			return s.switchLane(q.Offset)
 		case "finish":
 			return s.finish(), nil
 		case "stats":
 			s.playbackState(q.Paused, q.Seeking)
+			s.episodeProgress(q)
 			if q.Ready && !q.Paused && !q.Seeking {
+				s.decoderReady()
 				s.buffer(q)
 			}
 			return s.snapshot(), nil
@@ -263,10 +273,33 @@ func (c *client) play(q command) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.network.active.Load().plain() {
-		endPreconnect := c.node.begin()
-		defer endPreconnect()
+	if q.UseResumeSetting {
+		q.FastResume = prefs.InstantResume
 	}
+	if q.DiskNext {
+		c.episode.foreground(0)
+	}
+	if p := c.takeNext(q, prefs); p != nil {
+		return *p, nil
+	}
+	s, err := c.openPlayback(c.ctx, q, prefs, dir, false)
+	if err != nil {
+		return nil, err
+	}
+	return s.publish(), nil
+}
+
+func (s *stream) publish() playback {
+	s.startIndex()
+	if s.session.nextSeries != "" {
+		s.c.episode.foreground(s.session.Key)
+	}
+	p := s.session
+	live.Store(p.Key, s)
+	return p
+}
+
+func (c *client) playParams(q command) map[string]any {
 	params := map[string]any{
 		"UserId": c.user, "MediaSourceId": q.Source, "StartTimeTicks": q.Position,
 		"EnableDirectPlay": true, "EnableDirectStream": true, "EnableTranscoding": false,
@@ -281,6 +314,16 @@ func (c *client) play(q command) (any, error) {
 	if q.Subtitle != nil {
 		params["SubtitleStreamIndex"] = *q.Subtitle
 	}
+	return params
+}
+
+func (c *client) openPlayback(parent context.Context, q command, prefs settings, dir string, preparing bool) (*stream, error) {
+	var err error
+	if c.network.active.Load().plain() {
+		endPreconnect := c.node.begin()
+		defer endPreconnect()
+	}
+	params := c.playParams(q)
 	start := time.Now()
 	series := seriesID(c, q.Series)
 	type loaded struct {
@@ -292,12 +335,25 @@ func (c *client) play(q command) (any, error) {
 	var grant playGrant
 	var d disk
 	var idx videoIndex
-	var cached bool
-	if h := c.replayHint(q); h != nil && prefs.mode() != "memory" {
+	var cached, preloaded bool
+	persistent := q.DiskNext
+	q.DiskNext = persistent && !preparing && prefs.PreloadNext && prefs.mode() != "memory" && series != "" && c.loginID != 0 && q.LoginID == c.loginID
+	reserveNext := q.DiskNext && !q.Constrained && !q.Metered
+	var h *replayHint
+	if !preparing {
+		h = c.replayHint(q)
+	}
+	if q.DiskNext && q.Position == 0 && q.Source != "" {
+		if src, ok := c.lastDetail.version(q.ID, q.Source); ok && c.promoteEpisode(dir, q, src) {
+			preloaded = true
+			h = &replayHint{item: q.ID, src: src, route: c.network.active.Load()}
+		}
+	}
+	if h != nil && prefs.mode() != "memory" {
 		key := videoKey(c, q, h.src)
 		retireCancelled(key)
 		if st, e := os.Lstat(filepath.Join(dir, videoFolder, key+".lpvideo")); e == nil && st.Mode().IsRegular() {
-			d = prefs.openCache(dir, key)
+			d = prefs.openPlaybackCache(dir, key, reserveNext)
 		}
 		if d.store != nil {
 			idx, cached = d.loadIndex()
@@ -310,7 +366,7 @@ func (c *client) play(q command) (any, error) {
 		}
 	}
 	if !cached {
-		grant, err = c.authorizePlay(c.ctx, q, params)
+		grant, err = c.authorizePlay(parent, q, params)
 		if err != nil {
 			if q.FastResume {
 				c.setReplay(q, nil)
@@ -320,14 +376,22 @@ func (c *client) play(q command) (any, error) {
 	}
 	ms := time.Since(start).Milliseconds()
 	src := grant.src
+	if preparing && !c.canPrepare(grant) {
+		return nil, context.Canceled
+	}
 	key := videoKey(c, q, src)
 	restore := time.Now()
 	if !cached {
 		retireCancelled(key)
-		d = prefs.openCache(dir, key)
+		if q.DiskNext {
+			preloaded = c.promoteEpisode(dir, q, src)
+		}
+		d = prefs.openPlaybackCache(dir, key, reserveNext)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	s := &stream{cacheKey: key, log: newPlayLog(c, q, src.Id), ctx: ctx, cancel: cancel, cache: d, prefs: prefs, bitrate: src.Bitrate, sizeHint: src.Size, c: c, start: time.Now(), original: grant.target, resume: q.Position > 0, stats: metrics{InfoMs: ms}}
+	s.preparing, s.constrained = preparing, q.Metered || q.Constrained
+	s.largeHeader = !s.constrained && c.largeHeaders.contains(key)
 	p := playback{AutoNext: prefs.AutoNext, Intro: prefs.Intro, Credits: prefs.Credits, dir: dir, Speed: prefs.Speed, Jump: prefs.Jump, Software: prefs.Software, Fullscreen: prefs.Fullscreen, Key: seq.Add(1), item: q.ID, source: src.Id, session: grant.session, Container: src.Container, Duration: src.RunTimeTicks, subs: map[int]track{}, mu: &sync.Mutex{}}
 	if p.Duration == 0 {
 		p.Duration = q.Duration
@@ -419,7 +483,7 @@ func (c *client) play(q command) (any, error) {
 	if cached {
 		s.check = &resumeCheck{done: make(chan struct{})}
 		s.restoreIndex(src, idx, true, true)
-	} else if q.FastResume && q.Position > 0 && d.store != nil {
+	} else if q.FastResume && !preparing && d.store != nil {
 		idx, ok := s.cache.loadIndex()
 		s.restoreIndex(src, idx, ok, true)
 	} else {
@@ -448,15 +512,36 @@ func (c *client) play(q command) (any, error) {
 	p.Size = s.size
 	p.Plan = s.stats.Plan
 	p.LocalStart = s.stats.Reused > 0
+	p.QuickStart = s.quickStart(src)
+	p.localNode = s.policy.kind == storageLocal
+	p.PreloadNext = !persistent && prefs.PreloadNext && prefs.AutoNext && p.QuickStart && series != ""
+	if q.DiskNext {
+		p.nextSeries = q.Series
+		p.Preloaded = preloaded && p.LocalStart
+		s.stats.Preloaded = p.Preloaded
+		// The one-episode disk slot uses bounded reads on local and cloud
+		// storage alike. Keep QuickStart specific to the local playback path.
+		p.PreloadNext = !s.constrained && !s.cache.frozen && s.cache.store != nil &&
+			(src.episodeDirect() || s.policy.kind != storageUnknown && !src.RequiresOpening && !src.IsInfiniteStream)
+	}
+	s.session = p
+	if preparing {
+		return s, nil
+	}
 	if s.check != nil {
 		s.beginCheck(q, params, grant)
 	} else if q.FastResume && d.store != nil && grant.target != nil && c.loginID != 0 {
 		c.setReplay(q, &grant.replayHint)
 	}
-	live.Store(p.Key, s)
-	return p, nil
+	return s, nil
 }
 func (s *stream) report(q command) error {
+	if s.session.nextSeries != "" && (q.Event == "Pause" || q.Event == "Seek" || q.Event == "Seeked" || q.Event == "Stopped") {
+		s.c.episode.cancelJob(s.session.Key, false)
+	}
+	if s.session.PreloadNext && (q.Event == "Pause" || q.Event == "Seek" || q.Event == "Seeked" || q.Event == "Stopped" && !q.Completed) {
+		s.c.upcoming.drop(s.session.Key)
+	}
 	if err := s.awaitCheck(); err != nil {
 		// Exit before the server answered. Keep a private bookmark, never
 		// invent a play session or post the unverified position upstream.

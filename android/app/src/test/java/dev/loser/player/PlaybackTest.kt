@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackTest {
+    @Test fun firstBufferNeedsEnoughSamplesAndHeadroom(){
+        assertEquals(650,startBufferMs(128*1024,1,8_000_000,1f))
+        assertEquals(650,startBufferMs(512*1024,5,0,1f))
+        assertEquals(650,startBufferMs(512*1024,400,8_000_000,1f))
+        assertEquals(400,startBufferMs(512*1024,200,8_000_000,1f))
+        assertEquals(250,startBufferMs(512*1024,100,8_000_000,1f))
+        assertEquals(400,startBufferMs(512*1024,100,8_000_000,2f))
+    }
     @Test fun dolbyBaseLayerRequiresCompatibility(){
         for(p in listOf(0,5,6,9,10))assertFalse(hevcBase(p,true))
         assertTrue(hevcBase(8,false))

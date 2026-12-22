@@ -169,14 +169,16 @@ internal object Api {
     data class Launch(val ticket:Long,val account:Long,val item:Json,val startedAt:Long,val result:Deferred<Json>)
     private var pending:Launch?=null
     private var nextTicket=0L
-    suspend fun authorize(context:Context,owner:Long,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?):Json {
+    fun metered(context:Context)=context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+    suspend fun authorize(context:Context,owner:Long,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?,autoAdvance:Boolean=false):Json {
         val sources=item.list("MediaSources")
         val version=sources.firstOrNull{it.s("Id")==src}?:sources.firstOrNull()?:json()
-        val limited=context.preferences.getBoolean("short",true) &&
-            context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
-        return call("play","LoginID" to owner,"ID" to item.s("Id"),"Source" to version.s("Id"),
+        val constrained=metered(context)
+        val limited=context.preferences.getBoolean("short",true) && constrained
+        return call("play","DiskNext" to true,"LoginID" to owner,"ID" to item.s("Id"),"Source" to version.s("Id"),
             "Position" to ticks,"Title" to item.display(),"Audio" to audio,"Subtitle" to sub,
             "Duration" to item.n("RunTimeTicks"),"Series" to item.s("SeriesId"),
+            "Constrained" to constrained,"AutoAdvance" to autoAdvance,
             "Chapters" to playbackChapters(item,version),"Metered" to limited,"FastResume" to context.preferences.getBoolean("instantResume",true))
     }
     fun beginLaunch(context:Context,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?):Long?{

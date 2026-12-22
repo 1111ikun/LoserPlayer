@@ -72,6 +72,10 @@ func (s *stream) switchLane(index int) (any, error) {
 	s.fillFailed = false
 	s.diskMu.Unlock()
 	s.update(func(m *metrics) { m.Selected = index })
+	if s.session.PreloadNext {
+		s.c.upcoming.drop(s.session.Key)
+		s.c.episode.cancelJob(s.session.Key, false)
+	}
 	return true, nil
 }
 func (l *playbackLane) close() {
@@ -95,6 +99,7 @@ func (s *stream) fetch(dst []byte, off int64, filling bool) (int, error) {
 	for {
 		l.mu.Lock()
 		if l.changed {
+			s.cancelIndex()
 			s.active.close()
 			s.tail.close()
 			s.active = nil

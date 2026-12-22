@@ -522,6 +522,8 @@ local function panel()
         add("有效流量    "..mb("Unique"))
         add("重复流量    "..("%.2f MiB"):format(((stats.Received or 0)-(stats.Unique or 0))/1048576))
         add("缓存回读    "..mb("Cached"))
+        if stats.Preloaded then add("已从下一集预缓存起播") end
+        if stats.NextState then add("下一集    "..stats.NextState.."  "..mb("NextBytes")) end
         add("播放授权    "..(stats.InfoMs or 0).." 毫秒")
         add("缓存检查    "..(stats.CacheMs or 0).." 毫秒")
         if stats.ReadyMs then add("起播总耗时    "..stats.ReadyMs.." 毫秒") end

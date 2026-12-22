@@ -1125,6 +1125,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
             );
             let start = position(&next);
             args = json!({"op":"play","loginID":login,"series":next["SeriesId"],"series_name":next["SeriesName"],"chapters":chapters_for_source(&next, &next["MediaSources"][0]),"id":next["Id"],"source":next["MediaSources"][0]["Id"],"title":title,"position":start,"duration":num(&next,"RunTimeTicks")});
+            args["AutoAdvance"] = json!(last.as_ref().is_some_and(|s| s.completed));
             let prev = last.take();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 store_progress(&ui, prev.as_ref());

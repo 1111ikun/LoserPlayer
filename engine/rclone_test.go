@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -36,8 +37,8 @@ func TestRcloneSequence(t *testing.T) {
 		t.Skip("optional loopback rclone comparison")
 	}
 	const length = 128 * mib
-	{
-		t.Run("longRange", func(t *testing.T) {
+	for _, name := range []string{"longRange", "nextEpisode"} {
+		t.Run(name, func(t *testing.T) {
 			var files, meta, upstreamBytes atomic.Int64
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/" {
@@ -86,6 +87,35 @@ func TestRcloneSequence(t *testing.T) {
 					break
 				}
 				time.Sleep(50 * time.Millisecond)
+			}
+			if name == "nextEpisode" {
+				src := episodeSource("A2")
+				src.Size, src.Protocol, src.IsRemote = length, "Http", true
+				src.MediaStationRoute = "secondary"
+				src.DirectStreamUrl = "http://" + addr + "/movie.bin"
+				c := startupClient(t, defaults(), func(w http.ResponseWriter, r *http.Request) {
+					out := json.NewEncoder(w)
+					switch r.URL.Path {
+					case "/emby/Shows/A/Episodes":
+						out.Encode(itemPage{Items: []item{{Id: "A1", SeriesId: "A", ParentIndexNumber: 1, IndexNumber: 1}, {Id: "A2", SeriesId: "A", ParentIndexNumber: 1, IndexNumber: 2}}})
+					case "/emby/Users/u/Items/A2":
+						out.Encode(item{Id: "A2", Type: "Episode", SeriesId: "A", MediaSources: []source{src}})
+					case "/emby/Items/A2/PlaybackInfo":
+						out.Encode(info{MediaSources: []source{src}})
+					default:
+						t.Errorf("unexpected request %s", r.URL.Path)
+						w.WriteHeader(404)
+					}
+				})
+				dir := t.TempDir()
+				stream := &stream{ctx: c.ctx, c: c, prefs: defaults(), session: playback{dir: dir, item: "A1", nextSeries: "A"}}
+				state := stream.downloadEpisode(c.ctx, "A2")
+				m := stream.snapshot()
+				t.Logf("prefetch=%s upstream GETs=%d metadata requests=%d player bytes=%d remote bytes=%d", state, files.Load(), meta.Load(), m.NextBytes, upstreamBytes.Load())
+				if state != "已缓存" || m.NextBytes != 10*mib || files.Load() == 0 {
+					t.Fatal(state, m.NextBytes)
+				}
+				return
 			}
 			s := openTestStream(t, "http://"+addr)
 			s.policy.direct = storageCloud

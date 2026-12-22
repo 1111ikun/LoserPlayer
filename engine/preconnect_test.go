@@ -37,6 +37,8 @@ func TestTLSHintSendsNoVideoRequests(t *testing.T) {
 	n.tls.RootCAs.AddCert(srv.Certificate())
 	n.remember(s.c.root, s.original)
 	n.seen = time.Now().Add(-time.Minute)
+	n.prime(s.c.ctx)
+	n.prime(s.c.ctx)
 	finish := n.begin()
 	defer finish()
 	select {

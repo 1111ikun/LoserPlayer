@@ -31,6 +31,9 @@ func (t *transfer) close() {
 }
 
 type metrics struct {
+	NextState                                                            string `json:",omitempty"`
+	NextBytes                                                            int64  `json:",omitempty"`
+	IndexPrefetch, IndexHit, Preloaded                                   bool
 	Checking, Rejected                                                   bool
 	Selected                                                             int
 	CacheMs, WaitMs                                                      int64
@@ -44,6 +47,11 @@ type metrics struct {
 	ReadPolicy, LastRange, LastMode, Problem                             string
 }
 type stream struct {
+	early                               *earlyRange
+	episodeRead                         bool
+	largeHeader, preparing, constrained bool
+	readyOnce                           sync.Once
+
 	check             *resumeCheck
 	discard           bool
 	entryRoute        string
@@ -112,6 +120,7 @@ func (s *stream) finish() metrics {
 	// Release the file before waiting for serialized progress reports.
 	if !s.sealed {
 		s.sealed = true
+		s.cancelIndex()
 		s.active.close()
 		s.tail.close()
 		s.active, s.tail = nil, nil
@@ -351,6 +360,9 @@ func (s *stream) fetchOnce(dst []byte, off int64, filling bool) (int, error) {
 			}
 			e = s.cache.put(from, s.size, buf[:n])
 		}
+		if e == nil && !filling && !s.resume && from < 64*1024 && s.index.tail > 0 {
+			s.startIndex()
+		}
 		s.diskMu.Unlock()
 		if e != nil {
 			return 0, errors.New("临时缓存写入失败，请检查磁盘空间")
@@ -380,6 +392,9 @@ func redirectAge(h http.Header) time.Duration {
 }
 
 func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
+	if s.preparing && !s.episodeRead && (start != 0 || s.snapshot().Requests != 0) {
+		return nil, context.Canceled
+	}
 	if time.Now().Before(s.backoffUntil) {
 		return nil, s.backoffError()
 	}
@@ -394,6 +409,9 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 	limit := end
 	kind := s.policy.initial(target)
 	for hops := 0; hops <= 5; hops++ {
+		if s.episodeRead && (limit <= start || s.snapshot().Requests >= 6) {
+			return nil, context.Canceled
+		}
 		rangeHeader, end, open := s.rangeRequest(start, limit, kind)
 		parent := s.lane.ctx
 		if parent == nil {
@@ -413,14 +431,9 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 			cancel()
 			return nil, errors.New("无效的播放地址")
 		}
-		req.Header.Set("User-Agent", agent)
-		req.Header.Set("Range", rangeHeader)
-		req.Header.Set("Accept-Encoding", "identity")
-		if hops == 0 && !usedCache && s.c.isAPI(target) {
-			s.c.authorize(req)
-		}
+		s.setRangeHeaders(req, rangeHeader, hops == 0 && !usedCache && s.c.isAPI(target))
 		beganRequest := time.Now()
-		s.update(func(m *metrics) { m.Requests++; m.LastRange = rangeHeader; s.activeAt = beganRequest })
+		s.update(func(m *metrics) { m.LastRange = rangeHeader; s.activeAt = beganRequest })
 		if s.size == 0 {
 			began := time.Now()
 			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
@@ -431,7 +444,30 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 		}
 		var used videoRoute
 		req = req.WithContext(context.WithValue(req.Context(), usedLaneKey{}, &used))
-		resp, err := s.c.http.Do(mediaRequest(req))
+		var resp *http.Response
+		reusedIndex := false
+		if p := s.early; p != nil {
+			s.early = nil
+			if p.timer.Stop() && p.target == target.String() && p.header == rangeHeader && p.pair == pairAtRequest && !filling {
+				select {
+				case result, ok := <-p.result:
+					if ok && result.err == nil {
+						resp, used = result.resp, result.used
+						cancel()
+						cancel = p.cancel
+						reusedIndex = true
+					}
+				case <-ctx.Done():
+				}
+			}
+			if resp == nil {
+				p.cancel()
+			}
+		}
+		if resp == nil {
+			s.update(func(m *metrics) { m.Requests++ })
+			resp, err = s.c.http.Do(mediaRequest(req))
+		}
 		s.update(func(m *metrics) { s.activeAt = time.Time{} })
 		if err != nil {
 			cancel()
@@ -439,6 +475,13 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 		}
 		closeResp := func() { cancel(); resp.Body.Close() }
 		if resp.StatusCode >= 301 && resp.StatusCode <= 308 && resp.StatusCode != 304 {
+			if s.preparing {
+				loc, e := resp.Location()
+				if !s.episodeRead || e != nil || !allowedTarget(target, loc) {
+					closeResp()
+					return nil, errors.New("预加载不跟随未知的重定向")
+				}
+			}
 			if used.Edge != "" {
 				s.entryRoute = used.label()
 			}
@@ -538,7 +581,7 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 			}
 			s.diskMu.Unlock()
 		}
-		if s.lane.current == nil && s.c.network.active.Load().plain() {
+		if s.lane.current == nil && s.c.network.active.Load().plain() && kind.adaptive() {
 			s.c.node.remember(s.c.root, target)
 		}
 		destination := origin(target)
@@ -548,6 +591,7 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 			s.until = time.Now().Add(ttl)
 		}
 		s.update(func(m *metrics) {
+			m.IndexHit = m.IndexHit || reusedIndex
 			m.Size = total
 			m.ReadPolicy = s.describeRange(kind)
 			if s.c.root.Scheme == "https" && target.Scheme == "http" {

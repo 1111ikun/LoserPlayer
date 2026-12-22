@@ -32,9 +32,9 @@ func (r videoRoute) label() string {
 	}
 	return r.Name
 }
-func (s *stream) accountDownload(r videoRoute, n int64, unique int64, complete int64) {
-	s.statMu.Lock()
-	defer s.statMu.Unlock()
+
+// Called with statMu held. Include cancelled prefetches in proxy quotas.
+func (s *stream) recordTraffic(r videoRoute, n int64) videoRoute {
 	if r.Name == "" {
 		r.Name = "直连"
 	}
@@ -42,6 +42,15 @@ func (s *stream) accountDownload(r videoRoute, n int64, unique int64, complete i
 		s.traffic = make(map[videoRoute]int64)
 	}
 	s.traffic[r] += n
+	if r.Proxy {
+		s.stats.ProxyBytes += n
+	}
+	return r
+}
+func (s *stream) accountDownload(r videoRoute, n int64, unique int64, complete int64) {
+	s.statMu.Lock()
+	defer s.statMu.Unlock()
+	r = s.recordTraffic(r, n)
 	m := &s.stats
 	if complete != 0 {
 		m.IndexReadMs = complete
@@ -53,9 +62,6 @@ func (s *stream) accountDownload(r videoRoute, n int64, unique int64, complete i
 	m.Unique += unique
 	m.Route = r.label()
 	m.RouteBytes = s.traffic[r]
-	if r.Proxy {
-		m.ProxyBytes += n
-	}
 }
 
 type playLog struct {
@@ -187,7 +193,7 @@ func (s *stream) saveHistory(q command) error {
 			return err
 		}
 	}
-	_, err = tx.Exec("INSERT INTO plays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,watched_ms=excluded.watched_ms,position_ms=excluded.position_ms,duration_ms=excluded.duration_ms,received=excluded.received,proxied=excluded.proxied,reused=excluded.reused,ended=excluded.ended", l.id, l.owner, l.media, l.title, l.started, time.Now().Unix(), max(0, q.WatchedMs), max(0, q.Position/10000), max(0, q.Duration/10000), m.Received, m.ProxyBytes, m.Reused, q.Completed)
+	_, err = tx.Exec("INSERT INTO plays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,watched_ms=excluded.watched_ms,position_ms=excluded.position_ms,duration_ms=excluded.duration_ms,received=excluded.received,proxied=excluded.proxied,reused=excluded.reused,ended=excluded.ended", l.id, l.owner, l.media, l.title, l.started, time.Now().Unix(), max(0, q.WatchedMs), max(0, q.Position/10000), max(0, q.Duration/10000), m.Received+m.NextBytes, m.ProxyBytes, m.Reused, q.Completed)
 	if err != nil {
 		return err
 	}

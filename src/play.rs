@@ -189,14 +189,17 @@ fn selected_track(p: &Player, meta: &Value, field: &str, list: &str) -> Option<i
 }
 fn next_episode(list: &[Value], current: Option<usize>) -> Option<usize> {
     let n = current?;
-    let cur = &list[n];
-    let next = list.get(n + 1)?;
-    // Specials can be selected explicitly. Don't cross from a specials
-    // collection into the first season when the last extra ends.
-    if cur["ParentIndexNumber"] == 0 && next["ParentIndexNumber"] != 0 {
-        return None;
-    }
-    Some(n + 1)
+    let cur = list.get(n)?;
+    // Skip alternate rows of the current episode. Never advance from
+    // specials into the first regular season.
+    let season = tr(cur, "ParentIndexNumber");
+    let episode = tr(cur, "IndexNumber");
+    (n + 1..list.len()).find(|&i| {
+        let candidate = &list[i];
+        let other = tr(candidate, "ParentIndexNumber");
+        (season != 0 || other == 0)
+            && (other > season || other == season && tr(candidate, "IndexNumber") > episode)
+    })
 }
 fn intro_seconds(meta: &Value, args: &Value) -> i32 {
     if args["position"].as_i64().unwrap_or(0) > 0 {
@@ -214,7 +217,11 @@ pub fn run(
     mut update: impl FnMut(&Sample),
 ) -> Result<(), String> {
     let start = Instant::now();
-    let params = args.clone();
+    let mut params = args.clone();
+    params["DiskNext"] = json!(true);
+    if !headless {
+        params["UseResumeSetting"] = json!(true);
+    }
     let fetching = thread::spawn(move || request(params));
     let series = args["series"].as_str().filter(|v| !v.is_empty());
     let (list_tx, list_rx) = channel();
@@ -376,7 +383,6 @@ pub fn run(
     let mut playing = false;
     let mut selected = None;
     let mut preview = crate::preview::Preview::new();
-    let mut warmed = false;
     let mut notified = false;
     let mut reminded = false;
     let mut switched = None;
@@ -577,9 +583,11 @@ pub fn run(
         {
             last_update = Some(Instant::now());
             let ready = sample.ready_ms.is_some();
+            let mut position = sample.pos;
             let mut stats =
                 json!({"op":"stats","key":key,"seeking":seeking,"paused":sample.paused});
             if ready && !seeking {
+                position = p.property("time-pos").parse().unwrap_or(sample.pos);
                 sample.duration = p.property("duration").parse().unwrap_or(sample.duration);
                 sample.buffered = p
                     .property("demuxer-cache-duration")
@@ -591,7 +599,22 @@ pub fn run(
                     .unwrap_or_default();
                 stats = json!({"op":"stats","key":key,"ready":true,"duration":ticks(sample.duration),"paused":p.property("pause")=="yes","buffered":sample.buffered,"forward":forward});
             }
+            if meta["PreloadNext"] == true
+                && ready
+                && !seeking
+                && p.property("paused-for-cache") != "yes"
+            {
+                if let Some(n) = next_episode(&episodes, current) {
+                    stats["NextID"] = episodes[n]["Id"].clone();
+                    stats["Position"] = json!(ticks(position));
+                }
+            }
             sample.stat = request(stats).unwrap_or_default();
+            if sample.stat["Rejected"] == true {
+                sample.ready_ms = None;
+                failure = Some("缓存校验失败，请重试".to_owned());
+                break;
+            }
             if ready && !seeking {
                 // Reconcile once the decoder knows a duration missing from PlaybackInfo.
                 if sample.stat["Plan"].is_object() {
@@ -660,20 +683,6 @@ pub fn run(
                     .property("audio-delay")
                     .parse()
                     .unwrap_or(sample.audio_delay);
-                if !warmed
-                    && !last_episode
-                    && sample.duration > 0.
-                    && sample.pos >= sample.duration * 0.8
-                    && sample.duration - sample.pos <= 480.
-                {
-                    if let Some(n) = next_episode(&episodes, current) {
-                        let q = json!({"op":"warm-episode","series":args["series"],"loginID":args["loginID"],"id":episodes[n]["Id"]});
-                        thread::spawn(move || {
-                            let _ = request(q);
-                        });
-                        warmed = true;
-                    }
-                }
                 let count = p.property("frame-drop-count").parse::<u64>().unwrap_or(0)
                     + p.property("decoder-frame-drop-count")
                         .parse::<u64>()
@@ -739,7 +748,7 @@ pub fn run(
                     );
                 }
                 let prev = sample.pos;
-                sample.pos = p.property("time-pos").parse().unwrap_or(sample.pos);
+                sample.pos = position;
                 let now = Instant::now();
                 if let Some(t) = watched_clock {
                     if playing && !seeking && event != "Seeked" && sample.pos > prev {
@@ -853,6 +862,9 @@ mod episode_tests {
         assert_eq!(next_episode(&eps, Some(0)), None);
         assert_eq!(next_episode(&eps, Some(1)), Some(2));
         assert_eq!(next_episode(&eps, Some(2)), None);
+        let repeated = vec![eps[1].clone(), eps[1].clone(), eps[2].clone()];
+        assert_eq!(next_episode(&repeated, Some(0)), Some(2));
+        assert_eq!(next_episode(&repeated, Some(3)), None);
         assert_eq!(
             intro_seconds(&json!({"Intro":30}), &json!({"position":0})),
             30

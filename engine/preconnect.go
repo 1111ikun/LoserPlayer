@@ -10,13 +10,14 @@ import (
 )
 
 // A hint is only a previously validated host:port, never a signed URL. It is
-// scoped to this login. Speculation runs ONLY during an explicit play action.
+// scoped to this login. Details may start TLS, never an HTTP request.
 type nodeHint struct {
-	mu      sync.Mutex
-	addr    string
-	seen    time.Time
-	tls     *tls.Config
-	pending *preconnect
+	mu        sync.Mutex
+	addr      string
+	seen      time.Time
+	lastPrime time.Time
+	tls       *tls.Config
+	pending   *preconnect
 }
 type preconnect struct {
 	addr   string
@@ -42,17 +43,34 @@ func (n *nodeHint) connect(ctx context.Context, network, addr string) (net.Conn,
 	return d.DialContext(ctx, network, addr)
 }
 func (n *nodeHint) begin() func() {
+	return n.start(context.Background(), false)
+}
+func (n *nodeHint) prime(ctx context.Context) {
+	n.start(ctx, true)
+}
+func (n *nodeHint) start(parent context.Context, early bool) func() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	// A recently active transport likely still has its own idle connection.
-	if n.pending != nil || n.addr == "" || time.Since(n.seen) < 15*time.Second || time.Since(n.seen) > time.Hour {
+	if n.pending != nil || n.addr == "" || time.Since(n.seen) < 15*time.Second || time.Since(n.seen) > time.Hour || parent.Err() != nil || (early && time.Since(n.lastPrime) < 30*time.Second) {
 		return func() {}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	if early {
+		n.lastPrime = time.Now()
+	}
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	p := &preconnect{addr: n.addr, ready: make(chan net.Conn), cancel: cancel}
 	n.pending = p
 	go func() {
-		defer close(p.ready)
+		defer func() {
+			n.mu.Lock()
+			if n.pending == p {
+				n.pending = nil
+			}
+			n.mu.Unlock()
+			close(p.ready)
+			cancel()
+		}()
 		c, err := n.connect(ctx, "tcp", p.addr)
 		if err != nil {
 			return
@@ -86,6 +104,9 @@ func (n *nodeHint) dial(ctx context.Context, network, addr string) (net.Conn, er
 	n.mu.Unlock()
 	if p != nil {
 		defer p.cancel()
+		// A slow speculative handshake must not stall a real play request.
+		timer := time.NewTimer(100 * time.Millisecond)
+		defer timer.Stop()
 		select {
 		case c := <-p.ready:
 			if c != nil {
@@ -93,6 +114,8 @@ func (n *nodeHint) dial(ctx context.Context, network, addr string) (net.Conn, er
 			}
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-timer.C:
+			p.cancel()
 		}
 	}
 	return n.connect(ctx, network, addr)

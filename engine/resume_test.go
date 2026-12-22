@@ -13,10 +13,11 @@ import (
 )
 
 func TestResumeWhileChecking(t *testing.T) {
-	for _, test := range []string{"partial", "denied", "changed", "cancel", "cold", "prefix", "new-version"} {
+	for _, test := range []string{"partial", "denied", "changed", "cancel", "cold", "prefix", "new-version", "restart", "cold-restart", "restart-denied"} {
 		t.Run(test, func(t *testing.T) {
 			isolate(t)
 			prefs := defaults()
+			prefs.InstantResume = test == "cold" || test == "denied" || strings.Contains(test, "restart")
 			prefs.Directory = t.TempDir()
 			if _, e := saveSettings(prefs); e != nil {
 				t.Fatal(e)
@@ -41,7 +42,7 @@ func TestResumeWhileChecking(t *testing.T) {
 					if n == 2 && test != "prefix" {
 						block()
 					}
-					if n == 2 && test == "denied" {
+					if n == 2 && (test == "denied" || test == "restart-denied") {
 						w.WriteHeader(403)
 						return
 					}
@@ -88,7 +89,7 @@ func TestResumeWhileChecking(t *testing.T) {
 			}
 			c := clientForPlay()
 			play := func(pos int64) *stream {
-				v, err := c.play(command{FastResume: true, ID: "film", Source: "v", Position: pos})
+				v, err := c.play(command{FastResume: !prefs.InstantResume, UseResumeSetting: prefs.InstantResume, ID: "film", Source: "v", Position: pos})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -100,9 +101,9 @@ func TestResumeWhileChecking(t *testing.T) {
 			assertRead(t, first, 0, 256<<10)
 			assertRead(t, first, 12*mib, 256<<10)
 			first.close()
-			if test == "cold" || test == "prefix" {
+			if test == "cold" || test == "prefix" || test == "cold-restart" {
 				c = clientForPlay()
-				if test == "cold" {
+				if test == "cold" || test == "cold-restart" {
 					c.lastDetail.store("film", []source{{Id: "v", Size: size}})
 				}
 			}
@@ -110,7 +111,11 @@ func TestResumeWhileChecking(t *testing.T) {
 			started := time.Now()
 			guard := time.AfterFunc(3*time.Second, release)
 			defer guard.Stop()
-			s := play(12345678)
+			position := int64(12345678)
+			if strings.Contains(test, "restart") {
+				position = 0
+			}
+			s := play(position)
 			select {
 			case <-checking:
 			case <-time.After(time.Second):
@@ -141,7 +146,7 @@ func TestResumeWhileChecking(t *testing.T) {
 			}
 			release()
 			e1, e2 := <-read, <-report
-			if test == "denied" || test == "changed" || test == "cancel" || test == "new-version" {
+			if test == "denied" || test == "restart-denied" || test == "changed" || test == "cancel" || test == "new-version" {
 				if e1 == nil || e2 == nil || reports.Load() != 0 {
 					t.Fatal(e1, e2, s.snapshot())
 				}

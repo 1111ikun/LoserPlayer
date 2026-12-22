@@ -330,6 +330,8 @@ export component WindowUI inherits Window {
     in-out property<string> intro-seconds;
     in-out property<string> credits-seconds;
     in-out property<bool> auto-next;
+    in-out property<bool> preload-next;
+    in-out property<bool> instant-resume;
     in-out property<bool> auto-intro;
     in-out property<bool> auto-credits;
     in-out property<string> sleep-minutes;
@@ -727,14 +729,15 @@ export component WindowUI inherits Window {
             Rectangle{x:32px;y:238px;width:648px;height:1px;background:#344049;}
             Label{x:32px;y:254px;height:24px;text:"剧集与记录";color:#8ae595;font-weight:700;font-size:16px;}
             CheckBox{x:32px;y:290px;height:35px;text:"自动播放下一集";checked<=>root.auto-next;}
-            Label{x:217px;y:290px;height:35px;width:460px;text:"仅在正常播完时连播。最后一集和电影播完后关闭播放窗口。";}
+            CheckBox{x:217px;y:290px;height:35px;text:"播到 70% 预缓存下一集";checked<=>root.preload-next;}
+            CheckBox{x:459px;y:290px;height:35px;text:"缓存优先起播";checked<=>root.instant-resume;}
             Label{x:32px;y:342px;width:192px;height:22px;text:"片头秒数（0 关闭）";}
             Field{x:32px;y:371px;width:178px;height:40px;value<=>root.intro-seconds;placeholder:"30";}
             Label{x:228px;y:342px;width:242px;height:22px;text:"片尾提前秒数（0 用最后 5%）";}
             Field{x:228px;y:371px;width:222px;height:40px;value<=>root.credits-seconds;placeholder:"0";}
             Label{x:468px;y:342px;width:219px;height:22px;text:"统计保留天数（7–180）";}
             Field{x:468px;y:371px;width:212px;height:40px;value<=>root.history-days;}
-            Label{x:32px;y:420px;width:648px;height:23px;text:"没有明确的片头或片尾时，分别使用以上设置。续播不跳过片头。";}
+            Label{x:32px;y:420px;width:648px;height:23px;text:"本地和网盘均可预缓存一集。缓存命中时先播放、同时校验，校验失败会停播。";}
             }
             Label{x:32px;y:449px;height:27px;width:648px;text:root.setting-busy?"处理中…":root.setting-note; color:#ffbf98;}
             Action{x:32px;y:486px;width:116px;height:42px;label:"恢复默认";enabled:!root.setting-busy;tapped=>{root.configure("defaults");}}

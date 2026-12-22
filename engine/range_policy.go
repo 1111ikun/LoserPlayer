@@ -22,9 +22,9 @@ const (
 
 func nodeRoute(route string) storageKind {
 	switch strings.ToLower(strings.TrimSpace(route)) {
-	case "primary", "stream-node-primary", "local-direct":
+	case "primary", "stream-node-primary", "stream-node-primary-failover", "local-direct", "strm-local-direct":
 		return storageLocal
-	case "secondary", "stream-node-secondary":
+	case "secondary", "stream-node-secondary", "stream-node-secondary-failover":
 		return storageCloud
 	}
 	return storageUnknown
@@ -141,6 +141,9 @@ func (s *stream) smartWindow(run int) int64 {
 
 // Only completed adjacent responses grow the next window.
 func (s *stream) rangeEnd(start, end int64, kind storageKind) int64 {
+	if s.episodeRead {
+		return end
+	}
 	var window int64
 	switch kind {
 	case storageLocal, storageUnknown, legacyLocal:
@@ -153,6 +156,9 @@ func (s *stream) rangeEnd(start, end int64, kind storageKind) int64 {
 			window = mib
 			if !s.resume && strings.EqualFold(s.session.Container, "mkv") {
 				window = 4 * mib
+				if s.largeHeader {
+					window = 8 * mib
+				}
 			}
 		case s.resume && start < 4*mib:
 			window = mib
@@ -172,6 +178,9 @@ func (s *stream) rangeEnd(start, end int64, kind storageKind) int64 {
 			window = min(window, s.sizeHint)
 		}
 	}
+	if s.preparing && start == 0 {
+		window = min(window, 512<<10)
+	}
 	if s.bounded && (window == 0 || window > 32*mib) {
 		window = 32 * mib
 	}
@@ -183,7 +192,8 @@ func (s *stream) rangeEnd(start, end int64, kind storageKind) int64 {
 
 func (s *stream) rangeRequest(start, limit int64, kind storageKind) (string, int64, bool) {
 	end := s.rangeEnd(start, limit, kind)
-	if end == 0 || (!s.bounded && !kind.adaptive() && kind != storageFull && end == s.size && s.size > 4096 && s.size <= maxSmartRange) {
+	// Keep the final index request explicit, even when it reaches EOF.
+	if end == 0 || (!s.episodeRead && !s.bounded && !kind.adaptive() && kind != storageFull && end == s.size && s.size > 4096 && s.size <= maxSmartRange) {
 		return fmt.Sprintf("bytes=%d-", start), end, true
 	}
 	return fmt.Sprintf("bytes=%d-%d", start, end-1), end, false
@@ -215,6 +225,15 @@ const pauseGrace = 15 * time.Second
 // An idle demuxer may still have a half-open response and an active fill.
 // Interrupt the speculative job first; don't cancel a foreground decoder read.
 func (s *stream) playbackState(paused, seeking bool) {
+	if paused || seeking {
+		if s.session.PreloadNext {
+			s.c.upcoming.drop(s.session.Key)
+		}
+		if s.mu.TryLock() {
+			s.cancelIndex()
+			s.mu.Unlock()
+		}
+	}
 	s.diskMu.Lock()
 	if !paused {
 		s.pausedSince = time.Time{}
@@ -235,6 +254,7 @@ func (s *stream) playbackState(paused, seeking bool) {
 	}
 	s.diskMu.Unlock()
 	if park && s.mu.TryLock() {
+		s.cancelIndex()
 		s.active.close()
 		s.tail.close()
 		s.active, s.tail = nil, nil

@@ -19,7 +19,7 @@ import (
 
 var deviceLabel = "Windows"
 
-const version = "1.0.3"
+const version = "1.0.4"
 
 func platformAgent(label string) string {
 	return "LoserPlayer/" + version + " (" + label + ")"
@@ -34,6 +34,9 @@ func (e apiStatus) Error() string { return fmt.Sprintf("面板接口返回 HTTP 
 
 type client struct {
 	next                nextSlot
+	upcoming            nextPlayback
+	episode             episodeDownload
+	largeHeaders        headerHints
 	replays             replayHints
 	recent              atomic.Pointer[hotVersions]
 	saved               atomic.Bool

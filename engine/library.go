@@ -36,6 +36,12 @@ type track struct {
 	DeliveryMethod, SubtitleLocationType                                         string
 }
 type source struct {
+	// Standard Emby capability fields. Some servers omit them entirely.
+	Protocol                                            string `json:",omitempty"`
+	IsRemote                                            bool   `json:",omitempty"`
+	IsInfiniteStream                                    bool   `json:",omitempty"`
+	RequiresOpening                                     bool   `json:",omitempty"`
+	SupportsDirectStream                                bool   `json:",omitempty"`
 	Chapters                                            []chapter
 	ETag, DateModified                                  string
 	Id, ItemId, Name, Container                         string
@@ -329,6 +335,9 @@ func (c *client) detail(id string) (any, error) {
 		}
 	}
 	c.lastDetail.store(id, it.MediaSources)
+	if len(it.MediaSources) > 0 && c.network.active.Load().plain() {
+		c.node.prime(c.ctx)
+	}
 	it.sanitize()
 	it.LocalPositionTicks = 0
 	if len(it.MediaSources) > 0 && c.loginID != 0 {

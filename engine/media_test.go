@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -118,10 +119,18 @@ func testSUP() []byte {
 // are reachable. Count bytes from each origin to check the selected lane.
 func decoderProxy(t *testing.T, panel, node string) (string, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
+	// CONNECT supplies the authority only, including for an HTTPS entry.
+	entry, err := url.Parse(panel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cdn, err := url.Parse(node)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var direct, redirect atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		target := "http://" + r.Host
-		if r.Method != "CONNECT" || (target != panel && target != node) {
+		if r.Method != "CONNECT" || (r.Host != entry.Host && r.Host != cdn.Host) {
 			http.Error(w, "denied", 403)
 			return
 		}
@@ -141,7 +150,7 @@ func decoderProxy(t *testing.T, panel, node string) (string, *atomic.Int64, *ato
 		buf.Flush()
 		go func() { io.Copy(upstream, buf.Reader); upstream.(*net.TCPConn).CloseWrite() }()
 		counter := &direct
-		if target == node {
+		if r.Host == cdn.Host {
 			counter = &redirect
 		}
 		b := make([]byte, 32768)

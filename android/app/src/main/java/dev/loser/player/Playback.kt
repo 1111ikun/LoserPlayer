@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import androidx.media3.datasource.*
 import androidx.media3.exoplayer.*
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.SubtitleView
 import java.io.File
@@ -31,7 +32,37 @@ internal fun containerOrder(group:String,format:String?):Int =
     group.substringAfterLast(':').toIntOrNull()
         ?:format?.substringAfterLast(':')?.toIntOrNull()?:Int.MAX_VALUE
 
-internal class EngineSource(private val key:Long,private val size:Long):BaseDataSource(false){
+// Only shorten the first start. DefaultLoadControl still owns steady-state
+// buffering, memory limits, seeks and recovery after an underrun.
+internal fun startBufferMs(bytes:Long,elapsedMs:Long,bitrate:Long,speed:Float):Int {
+    if(bytes<256*1024 || elapsedMs<=0 || bitrate<=0 || speed<=0)return 650
+    val ratio=bytes*8000.0/elapsedMs/bitrate/speed
+    return when {ratio>=4.0->250;ratio>=2.0->400;else->650}
+}
+
+internal class FirstLoad(target:Int,private val bitrate:Long):DefaultLoadControl(
+    DefaultAllocator(true,C.DEFAULT_BUFFER_SEGMENT_SIZE),6000,20000,650,1800,target,
+    DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS,DEFAULT_BACK_BUFFER_DURATION_MS,DEFAULT_RETAIN_BACK_BUFFER_FROM_KEYFRAME
+){
+    private val since=SystemClock.elapsedRealtime()
+    @Volatile private var bytes=0L
+    @Volatile private var complete=false
+    fun received(n:Int){if(!complete)bytes+=n}
+    override fun shouldStartPlayback(parameters:LoadControl.Parameters):Boolean {
+        val normal=super.shouldStartPlayback(parameters)
+        if(complete)return normal
+        if(normal || parameters.rebuffering){complete=true;return normal}
+        val speed=parameters.playbackSpeed
+        val minimum=startBufferMs(bytes,SystemClock.elapsedRealtime()-since,bitrate,speed)
+        if(minimum<650 && parameters.bufferedDurationUs>=minimum*1000L*speed){
+            complete=true
+            return true
+        }
+        return false
+    }
+}
+
+internal class EngineSource(private val key:Long,private val size:Long,private val initial:FirstLoad?=null):BaseDataSource(false){
     private var address:Uri?=null
     private var pos=0L
     private var left=0L
@@ -57,6 +88,7 @@ internal class EngineSource(private val key:Long,private val size:Long):BaseData
             val received=Native.read(key,pos,buffer,minOf(buffer.capacity().toLong(),left).toInt())
             if(received<0)throw IOException("视频读取中断")
             if(received==0)return C.RESULT_END_OF_INPUT
+            initial?.received(received)
             buffer.limit(received)
         }
         val n=minOf(buffer.remaining(),length)
@@ -82,6 +114,7 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
     var dropped=0
     var forward=0L
     var firstFrame=false
+    var renderedAt=0L
     var codecName=""
     @Suppress("DEPRECATION")
     val route=VideoRoute(view.display?:(ctx as? android.app.Activity)?.windowManager?.defaultDisplay,forceBase,blocked)
@@ -113,12 +146,14 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             check(handle!=0L){"兼容内核初始化失败"}
             speed(speed);pause(paused)
         }else{
-            val factory=DataSource.Factory {EngineSource(key,size)}
-            val sources=DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx,factory),route.extractors)
             val ram=ctx.getSystemService(ActivityManager::class.java).memoryClass
             val ceiling=when(Api.tier){1->16;2->24;3->32;else->48}
             val target=(ram/5).coerceIn(12,ceiling)*1024*1024
-            val load=DefaultLoadControl.Builder().setBufferDurationsMs(6000,20000,if(data.b("LocalStart"))180 else 650,1800).setTargetBufferBytes(target).build()
+            val bitrate=data.n("Bitrate").takeIf{it>0}?:if(total>0)(size*8000.0/total).toLong() else 0L
+            val initial=if(data.b("QuickStart") && !data.b("LocalStart") && bitrate>0 && start==0L)FirstLoad(target,bitrate) else null
+            val load=initial?:DefaultLoadControl.Builder().setBufferDurationsMs(6000,20000,if(data.b("LocalStart"))180 else 650,1800).setTargetBufferBytes(target).build()
+            val factory=DataSource.Factory {EngineSource(key,size,initial)}
+            val sources=DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx,factory),route.extractors)
             val player=ExoPlayer.Builder(ctx,SystemRenderers(ctx,route)).setMediaSourceFactory(sources).setLoadControl(load).build()
             exo=player
             player.addAnalyticsListener(object:AnalyticsListener{
@@ -133,7 +168,10 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
                 }
                 override fun onAudioDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){audioName=decoderName}
                 override fun onDroppedVideoFrames(eventTime:AnalyticsListener.EventTime,droppedFrames:Int,elapsedMs:Long){dropped+=droppedFrames}
-                override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long){firstFrame=true}
+                override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long){
+                    if(!firstFrame)renderedAt=SystemClock.elapsedRealtime()
+                    firstFrame=true
+                }
             })
             player.addListener(object:Player.Listener{
                 override fun onPlayerError(failure:PlaybackException){

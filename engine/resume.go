@@ -27,7 +27,7 @@ type replayHints struct {
 }
 
 func (c *client) replayHint(q command) *replayHint {
-	if !q.FastResume || q.Position <= 0 || q.Source == "" || c.loginID == 0 || c.ctx.Err() != nil {
+	if !q.FastResume || q.Position < 0 || q.Source == "" || c.loginID == 0 || c.ctx.Err() != nil {
 		return nil
 	}
 	h := &c.replays
@@ -36,15 +36,15 @@ func (c *client) replayHint(q command) *replayHint {
 	if h.blocked[q.ID] {
 		return nil
 	}
+	// A fresh version from the current details screen takes precedence over
+	// an older play of the same source ID. This also handles cold restarts.
+	if src, ok := c.lastDetail.version(q.ID, q.Source); ok {
+		return &replayHint{item: q.ID, src: src, route: c.network.active.Load()}
+	}
 	for _, v := range h.entries {
 		if v.item == q.ID && v.src.Id == q.Source && time.Since(v.issued) < versionWindow && v.route == c.network.active.Load() {
 			return &v
 		}
-	}
-	// On a cold app start use authenticated item metadata to find an exact
-	// match, including files from older builds. No saved link or token.
-	if src, ok := c.lastDetail.version(q.ID, q.Source); ok {
-		return &replayHint{item: q.ID, src: src, route: c.network.active.Load()}
 	}
 	return nil
 }

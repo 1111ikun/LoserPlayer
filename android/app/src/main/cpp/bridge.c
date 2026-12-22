@@ -114,8 +114,6 @@ JNIEXPORT jlong JNICALL METHOD(create)(JNIEnv *env,jobject obj,jobject surface,j
     #ifdef LP_NATIVE_TEST
     mpv_request_log_messages(p,"info");
     #endif
-    char start[48];
-    snprintf(start,sizeof(start),"%lld.%03lld",(long long)(pos/1000),(long long)(pos%1000));
     #define OPTION(k,v) mpv_set_option_string(p,k,v)
     OPTION("config","no"); OPTION("terminal","no"); OPTION("load-scripts","no");
     OPTION("ytdl","no"); OPTION("osc","no"); OPTION("osd-level","0");
@@ -133,7 +131,13 @@ JNIEXPORT jlong JNICALL METHOD(create)(JNIEnv *env,jobject obj,jobject surface,j
     OPTION("cache","yes"); OPTION("cache-on-disk","no"); OPTION("cache-pause-initial","no");
     OPTION("demuxer-max-bytes",cache_tier==1 ? "12MiB" : cache_tier==2 ? "16MiB" : "20MiB");
     OPTION("demuxer-max-back-bytes",cache_tier==1 ? "2MiB" : cache_tier==2 ? "3MiB" : "4MiB");
-    OPTION("demuxer-readahead-secs","8"); OPTION("idle","yes"); OPTION("start",start);
+    OPTION("demuxer-readahead-secs","8"); OPTION("idle","yes");
+    // An explicit zero makes mpv seek and may fetch trailing MKV Cues before playback.
+    if(pos>0){
+        char start[48];
+        snprintf(start,sizeof(start),"%lld.%03lld",(long long)(pos/1000),(long long)(pos%1000));
+        OPTION("start",start);
+    }
     if(sdr){OPTION("target-trc","bt.1886");OPTION("target-prim","bt.709");}
     if(mpv_initialize(p)<0 || mpv_stream_cb_add_ro(p,"lpmedia",s,open_data)<0)goto fail;
     if(!start_render(s))goto fail;

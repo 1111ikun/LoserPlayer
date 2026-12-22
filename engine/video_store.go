@@ -27,8 +27,10 @@ var imageName = regexp.MustCompile("^[0-9a-f]{64}\\.img$")
 var videoMu sync.Mutex
 
 type videoFile struct {
+	episode               string
 	dir                   string
 	cap, allowed, written int64
+	nextReserve           int64
 	saved, unchanged      bool
 	nextCheck             time.Time
 }
@@ -38,6 +40,7 @@ type videoEntry struct {
 	used time.Time
 }
 type videoIndex struct {
+	Episode       string `json:",omitempty"`
 	Version       int
 	Size, Count   int64
 	Tag, Modified string
@@ -61,7 +64,7 @@ func scanVideo(dir string) ([]videoEntry, int64) {
 	var entries []videoEntry
 	var total int64
 	for _, f := range files {
-		if !videoName.MatchString(f.Name()) {
+		if !videoName.MatchString(f.Name()) && f.Name() != episodeSlot && f.Name() != episodePart {
 			continue
 		}
 		if st, e := f.Info(); e == nil && st.Mode().IsRegular() {
@@ -156,6 +159,9 @@ func clearImageMemory() {
 	}
 }
 func clearCache() (any, error) {
+	if c := current.Load(); c != nil {
+		c.episode.cancelJob(0, true)
+	}
 	v, e := readSettings()
 	if e != nil {
 		return nil, e
@@ -251,7 +257,10 @@ func (d *disk) room(end int64) bool {
 	if e != nil || end > v.cap-indexLimit {
 		return false
 	}
-	target := min(v.cap-indexLimit, max(end+8*mib, v.written))
+	target := min(v.cap-v.nextReserve-indexLimit, max(end+8*mib, v.written))
+	if target < end {
+		return false
+	}
 	var ok bool
 	withCatalog(v.dir, func() {
 		extra := max(0, target+indexLimit-st.Size())
@@ -260,6 +269,17 @@ func (d *disk) room(end int64) bool {
 			return
 		}
 		list, total := scanVideo(v.dir)
+		// Leave the requested headroom during normal LRU growth. Both
+		// committed and in-progress episode files already count in total.
+		if v.nextReserve > 0 {
+			spare := v.nextReserve
+			for _, ent := range list {
+				if name := filepath.Base(ent.path); name == episodeSlot || name == episodePart {
+					spare -= ent.size
+				}
+			}
+			total += max(0, spare)
+		}
 		if total+extra > v.cap || free < reserveSpace+extra {
 			oldestFirst(list)
 		}
@@ -267,7 +287,7 @@ func (d *disk) room(end int64) bool {
 			if total+extra <= v.cap && free >= reserveSpace+extra {
 				break
 			}
-			if ent.path != d.file.Name() && discardVideo(ent) {
+			if filepath.Base(ent.path) != episodeSlot && ent.path != d.file.Name() && discardVideo(ent) {
 				total -= ent.size
 				free, known = freeBytes(v.dir)
 				if !known {
@@ -300,7 +320,7 @@ func (d *disk) persist(size int64, tag, modified string) {
 		_ = os.Chtimes(d.file.Name(), now, now)
 		return
 	}
-	idx := videoIndex{Version: 1, Size: size, Tag: tag, Modified: modified, Count: d.count}
+	idx := videoIndex{Episode: d.store.episode, Version: 1, Size: size, Tag: tag, Modified: modified, Count: d.count}
 	pages := make([]*cachedPage, 0, len(d.slots))
 	for _, p := range d.slots {
 		pages = append(pages, p)
@@ -459,7 +479,13 @@ func (c *client) validatedVideo(key string, idx videoIndex) *hotVersion {
 }
 
 func (s *stream) rememberVersion() {
-	if s.c == nil || s.versionRoute == nil || s.versionRoute != s.c.network.active.Load() || s.c.loginID == 0 || s.cacheKey == "" || s.terminal != nil || s.validated.IsZero() || s.cache.store == nil || !s.cache.store.saved || (s.tag == "" && s.modified == "") {
+	if s.cache.store != nil && s.cache.store.saved {
+		s.rememberValidatedVideo(s.cacheKey)
+	}
+}
+
+func (s *stream) rememberValidatedVideo(key string) {
+	if s.c == nil || s.versionRoute == nil || s.versionRoute != s.c.network.active.Load() || s.c.loginID == 0 || key == "" || s.terminal != nil || s.validated.IsZero() || (s.tag == "" && s.modified == "") {
 		return
 	}
 	if time.Since(s.validated) >= versionWindow {
@@ -467,10 +493,10 @@ func (s *stream) rememberVersion() {
 	}
 	for {
 		prev := s.c.recent.Load()
-		fresh := hotVersions{{s.cacheKey, s.tag, s.modified, s.size, s.versionRoute, s.validated}}
+		fresh := hotVersions{{key, s.tag, s.modified, s.size, s.versionRoute, s.validated}}
 		if prev != nil {
 			for _, v := range *prev {
-				if v.key != s.cacheKey && v.network == s.versionRoute && time.Since(v.validated) < versionWindow {
+				if v.key != key && v.network == s.versionRoute && time.Since(v.validated) < versionWindow {
 					fresh = append(fresh, v)
 					if len(fresh) >= 8 {
 						break

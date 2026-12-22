@@ -159,8 +159,8 @@ func preferences(c *client, id string, quota int) (v seriesOptions, used int64) 
 	return optionsFrom(db, id), used
 }
 
-// A single private next-episode slot per login. No video GET, playback
-// session, graphics subtitle, persistent sidecar or new server progress.
+// Metadata warming alone never opens a video. The optional prepare-next
+// command has its own session lifetime and authorization checks.
 type nextSlot struct {
 	sync.Mutex
 	id, source string

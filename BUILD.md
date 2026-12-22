@@ -86,7 +86,13 @@ LP_TEST_MEDIA="$PWD/short.mp4" LP_TEST_SUB=ass LP_TEST_PROXY=split go -C engine 
 
     LP_TEST_BIG_MOVIE=1 go -C engine test -count=1 -v -run '^TestLargeMovieRing$'
 
-给本机 tools/fixture 增加 LP_TEST_MARKERS=1 环境变量，配合 30 秒的样片，可检查自动跳到第 6 秒、在第 21 秒后显示片尾倒计时、预取下一集字幕以及连续播放集数限制。
+给本机 tools/fixture 增加 LP_TEST_MARKERS=1 环境变量，配合 30 秒的样片，可检查自动跳到第 6 秒、在第 21 秒后显示片尾倒计时以及连续播放集数限制。
+
+运行下一集预缓存回归测试，覆盖原版 Emby、MG 本地与网盘节点、签名直链和跳转、70% 阈值、暂停取消、换剧替换、缓存限额、损坏索引和跨登录重新校验。测试文件和数据库位于临时目录。
+
+    go -C engine test -race -count=1 -run '^Test(Episode|CloudEpisode|ResumeWhileChecking)'
+
+手动验证时，在磁盘缓存模式开启“播到 70% 预缓存下一集”，保留自动连播关闭。选择下一集只有一个媒体源且无续播进度的剧集，播放到 70% 以上，等待信息面板显示“已缓存”。关闭播放器，重新登录同一账号，从头播放下一集。信息面板应显示“已从下一集预缓存起播”。可延迟测试服务器的 PlaybackInfo 响应，观察校验完成前的本地回读量和视频接收量。
 
 Go 测试及 DLL 构建需开启 cgo，SQLite 由驱动直接编入 DLL。普通测试覆盖账号隔离、累计流量幂等写入、过期删除、旧配置迁移、片源版本变化、拒绝校验、缺口补读、占用保护、磁盘写入失败、下载速度排序及选集。以上四组 libmpv 解码测试同时检查 SQLite 记录与流量计数一致。同域和跨域代理测试会核对实际节点及代理流量。
 

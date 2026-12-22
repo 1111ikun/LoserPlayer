@@ -92,7 +92,6 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private val created=SystemClock.elapsedRealtime()
     private var lastWrite:Job?=null
     private var pendingStats:Job?=null
-    private var warmed=false
     private var audio:Int?=null
     private var sub:Int?=null
     private var pickedAudio=false
@@ -114,6 +113,9 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private var ready by mutableStateOf(false)
     private var loadTime=0L
     private var firstFrameMs by mutableLongStateOf(0L)
+    private var readyMs by mutableLongStateOf(0L)
+    private var startupStalls by mutableIntStateOf(0)
+    private var bufferingSinceReady=false
     private var askedQuota=false
     private var inForeground=false
     private var closed=false
@@ -220,11 +222,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         decoderError=false;choosingVersion=false;boosting=false;restartUntil=0;locked=false
         val gen=++generation
         if(!consecutive)sequence=0
-        loadTime=now();firstFrameMs=0
+        loadTime=now();firstFrameMs=0;readyMs=0;startupStalls=0;bufferingSinceReady=false
         ready=false;error="";loading=true;paused=false;shown=true;controls();menu=""
         media=json();serverChapters=emptyList();detail=json();stats=json();episodes=emptyList();next=-1
         watched=0;lastReport=0;lastStats=0;rate=0;lastTraffic=0;lastTick=now();jumpedAt=0
-        warmed=false;askedQuota=false;fromResume=ticks>0;skipped=false;skipIntro="";skipTail="";tailDone=false;undoTime=0;tailStart=-1
+        askedQuota=false;fromResume=ticks>0;skipped=false;skipIntro="";skipTail="";tailDone=false;undoTime=0;tailStart=-1
         position=ticks/10000;length=0;timeline=Timeline(emptyList(),null,null)
         swapped=false;lastWrite=null;pickedSub=requestedSub!=null;pickedAudio=requestedAudio!=null
         sidecars.clear();subRequest++
@@ -258,7 +260,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 val version=if(src.isEmpty())sources.firstOrNull()?:json() else
                     sources.firstOrNull{v->v.s("Id")==src}?:error("原版本已不可用，请返回详情选择其他版本")
                 source=version.s("Id")
-                val result=handoff?.result?.await()?:Api.authorize(applicationContext,owner,it,source,ticks,requestedAudio,requestedSub)
+                val result=handoff?.result?.await()?:Api.authorize(applicationContext,owner,it,source,ticks,requestedAudio,requestedSub,consecutive)
                 val handle=result.n("Key")
                 if(gen!=generation || closed || owner!=Api.login){Api.call("close","Key" to handle);return@launch}
                 key=handle;media=result
@@ -293,7 +295,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         // Exo can open the local container and select tracks while the first
         // layout/rotation creates the Surface. mpv/EGL needs a valid Surface.
         if(closed || backend!=null || key<=0 || error.isNotEmpty() || !inForeground)return
-        if(!hasSurface && (activeMpv || !media.b("LocalStart")))return
+        if(!hasSurface && (activeMpv || !(media.b("LocalStart") || media.b("QuickStart"))))return
         try{
             focus()
             val current=media.copy().put("Audio",trackOrdinal("AudioTracks",audio)).put("Subtitle",trackOrdinal("SubTracks",sub))
@@ -437,20 +439,19 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 media.list("Tracks").find{it.s("Type").equals("subtitle",true) && it.b("IsExternal") && it.n("Index")==sub?.toLong()}?.let{external(it)}
             }
             if(!ready){
-                firstFrameMs=now()-loadTime;ready=true
+                if(b.renderedAt>=loadTime)firstFrameMs=b.renderedAt-loadTime
+                readyMs=now-loadTime;ready=true
+                lastStats=0
                 if(fromResume)restartUntil=now+6000
                 report("Start");controls();publishState()
             }
+            if(now-loadTime-readyMs<10000 && !paused && now-jumpedAt>700 && before && b.buffering && !bufferingSinceReady)startupStalls++
+            bufferingSinceReady=b.buffering
             if(now>=restartUntil)restartUntil=0
             if(!paused && !loading && before && inForeground)watched+=(now-lastTick).coerceIn(0,800)
             if(now-lastReport>=12000)report("TimeUpdate")
             if(now-jumpedAt>650)actions(now)
             if(backend!==b)return
-            if(!checking && !warmed && next>=0 && length>0 && position>length*.8 && length-position<480000){
-                warmed=true
-                val nextId=episodes[next].s("Id");val sid=detail.s("SeriesId")
-                scope.launch{runCatching{Api.call("warm-episode","ID" to nextId,"Series" to sid)}}
-            }
         }
         lastTick=now
         if(media.n("SleepMinutes")>0 && now-created>=media.n("SleepMinutes")*60000){finish();return}
@@ -459,9 +460,13 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             val gap=(now-lastStats).coerceAtLeast(1000);lastStats=now
             val k=key
             val seekTime=jumpedAt
+            val upcoming=if(media.b("PreloadNext") && next>=0 && inForeground && !loading && !checking &&
+                !paused && now-jumpedAt>700 && length>0 && position*10>=length*7 &&
+                !Api.metered(this))episodes.getOrNull(next)?.s("Id") else null
             pendingStats=scope.launch{
                 runCatching{
-                    val m=Api.call("stats","Key" to k,"Paused" to paused,"Ready" to b.loaded,"Seeking" to (now-jumpedAt<500),"Duration" to length*10000,"Buffered" to b.ahead,"Forward" to b.forward)
+                    val m=Api.call("stats","Key" to k,"Paused" to paused,"Ready" to b.loaded,"Seeking" to (now-jumpedAt<500),"Duration" to length*10000,"Buffered" to b.ahead,"Forward" to b.forward,
+                        "Position" to position*10000,"NextID" to upcoming)
                     if(key==k && backend===b && seekTime==jumpedAt){
                         if(m.b("Rejected")){
                             stats=m
@@ -862,7 +867,14 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                             if(diagnosis.isNotEmpty())Notice(diagnosis)
                             Hint("已缓冲至  "+duration(bufferEnd)+"    共 "+duration(length))
                             Text("线路  "+stats.s("Route").ifBlank{"本地缓存"})
-                            if(firstFrameMs>0)Hint("首帧  "+firstFrameMs+" ms    播放授权  "+stats.n("InfoMs")+" ms    缓存检查  "+stats.n("CacheMs")+" ms")
+                            if(readyMs>0){
+                                val frame=if(firstFrameMs>0)"首帧  "+firstFrameMs+" ms    " else ""
+                                Hint(frame+"内核就绪  "+readyMs+" ms    前 10 秒再缓冲  "+startupStalls+" 次")
+                                Hint("授权  "+stats.n("InfoMs")+" ms    缓存检查  "+stats.n("CacheMs")+" ms    视频首包  "+stats.n("FirstMs")+" ms")
+                            }
+                            if(media.b("Preloaded"))Hint("已从下一集预缓存起播")
+                            if(stats.s("NextState").isNotEmpty())Hint("下一集 "+stats.s("NextState")+"  "+(stats.n("NextBytes")/1048576)+" MiB")
+                            if(stats.b("IndexHit"))Hint("已复用 MP4 尾部索引请求")
                             Hint("当前下载  "+bytes(rate)+"/s")
                             Hint("本次下载  "+bytes(stats.n("Received"))+"    代理  "+bytes(stats.n("ProxyBytes")))
                             Hint("当前线路  "+bytes(stats.n("RouteBytes"))+"    本地复用  "+bytes(stats.n("Reused")))

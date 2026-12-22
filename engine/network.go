@@ -386,6 +386,8 @@ func networkCommand(q command) (any, error) {
 	}
 	if pair != nil {
 		active.network.install(pair)
+		active.upcoming.drop(0)
+		active.episode.cancelJob(0, true)
 		active.pages.reset()
 	}
 	if usedIP != "" {
