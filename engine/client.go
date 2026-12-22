@@ -19,7 +19,7 @@ import (
 
 var deviceLabel = "Windows"
 
-const version = "1.0.5"
+const version = "1.0.6"
 
 func platformAgent(label string) string {
 	return "LoserPlayer/" + version + " (" + label + ")"
@@ -181,6 +181,12 @@ func (c *client) request(ctx context.Context, path string, body, out any, method
 	b, err := readLimited(resp.Body, 12*mib)
 	if err != nil {
 		return errors.New("面板响应不完整")
+	}
+	// List endpoints accept arrays and envelopes. Their caller decodes the
+	// selected shape directly from this owned buffer, without an extra scan/copy.
+	if raw, ok := out.(*json.RawMessage); ok {
+		*raw = bytes.TrimSpace(b)
+		return nil
 	}
 	if out != nil && json.Unmarshal(b, out) != nil {
 		return errors.New("不是有效的 Emby 接口响应，请检查反代路径")

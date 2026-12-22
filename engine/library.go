@@ -55,31 +55,37 @@ type info struct {
 	MediaSources  []source
 	PlaySessionId string
 }
+type credit struct{ Id, Name, Role, Type, PrimaryImageTag string }
+
 type item struct {
-	PreferredSourceId                                                                            string `json:",omitempty"`
-	LocalPositionTicks                                                                           int64  `json:",omitempty"`
-	PrimaryImageItemId, ParentThumbImageTag                                                      string
-	ChildCount                                                                                   int
-	Chapters                                                                                     []chapter
-	IsMissing, IsVirtualItem                                                                     bool
-	LocationType                                                                                 string
-	People                                                                                       []struct{ Id, Name, Role, Type, PrimaryImageTag string }
-	SeasonId, OfficialRating, OriginalTitle, PremiereDate, Role, PrimaryImageTag, CollectionType string
-	Id, Name, Type, SeriesName, Overview                                                         string
-	SeriesId, ParentBackdropItemId, ParentThumbItemId, SeriesPrimaryImageTag                     string
-	ImageTags                                                                                    map[string]string
-	BackdropImageTags, ParentBackdropImageTags, Genres                                           []string
-	CommunityRating                                                                              float64
-	IndexNumber, ParentIndexNumber, ProductionYear                                               int
-	RunTimeTicks                                                                                 int64
-	UserData                                                                                     struct {
+	PreferredSourceId                                     string    `json:",omitempty"`
+	LocalPositionTicks                                    int64     `json:",omitempty"`
+	PrimaryImageItemId, ParentThumbImageTag               string    `json:",omitempty"`
+	ChildCount                                            int       `json:",omitempty"`
+	Chapters                                              []chapter `json:",omitempty"`
+	IsMissing, IsVirtualItem                              bool      `json:",omitempty"`
+	LocationType                                          string    `json:",omitempty"`
+	People                                                []credit  `json:",omitempty"`
+	SeasonId, OfficialRating, OriginalTitle, PremiereDate string    `json:",omitempty"`
+	Role, PrimaryImageTag, CollectionType                 string    `json:",omitempty"`
+	Id, Name, Type                                        string
+	SeriesName, Overview                                  string            `json:",omitempty"`
+	SeriesId, SeriesPrimaryImageTag                       string            `json:",omitempty"`
+	ParentBackdropItemId, ParentThumbItemId               string            `json:",omitempty"`
+	ImageTags                                             map[string]string `json:",omitempty"`
+	BackdropImageTags, ParentBackdropImageTags, Genres    []string          `json:",omitempty"`
+	CommunityRating                                       float64           `json:",omitempty"`
+	IndexNumber, ParentIndexNumber                        int
+	ProductionYear                                        int   `json:",omitempty"`
+	RunTimeTicks                                          int64 `json:",omitempty"`
+	UserData                                              struct {
 		PlaybackPositionTicks int64
 		UnplayedItemCount     int
 		Played                bool
 		IsFavorite            bool
 	}
-	MediaSources []source
-	MediaStreams []track `json:",omitempty"`
+	MediaSources []source `json:",omitempty"`
+	MediaStreams []track  `json:",omitempty"`
 }
 
 func (m *item) sanitize() {
@@ -132,9 +138,9 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 		}
 		args.Set("IncludeItemTypes", "Movie,Episode,Series")
 		if q.Kind == "latest" {
-			args.Set("Fields", "Overview,Genres,ProductionYear,RunTimeTicks,UserData")
+			args.Set("Fields", "SeriesName,SeriesId,Overview,Genres,ProductionYear,RunTimeTicks,UserData")
 		} else {
-			args.Set("Fields", "ProductionYear,RunTimeTicks,UserData")
+			args.Set("Fields", "SeriesName,SeriesId,ProductionYear,RunTimeTicks,UserData")
 		}
 		args.Set("GroupItems", "true")
 	case "series", "detail-seasons":
@@ -175,25 +181,36 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 	case "similar":
 		path = "/Items/" + url.PathEscape(q.ID) + "/Similar"
 		args.Set("Limit", "12")
-	case "person", "favorites", "search", "library":
+	case "person":
+		// ParentId scopes a query to a library/folder. A person is neither:
+		// Emby can reject that parent and MG will filter out every credit.
+		args.Set("Recursive", "true")
+		args.Set("IncludeItemTypes", "Movie,Series")
+		args.Set("EnableTotalRecordCount", "true")
+		if id := strings.TrimSpace(q.ID); id != "" {
+			args.Set("PersonIds", id)
+		} else if name := strings.TrimSpace(q.Text); name != "" {
+			args.Set("Person", name)
+		} else {
+			return nil, errors.New("缺少演职人员信息")
+		}
+		args.Set("SortBy", "DateCreated")
+		args.Set("SortOrder", "Descending")
+	case "favorites":
+		args.Set("Recursive", "true")
+		args.Set("Filters", "IsFavorite")
+		args.Set("IsFavorite", "true")
+		args.Set("IncludeItemTypes", types)
+	case "search", "library":
 		args.Set("Recursive", "true")
 		args.Set("IncludeItemTypes", "Movie,Series,Video")
 		if q.Kind == "search" {
 			args.Set("SearchTerm", q.Text)
-		} else if q.Kind == "person" {
-			args.Set("PersonIds", q.ID)
-		} else if q.Kind == "season-reverse" {
-			return c.reverseSeason(q)
-		}
-		if q.Kind == "favorites" {
-			args.Set("Filters", "IsFavorite")
-			args.Set("IsFavorite", "true")
-			args.Set("IncludeItemTypes", types)
 		} else {
 			args.Set("ParentId", q.ID)
-			args.Set("SortBy", "DateCreated")
-			args.Set("SortOrder", "Descending")
 		}
+		args.Set("SortBy", "DateCreated")
+		args.Set("SortOrder", "Descending")
 	default:
 		return nil, errors.New("无法识别的浏览方式")
 	}
@@ -262,6 +279,10 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 	}
 	for i := range page.Items {
 		page.Items[i].LocalPositionTicks = 0
+		// Some servers include full detail fields despite Fields. Keep only
+		// card data in the list cache and across the native UI bridge.
+		page.Items[i].People = nil
+		page.Items[i].Chapters = nil
 		page.Items[i].MediaSources = nil
 		page.Items[i].sanitize()
 	}
@@ -321,7 +342,7 @@ func (c *client) sourceTracks(q command) (any, error) {
 	})
 }
 func (c *client) ensureSources(ctx context.Context, it *item) error {
-	if len(it.MediaSources) == 0 && it.Type != "Series" && it.Type != "Season" {
+	if len(it.MediaSources) == 0 && it.Type != "Series" && it.Type != "Season" && it.Type != "Person" {
 		var data info
 		err := c.call(ctx, "/Items/"+url.PathEscape(it.Id)+"/PlaybackInfo", map[string]any{"UserId": c.user, "IsPlayback": false}, &data)
 		if err != nil {

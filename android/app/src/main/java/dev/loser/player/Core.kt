@@ -309,7 +309,7 @@ internal object Api {
             else ->Triple(primaryId,"Primary",primary)
         }
         if(id.isEmpty()) return null
-        val offset=if(hero)2 else if(wide)1 else 0
+        val offset=if(hero)2 else if(wide)1 else if(item.s("Type")=="Person")4 else 0
         val alt=if(!folder)null else when{
             kind!="Thumb" && thumb.isNotEmpty()->Triple(own,"Thumb",thumb)
             kind!="Backdrop" && back.isNotEmpty()->Triple(own,"Backdrop",back)

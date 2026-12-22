@@ -18,6 +18,14 @@ use std::{
 fn text(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or_default().to_string()
 }
+// Transfer the decoded page directly to the UI model. Cloning it also
+// copies every overview, image tag and nested UserData object.
+fn take_items(page: &mut Value) -> Vec<Value> {
+    match page.get_mut("Items").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
 fn num(v: &Value, k: &str) -> i64 {
     v[k].as_i64().unwrap_or_default()
 }
@@ -160,6 +168,7 @@ fn card(it: &Value) -> Card {
             ),
             "剧集",
         ),
+        "Person" => (text(it, "Name"), text(it, "Role"), ""),
         "Series" => (text(it, "Name"), "查看剧集".into(), "剧集"),
         "Season" => (text(it, "Name"), "查看剧集".into(), "季"),
         "CollectionFolder" | "Folder" | "UserView" => {
@@ -340,10 +349,11 @@ fn home(ui: &WindowUI, p: Page, mode: &str) {
     let early = ui.as_weak();
     let epoch = gen.clone();
     thread::spawn(move || {
-        let Ok(v) = net::request(json!({"op":"preview","loginID":login})) else {
+        let Ok(mut v) = net::request(json!({"op":"preview","loginID":login})) else {
             return;
         };
-        let Some(rows) = v["Items"].as_array().filter(|r| !r.is_empty()).cloned() else {
+        let rows = take_items(&mut v);
+        if rows.is_empty() {
             return;
         };
         let _ = early.upgrade_in_event_loop(move |ui| {
@@ -365,14 +375,14 @@ fn home(ui: &WindowUI, p: Page, mode: &str) {
                 return;
             }
             ui.set_home_loading(false);
-            let v = match res {
+            let mut v = match res {
                 Ok(v) => v,
                 Err(e) => {
                     ui.set_status(e.into());
                     return;
                 }
             };
-            let rows = v["Items"].as_array().cloned().unwrap_or_default();
+            let rows = take_items(&mut v);
             if rows.is_empty() && ui.get_shelves().row_count() > 0 {
                 // Fall back only to current, server-authorized library content.
                 if let Some(items) = detail::first_shelf() {
@@ -454,7 +464,7 @@ fn refresh_favorites(ui: &WindowUI) {
             {
                 return;
             }
-            let rows = data["Items"].as_array().cloned().unwrap_or_default();
+            let rows = take_items(&mut data);
             epoch.fetch_add(1, Ordering::Relaxed);
             pagination(
                 &ui,
@@ -547,8 +557,8 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
         return;
     }
     let q = json!({"op":"browse","kind":p.kind,"id":p.id,"series":p.series,"offset":p.offset,"text":p.search});
-    dispatch(w, q, move |ui, v| {
-        let rows = v["Items"].as_array().cloned().unwrap_or_default();
+    dispatch(w, q, move |ui, mut v| {
+        let rows = take_items(&mut v);
         let total = num(&v, "TotalRecordCount") as i32;
         let count = rows.len() as i32;
         if !ui.get_playing() {
@@ -574,7 +584,7 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
         ui.set_tab(p.kind.clone().into());
         ui.set_scroll(0.);
         ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
-        let images = rows.clone();
+        art::posters(ui, &rows, if ui.get_wide() { 3 } else { 0 });
         state(|s| {
             s.parents.clear();
             match mode {
@@ -589,7 +599,6 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
             s.page = p;
             s.rows = rows;
         });
-        art::posters(ui, &images, if ui.get_wide() { 3 } else { 0 });
         restore_page(ui, returning);
     });
 }
@@ -716,9 +725,24 @@ fn select(ui: &WindowUI, index: usize, resume: bool, autoplay: bool) {
 fn open_item(ui: &WindowUI, it: Value, page: Page) {
     open_detail(ui, it, page, false)
 }
+fn person_page(it: &Value) -> Page {
+    let id = text(it, "Id").trim().to_owned();
+    let name = text(it, "Name").trim().to_owned();
+    Page {
+        kind: "person".into(),
+        title: format!("{name} · 参演作品"),
+        search: if id.is_empty() { name } else { String::new() },
+        id,
+        ..Default::default()
+    }
+}
 fn open_detail(ui: &WindowUI, it: Value, page: Page, autoplay: bool) {
     let id = text(&it, "Id");
     let ty = text(&it, "Type");
+    if ty == "Person" {
+        load(ui, person_page(&it), "push");
+        return;
+    }
     let kind = match ty.as_str() {
         "Series" => "",
         "Season" => "season",

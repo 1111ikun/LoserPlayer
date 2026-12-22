@@ -4,6 +4,34 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class InteractionTest{
+    @Test fun actorsUseCreditsAndKeepNamesSeparateFromSearch(){
+        val cast=json("People" to org.json.JSONArray()
+            .put(json("Id" to "1","Name" to "A","Role" to "主演"))
+            .put(json("Id" to "1","Name" to "A"))
+            .put(json("Id" to "2","Name" to "A"))
+            .put(json("Name" to "  张三  ")).put(json("Name" to "张三")).put(json("Name" to " "))).castCards()
+        assertEquals(3,cast.size)
+        assertEquals("主演",cast[0].s("Role"))
+        val page=cast[1].destination("show")!!
+        assertEquals("person",page.kind)
+        assertEquals("2",page.id)
+        assertEquals("",page.series)
+        assertEquals("",page.browseText("old search"))
+        val byName=cast[2].destination("show")!!
+        assertEquals("张三",byName.browseText(""))
+        assertNull(json("Type" to "Person").destination(""))
+        assertEquals("query",Page("search").browseText("query"))
+    }
+    @Test fun creditCardsOpenTheRightDetailWithAPreview(){
+        for((type,target) in listOf("Movie" to "detail","Series" to "series")){
+            val card=json("Id" to "item","Type" to type,"Name" to "A")
+            val page=card.destination("")!!
+            assertEquals(target,page.kind)
+            assertSame(card,page.preview)
+        }
+        assertNull(json("Type" to "Movie","Name" to "Bad").destination(""))
+    }
+
     @Test fun followEpisodeVersionByIdWithFallback(){
         val item=json("PreferredSourceId" to "new1080","MediaSources" to
             org.json.JSONArray().put(json("Id" to "new4k")).put(json("Id" to "new1080")))
@@ -56,6 +84,21 @@ class InteractionTest{
         assertEquals(0L,resumeTicks(list[0]))
         assertEquals(0L,resumeTicks(episode(1,1000)))
         assertEquals(0L,resumeTicks(episode(1,-1)))
+    }
+    @Test fun slowResumeCannotOverrideAnExplicitSeason()=kotlinx.coroutines.runBlocking{
+        val seasons=(1..2).map{json("Id" to "s$it","IndexNumber" to it)}
+        var current=""
+        assertNull(seriesStart("series",null,seasons,{current}){
+            current="s1" // user selected season 1 while the response for season 2 was pending
+            listOf(episode(7,500))
+        })
+        assertNull(seriesStart("series",null,seasons,{current}){error("already selected")})
+        current=""
+        val start=seriesStart("series",null,seasons,{current}){listOf(episode(7,500))}
+        assertEquals("s2",start?.season)
+        assertEquals("e7",start?.anchor?.s("Id"))
+        val explicit=seriesStart("series",episode(2),seasons,{current}){error("explicit episode")}
+        assertEquals("e2",explicit?.anchor?.s("Id"))
     }
     @Test fun sparseEpisodePageUsesId()=kotlinx.coroutines.runBlocking{
         val all=(15..64).map{episode(it)}

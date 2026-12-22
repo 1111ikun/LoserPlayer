@@ -88,6 +88,8 @@ func main() {
 			people = append(people, obj{"Name": fmt.Sprintf("演员 %d", i+1), "Id": id, "Role": "主演", "PrimaryImageTag": "poster"})
 			assets["/emby/Items/"+id+"/Images/Primary"] = assets[fmt.Sprintf("/emby/Items/sample%d/Images/Primary", i%len(rows))]
 		}
+		// Exercise clients with both ID-based and name-only credits.
+		delete(people[1], "Id")
 		rows[0]["People"] = people
 	}
 	slow := os.Getenv("LP_SLOW_FIXTURE") == "1"
@@ -124,6 +126,22 @@ func main() {
 				time.Sleep(200 * time.Millisecond)
 			}
 			http.ServeFile(w, r, file)
+			return
+		}
+		if q := r.URL.Query(); p == "/emby/Users/1/Items" && (q.Has("PersonIds") || q.Has("Person")) {
+			log.Printf("credits %s", q.Encode())
+			if q.Has("ParentId") {
+				http.NotFound(w, r)
+				return
+			}
+			credits := rows[:0]
+			switch {
+			case q.Get("PersonIds") == "person0":
+				credits = rows[:min(2, len(rows))]
+			case q.Get("Person") == "演员 2":
+				credits = rows[:1]
+			}
+			send(obj{"Items": credits, "TotalRecordCount": len(credits)})
 			return
 		}
 		if strings.Contains(p, "/FavoriteItems/") {

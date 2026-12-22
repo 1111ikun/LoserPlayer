@@ -107,6 +107,20 @@ internal fun episodeSeason(seasons:List<Json>,anchor:Json?):String {
         ?:seasons.firstOrNull{it.n("IndexNumber")>0}?:seasons.firstOrNull())?.s("Id").orEmpty()
 }
 
+internal data class SeriesStart(val season:String,val anchor:Json?)
+
+// Resume can arrive after the user has already picked a season. Never
+// replace that choice with an episode from a different season.
+internal suspend fun seriesStart(series:String,requested:Json?,seasons:List<Json>,
+    selected:()->String,resume:suspend ()->List<Json>):SeriesStart? {
+    val before=selected()
+    if(before.isNotBlank() && seasons.any{it.s("Id")==before})return null
+    val rows=if(requested==null)resume() else emptyList()
+    if(selected()!=before)return null
+    val anchor=episodeAnchor(requested,rows,series)
+    return SeriesStart(episodeSeason(seasons,anchor),anchor)
+}
+
 internal fun episodeStart(number:Long)=((number-1).coerceIn(0,Int.MAX_VALUE.toLong()-EPISODE_BATCH)/EPISODE_BATCH*EPISODE_BATCH).toInt()
 
 // Episode numbers can skip and special episodes can be interleaved. An

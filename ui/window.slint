@@ -485,7 +485,7 @@ export component WindowUI inherits Window {
                 property<int> cols:max(2,floor(self.width/(root.wide?252px:153px)));
                 property<length> step:(self.width + root.gap)/self.cols;
                 property<length> row-height:(self.step - root.gap)*(root.wide?0.5625:1.46) + 66px;
-                height:root.home && root.shelves.length>0 ? 0px : 56px+ceil(root.cards.length/self.cols)*self.row-height;
+                height:root.home && root.shelves.length>0 ? 0px : max(112px,56px+ceil(root.cards.length/self.cols)*self.row-height);
                 clip:true;
 
                 if root.has-back: Round{x:0;y:0;icon:@image-url("prev.svg");hit=>{root.nav("back");}}
@@ -496,7 +496,7 @@ export component WindowUI inherits Window {
                     Round{x:0;icon:@image-url("prev.svg");enabled:root.has-prev;hit=>{root.nav("prev");}}
                     Round{x:parent.width - 34px;icon:@image-url("next.svg");enabled:root.has-next;hit=>{root.nav("next");}}
                 }
-                if root.cards.length==0 && !root.busy && !root.home-loading && section.height>0px: Label {y:60px;height:42px;text:"暂无可显示的内容";font-size:15px;}
+                if root.cards.length==0 && !root.busy && !root.home-loading && section.height>0px: Label {y:60px;height:42px;text:root.tab=="person"?"当前媒体库暂无该演职人员的作品":"暂无可显示的内容";font-size:15px;}
                 for c[i] in root.cards: Tile {
                     x:mod(i,section.cols)*section.step;y:46px+floor(i/section.cols)*section.row-height;
                     width:section.step - root.gap;height:section.row-height - 15px;

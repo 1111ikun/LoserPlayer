@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 internal val tv=BuildConfig.TV
 internal val pad=BuildConfig.FLAVOR=="pad"
@@ -152,7 +153,35 @@ internal val Shape=RoundedCornerShape(14.dp)
     Row(modifier.horizontalScroll(rememberScrollState()),Arrangement.spacedBy(9.dp),Alignment.CenterVertically,content)
 }
 
-internal data class Page(val kind:String,val name:String="",val id:String="",val series:String="",val nonce:Long=System.nanoTime(),val desc:Boolean=false,val anchor:Json?=null)
+internal data class Page(val kind:String,val name:String="",val id:String="",val series:String="",val nonce:Long=System.nanoTime(),val desc:Boolean=false,val anchor:Json?=null,val preview:Json?=null){
+    val heading get()=if(kind=="person")"$name · 参演作品" else name
+    fun browseText(term:String)=when(kind){
+        "search"->term
+        "person"->if(id.isBlank())name else ""
+        else->""
+    }
+}
+
+internal fun Json.castCards():List<Json> = list("People").asSequence()
+    .filter{it.s("Name").isNotBlank()}
+    .distinctBy{it.s("Id").trim().let{id->if(id.isEmpty())"name:"+it.s("Name").trim() else "id:$id"}}
+    .map{json("Type" to "Person","Id" to it.s("Id").trim(),"Name" to it.s("Name").trim(),
+        "Role" to it.s("Role"),"PrimaryImageTag" to it.s("PrimaryImageTag"))}
+    .toList()
+
+internal fun Json.destination(currentSeries:String):Page? {
+    val id=s("Id").trim()
+    val name=s("Name").trim()
+    if(s("Type")=="Person")return if(name.isEmpty() && id.isEmpty())null else Page("person",name,id)
+    if(id.isEmpty())return null
+    return when(s("Type")){
+        "CollectionFolder","UserView","Folder"->Page("library",name,id)
+        "Series"->Page("series",name,id,id,preview=this)
+        "Season"->Page("season",name,id,s("SeriesId").ifBlank{currentSeries})
+        else->Page("detail",display(),id,preview=this)
+    }
+}
+
 internal class Router{
     val resumeFirst=FocusRequester()
     var returnToResume=""
@@ -162,17 +191,7 @@ internal class Router{
     val page get()=history.lastOrNull()?:Page("home","首页",nonce=0)
     fun go(p:Page){history.add(p)}
     fun back(){if(history.isNotEmpty())history.removeAt(history.lastIndex)}
-    fun open(it:Json){
-        val id=it.s("Id")
-        if(id.isEmpty())return
-        go(when(it.s("Type")){
-            "CollectionFolder","UserView","Folder"->Page("library",it.s("Name"),id)
-            "Series"->Page("series",it.s("Name"),id,id)
-            "Season"->Page("season",it.s("Name"),id,it.s("SeriesId").ifBlank{page.series})
-            "Person"->Page("person",it.s("Name"),id)
-            else->Page("detail",it.display(),id)
-        })
-    }
+    fun open(it:Json){it.destination(page.series)?.let(::go)}
     fun signed(view:Json,server:String){
         Api.restoreAttempted=true
         if(Api.login!=view.n("LoginID"))Api.clearSession()
@@ -231,7 +250,7 @@ class MainActivity:ComponentActivity(){
             if(r.history.isNotEmpty() && (!tv || p.kind !in listOf("views","search","favorites","more"))){
                 Row(Modifier.fillMaxWidth().padding(horizontal=Inset,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                     Pill("返回"){r.back()}
-                    Box(Modifier.weight(1f)){Heading(p.name)}
+                    Box(Modifier.weight(1f)){Heading(p.heading)}
                 }
             }
             @Composable fun navBar(){
@@ -395,7 +414,7 @@ class MainActivity:ComponentActivity(){
     if(picture!=null){
         Image(picture,item.s("Name"),modifier,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)
     }else Box(modifier.background(Panel),contentAlignment=Alignment.Center){
-        Icon(Icons.Default.PlayArrow,null,Modifier.size(30.dp),tint=Gray.copy(alpha=.45f))
+        Icon(if(item.s("Type")=="Person")Icons.Default.Person else Icons.Default.PlayArrow,null,Modifier.size(30.dp),tint=Gray.copy(alpha=.45f))
     }
 }
 @Composable private fun CardItem(r:Router,item:Json,wide:Boolean=false,modifier:Modifier=Modifier,history:Boolean=false){
@@ -640,21 +659,23 @@ class MainActivity:ComponentActivity(){
     var query by rememberSaveable{mutableStateOf("")}
     var term by rememberSaveable{mutableStateOf("")}
     var offset by rememberSaveable{mutableIntStateOf(0)}
-    var data by remember {mutableStateOf(emptyList<Json>())}
-    var end by remember {mutableStateOf(false)}
-    var busy by remember {mutableStateOf(false)}
-    var error by remember {mutableStateOf("")}
     val search=p.kind=="search"
+    // A new query or offset must never reuse the old page's clickable cards.
+    var data by remember(term,offset){mutableStateOf(emptyList<Json>())}
+    var end by remember(term,offset){mutableStateOf(false)}
+    var busy by remember(term,offset){mutableStateOf(!search || term.isNotBlank())}
+    var error by remember(term,offset){mutableStateOf("")}
     LaunchedEffect(term,offset,r.refresh){
         if(search && term.isBlank())return@LaunchedEffect
         busy=true;error=""
-        runCatching{
-            val res=Api.browse(p.kind,p.id,p.series,term,offset,refresh=p.kind=="resume")
+        try{
+            val res=Api.browse(p.kind,p.id,p.series,p.browseText(term),offset,refresh=p.kind=="resume")
             val rows=res.list("Items")
-            data=rows
             val total=res.n("TotalRecordCount")
+            data=rows
             end=rows.isEmpty() || (total>0 && offset+rows.size>=total) || (total==0L && rows.size<24) || p.kind=="views"
-        }.onFailure{error=it.explain()}
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){error=e.explain()}
         busy=false
     }
     Column(Modifier.fillMaxSize().padding(horizontal=Inset-4.dp)){
@@ -665,7 +686,9 @@ class MainActivity:ComponentActivity(){
         Notice(error)
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical=10.dp))
         if(error.isNotEmpty())Pill("重试"){r.refresh++}
-        if(!busy && error.isBlank() && data.isEmpty() && (!search || term.isNotBlank())) Hint("暂无内容")
+        if(!busy && error.isBlank() && data.isEmpty() && (!search || term.isNotBlank())){
+            Hint(if(p.kind=="person")"当前媒体库暂无该演职人员的作品" else "暂无内容")
+        }
         val wide=p.kind in listOf("views","season","resume")
         key(offset,term){
             LazyVerticalGrid(GridCells.Adaptive(if(wide)if(tv || pad)198.dp else 150.dp else if(tv || pad)125.dp else 105.dp),
@@ -674,10 +697,10 @@ class MainActivity:ComponentActivity(){
                     if(p.kind=="views")LibraryTile(r,it,Modifier.padding(4.dp))
                     else CardItem(r,it,wide,history=p.kind=="resume")
                 }
-                if(offset>0 || (!end && data.isNotEmpty()))item(span={GridItemSpan(maxLineSpan)}){
+                if(!busy && (offset>0 || (!end && data.isNotEmpty())))item(span={GridItemSpan(maxLineSpan)}){
                     Strip{if(offset>0)Pill("上一页"){offset=maxOf(0,offset-24)}
                         Text("第 ${offset/24+1} 页")
-                        if(!end)Pill("下一页"){offset+=data.size}}
+                        if(!end && data.isNotEmpty())Pill("下一页"){offset+=data.size}}
                 }
             }
         }
@@ -688,6 +711,7 @@ class MainActivity:ComponentActivity(){
     var err by remember{mutableStateOf("")}
     var seasons by remember{mutableStateOf(emptyList<Json>())}
     var similar by remember{mutableStateOf(emptyList<Json>())}
+    var similarReady by remember{mutableStateOf(false)}
     val isSeries=p.kind=="series"
     var seasonsReady by remember{mutableStateOf(!isSeries)}
     var savedAnchor by rememberSaveable(p.id){mutableStateOf(p.anchor?.toString())}
@@ -701,25 +725,46 @@ class MainActivity:ComponentActivity(){
     val scope=rememberCoroutineScope()
     LaunchedEffect(p.id,r.refresh){
         err=""
-        launch{runCatching{similar=Api.browse("similar",p.id).list("Items")}}
-        if(isSeries) launch{
-            runCatching{seasons=Api.browse("detail-seasons",p.id).list("Items")}.onFailure{err=it.explain()}
-            if(seasons.none{it.s("Id")==seasonId} || seasonId.isEmpty()){
-                val resume=if(p.anchor!=null)emptyList() else runCatching{Api.browse("resume",refresh=true).list("Items")}.getOrDefault(Api.resumeRows)
-                anchor=episodeAnchor(p.anchor,resume,p.id)
+        launch{
+            val related=runCatching{Api.browse("similar",p.id).list("Items")}.getOrNull()
+            ensureActive()
+            if(related!=null)similar=related.filterNot{it.s("Id")==p.id}
+            similarReady=true
+        }
+        if(isSeries)launch{
+            // Start the independent requests together on first entry. Returning
+            // to a selected season or opening a specific episode needs no resume fetch.
+            suspend fun resumeRows():List<Json> = try{
+                Api.browse("resume",refresh=true).list("Items")
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){Api.resumeRows}
+            val resume=if(p.anchor==null && seasonId.isEmpty())async{resumeRows()} else null
+            try{seasons=Api.browse("detail-seasons",p.id).list("Items")}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){err=e.explain()}
+            val start=seriesStart(p.id,p.anchor,seasons,{seasonId}){resume?.await()?:resumeRows()}
+            if(start!=null){
+                anchor=start.anchor
                 savedAnchor=anchor?.toString()
-                seasonId=episodeSeason(seasons,anchor)
+                seasonId=start.season
                 selectedId=anchor?.s("Id").orEmpty()
             }
             seasonsReady=true
         }
-        runCatching{val item=Api.detail(p.id);d=item;favorite=item.obj("UserData").b("IsFavorite")}.onFailure{err=it.explain()}
+        try{
+            val item=Api.detail(p.id)
+            d=item
+            favorite=item.obj("UserData").b("IsFavorite")
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){err=e.explain()}
     }
     if(full)AlertDialog(onDismissRequest={full=false},title={Heading(p.name)},text={
-        Text(d?.s("Overview").orEmpty(),Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()).focusable(),lineHeight=23.sp)
+        Text((d?:p.preview)?.s("Overview").orEmpty(),Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()).focusable(),lineHeight=23.sp)
     },confirmButton={Pill("关闭"){full=false}})
-    val item=remember(d,r.refresh){d?.let{Api.withPosition(it)}}
-    if(item==null){Column(Modifier.padding(Inset)){if(err.isNotBlank()){Notice(err);Pill("重试"){r.refresh++}}else CircularProgressIndicator()};return}
+    // Show the tapped card immediately. Only resolved details can enable
+    // playback and favorite actions or supply a version and track list.
+    val item=remember(d,r.refresh){d?.let{Api.withPosition(it)}?:p.preview}
+    if(item==null || (d==null && err.isNotBlank())){Column(Modifier.padding(Inset)){if(err.isNotBlank()){Notice(err);Pill("重试"){r.refresh++}}else CircularProgressIndicator()};return}
     val feed=if(isSeries && seasonsReady)rememberFeed(p.id,seasonId,anchor=anchor) else null
     val season=seasons.firstOrNull{it.s("Id")==seasonId}
     val selected=if(isSeries) selectedId.ifBlank {
@@ -730,12 +775,15 @@ class MainActivity:ComponentActivity(){
     val selectedEpisode by produceState<Json?>(null,selected,r.refresh){
         value=value?.takeIf{it.s("Id")==selected}?.let{Api.withPosition(it)}
         if(isSeries && selected.isNotBlank()){
-            runCatching{Api.detail(selected)}.onSuccess{value=it}.onFailure{err=it.explain()}
+            try{value=Api.detail(selected)}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){err=e.explain()}
         }
     }
-    val playable=if(isSeries)selectedEpisode?.takeIf{it.s("Id")==selected} else item
-    val cast=remember(item){item.list("People").map{it.copy().put("Type","Person")}}
+    val playable=if(d==null)null else if(isSeries)selectedEpisode?.takeIf{it.s("Id")==selected} else item
+    val cast=remember(item){item.castCards()}
     @Composable fun FavoriteButton(){
+        if(d==null)return
         val toggle:()->Unit={
             if(!sending){
                 favorite=!favorite;sending=true
@@ -749,10 +797,27 @@ class MainActivity:ComponentActivity(){
     }
     val layout=currentPad
     val split=layout==PadLayout.Split
+    val listState=rememberLazyListState()
+    // The lightweight preview is shorter than the final detail. Keep the saved
+    // position before its first layout can clamp the scroll back to the top.
+    val savedIndex=remember{listState.firstVisibleItemIndex}
+    val savedOffset=remember{listState.firstVisibleItemScrollOffset}
+    var restoring by remember{mutableStateOf(savedIndex>0 || savedOffset>0)}
+    if(restoring){
+        LaunchedEffect(listState){
+            snapshotFlow{listState.isScrollInProgress}.first{it}
+            restoring=false
+        }
+        val ready=d!=null && (!isSeries || (seasonsReady && (playable!=null || (feed?.finished==true && selected.isBlank()))))
+        if(ready)LaunchedEffect(similarReady,playable!=null){
+            if(!listState.isScrollInProgress)listState.scrollToItem(savedIndex,savedOffset)
+            if(similarReady)restoring=false
+        }
+    }
     Row(Modifier.fillMaxSize()){
         if(split)PadDetailSidebar(item){full=true}
-        LazyColumn(Modifier.weight(1f).fillMaxHeight(),contentPadding=PaddingValues(top=if(split)6.dp else 0.dp,bottom=28.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
-            if(!split)item {
+        LazyColumn(Modifier.weight(1f).fillMaxHeight(),state=listState,contentPadding=PaddingValues(top=if(split)6.dp else 0.dp,bottom=28.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
+            if(!split)item(key="header") {
                 if(tv || layout==PadLayout.Rail)TelevisionHeader(item) else Box(Modifier.fillMaxWidth().aspectRatio(16/9f)){
                     Poster(item,true,true,Modifier.matchParentSize())
                     Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Bg))))
@@ -765,16 +830,23 @@ class MainActivity:ComponentActivity(){
                     }
                 }
             }
-            if(isSeries && seasons.isNotEmpty())item{
+            if(isSeries && seasons.isNotEmpty())item(key="seasons"){
                 val seasonScroll=rememberLazyListState()
                 LaunchedEffect(seasonId){seasonScroll.scrollToItem(seasons.indexOfFirst{it.s("Id")==seasonId}.coerceAtLeast(0))}
                 LazyRow(state=seasonScroll,contentPadding=PaddingValues(horizontal=Inset),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(seasons){s->Pill(s.s("Name"),s.s("Id")==seasonId){
-                        if(seasonId!=s.s("Id")){selectedId="";anchor=null;savedAnchor=null;seasonId=s.s("Id");err=""}
+                        if(seasonId!=s.s("Id")){
+                            selectedId=""
+                            anchor=null
+                            savedAnchor=null
+                            seasonId=s.s("Id")
+                            seasonsReady=true
+                            err=""
+                        }
                     }}
                 }
             }
-            if(feed!=null)item{
+            if(feed!=null)item(key="episodes"){
                 EpisodeShelf(r,feed,selected,season?.s("Name")?:p.name){ep->
                     if(selected==ep.s("Id"))r.open(ep)
                     else {selectedId=ep.s("Id");savedAnchor=ep.toString();err=""}
@@ -789,7 +861,7 @@ class MainActivity:ComponentActivity(){
                         }) else null
                         PlayOptions(playable,all){if(tv || layout!=PadLayout.Compact)FavoriteButton()}
                     }else {
-                        if(err.isEmpty() && (!seasonsReady || feed?.finished==false || selected.isNotBlank()))LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if(err.isEmpty() && (d==null || !seasonsReady || feed?.finished==false || selected.isNotBlank()))LinearProgressIndicator(Modifier.fillMaxWidth())
                         if(tv || layout!=PadLayout.Compact)FavoriteButton()
                     }
                     if(err.isNotEmpty())Pill("重试"){r.refresh++}
@@ -798,8 +870,8 @@ class MainActivity:ComponentActivity(){
                         fontSize=15.sp,lineHeight=23.sp,color=Gray,maxLines=3,overflow=TextOverflow.Ellipsis)
                 }
             }
-            if(cast.isNotEmpty())item{Shelf(r,"演职人员",cast)}
-            if(similar.isNotEmpty())item{Shelf(r,"更多类似",similar)}
+            if(cast.isNotEmpty())item(key="cast"){Shelf(r,"演职人员",cast)}
+            if(similar.isNotEmpty())item(key="similar"){Shelf(r,"更多类似",similar)}
         }
     }
 }

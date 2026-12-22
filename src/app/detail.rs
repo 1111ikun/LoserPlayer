@@ -69,25 +69,13 @@ fn detail_group(ui: &WindowUI, page: Page, rows: Vec<Value>, tag: Arc<AtomicUsiz
         return;
     }
     let wide = page.kind == "season";
-    let cast = page.kind == "cast";
-    let mut shelf = Shelf {
+    let shelf = Shelf {
         title: page.title.clone().into(),
         loading: false,
         cards: model(&rows),
         wide,
         more: !matches!(page.kind.as_str(), "similar" | "cast"),
     };
-    if cast {
-        let cards = rows
-            .iter()
-            .map(|v| Card {
-                title: text(v, "Name").into(),
-                info: text(v, "Role").into(),
-                ..Card::default()
-            })
-            .collect::<Vec<_>>();
-        shelf.cards = Rc::new(VecModel::from(cards)).into();
-    }
     let index = state(|s| {
         s.rails.detail.push(Group {
             page,
@@ -447,6 +435,32 @@ fn header(ui: &WindowUI, meta: &Value) -> (Arc<AtomicUsize>, usize) {
     (gen, ticket)
 }
 
+fn cast_cards(detail: &Value) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    detail["People"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|person| {
+            let name = person["Name"].as_str()?.trim();
+            let id = person["Id"].as_str().unwrap_or("").trim();
+            let key = if id.is_empty() {
+                ("name", name)
+            } else {
+                ("id", id)
+            };
+            if name.is_empty() || !seen.insert(key) {
+                return None;
+            }
+            Some(
+                json!({"Type":"Person","Name":name,"Role":person["Role"],"Id":id,
+            "ImageTags":{"Primary":person["PrimaryImageTag"]}}),
+            )
+        })
+        .take(24)
+        .collect()
+}
+
 pub(super) fn show(ui: &WindowUI, v: &Value, old: &Value) {
     let mut meta = v.clone();
     for k in [
@@ -468,10 +482,7 @@ pub(super) fn show(ui: &WindowUI, v: &Value, old: &Value) {
     }
     let (gen, ticket) = header(ui, &meta);
     ui.set_detail_preview(false);
-    let mut seen = std::collections::HashSet::new();
-    let cast=v["People"].as_array().into_iter().flatten().filter(|p|!text(p,"Name").is_empty() && !text(p,"Id").is_empty() && seen.insert(text(p,"Id"))).take(24).map(|p|{
-        json!({"Type":"Person","Name":p["Name"],"Role":p["Role"],"Id":p["Id"],"ImageTags":{"Primary":p["PrimaryImageTag"]}})
-    }).collect::<Vec<_>>();
+    let cast = cast_cards(v);
     ui.set_credits(
         if cast.is_empty() {
             String::new()
@@ -595,7 +606,7 @@ pub(super) fn init(ui: &WindowUI) {
         if ui.get_busy() || ui.get_playing() {
             return;
         }
-        let Some((mut page, item)) = state(|s| {
+        let Some((page, item)) = state(|s| {
             let groups = if detail {
                 &s.rails.detail
             } else {
@@ -610,22 +621,13 @@ pub(super) fn init(ui: &WindowUI) {
         if j < 0 {
             load(&ui, page, "push");
         } else if let Some(it) = item {
-            if page.kind == "cast" {
-                page.kind = "person".into();
-                page.id = text(&it, "Id");
-                if page.id.is_empty() {
-                    return;
-                }
-                page.title = format!("{} · 参演作品", text(&it, "Name"));
-                load(&ui, page, "push");
-            } else {
-                if detail {
-                    remember_detail(&ui);
-                } else {
-                    state(|s| s.parents.clear());
-                }
-                open_item(&ui, it, page);
+            if !detail {
+                state(|s| s.parents.clear());
+            } else if it["Type"] != "Person" {
+                // A person opens a grid. load() already saves the current detail.
+                remember_detail(&ui);
             }
+            open_item(&ui, it, page);
         }
     });
     let w = ui.as_weak();
@@ -677,6 +679,23 @@ pub(super) fn init(ui: &WindowUI) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cast_keeps_distinct_ids_and_supports_name_only_credits() {
+        let credits = cast_cards(&json!({"People":[
+            {"Name":"A","Id":"1","Role":"主演"},{"Name":"A","Id":"1"},
+            {"Name":"A","Id":"2"},{"Name":"  张三  "},{"Name":"张三"},{"Name":" "}
+        ]}));
+        assert_eq!(credits.len(), 3);
+        assert_eq!(credits[0]["Role"], "主演");
+        let person = person_page(&credits[1]);
+        assert_eq!(person.kind, "person");
+        assert_eq!(person.id, "2");
+        assert!(person.search.is_empty());
+        let by_name = person_page(&credits[2]);
+        assert!(by_name.id.is_empty());
+        assert_eq!(by_name.search, "张三");
+    }
 
     #[test]
     fn shelves_ignore_completion_order_and_keep_click_targets() {

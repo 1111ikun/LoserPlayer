@@ -32,7 +32,11 @@ func (c *client) page(q command) (any, error) {
 	k := pageKey{"list/" + q.Kind, q.ID, q.Series, q.Text, q.Offset}
 	if q.Refresh {
 		c.pages.Lock()
-		delete(c.pages.rows, k)
+		// Bypass completed snapshots, but join an in-flight fetch for the
+		// same user and page (e.g. returning to the foreground twice).
+		if r := c.pages.rows[k]; r != nil && !r.expires.IsZero() {
+			delete(c.pages.rows, k)
+		}
 		c.pages.Unlock()
 	}
 	data, err := c.pages.get(k, func() (any, error) { return c.browse(q) })
