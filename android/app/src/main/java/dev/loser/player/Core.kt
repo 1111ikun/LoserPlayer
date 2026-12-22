@@ -172,7 +172,7 @@ internal object Api {
     fun metered(context:Context)=context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
     suspend fun authorize(context:Context,owner:Long,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?,autoAdvance:Boolean=false):Json {
         val sources=item.list("MediaSources")
-        val version=sources.firstOrNull{it.s("Id")==src}?:sources.firstOrNull()?:json()
+        val version=sources.firstOrNull{src.isNotEmpty() && it.s("Id")==src}?:item.preferredSource()?:json()
         val constrained=metered(context)
         val limited=context.preferences.getBoolean("short",true) && constrained
         return call("play","DiskNext" to true,"LoginID" to owner,"ID" to item.s("Id"),"Source" to version.s("Id"),

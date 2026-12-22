@@ -228,6 +228,8 @@ export component WindowUI inherits Window {
     in property<bool> another-page;
     in property<bool> episode-error;
     in property<bool> episode-loading;
+    in-out property<bool> episode-reverse;
+    callback reverse-episodes();
     in-out property<int> episode-pos;
     callback select-season(int);
     callback episode-page(int);
@@ -614,7 +616,9 @@ export component WindowUI inherits Window {
                         ComboBox{x:63px;y:0;width:174px;height:36px;model:root.season-names;
                             enabled:root.season-names.length>1;current-index<=>root.season-idx;
                             selected(v)=>{root.select-season(self.current-index);}}
-                        Label{x:255px;y:0;height:36px;width:parent.width - 535px;text:root.episode-note;font-size:14px;}
+                        Action{x:249px;y:0;width:78px;label:root.episode-reverse ? "正序" : "倒序";
+                            enabled:!root.episode-loading;tapped=>{root.reverse-episodes();}}
+                        Label{x:343px;y:0;height:36px;width:parent.width - 607px;text:root.episode-note;font-size:14px;}
                         if root.episode-error: Action{x:parent.width - 247px;y:0;width:72px;label:"重试";tapped=>{root.episode-page(0);}}
                         if !root.episode-error && (root.earlier-page || root.another-page): HorizontalLayout{
                             x:parent.width - 252px;y:0;spacing:8px;height:35px;
@@ -737,7 +741,7 @@ export component WindowUI inherits Window {
             Field{x:228px;y:371px;width:222px;height:40px;value<=>root.credits-seconds;placeholder:"0";}
             Label{x:468px;y:342px;width:219px;height:22px;text:"统计保留天数（7–180）";}
             Field{x:468px;y:371px;width:212px;height:40px;value<=>root.history-days;}
-            Label{x:32px;y:420px;width:648px;height:23px;text:"本地和网盘均可预缓存一集。缓存命中时先播放、同时校验，校验失败会停播。";}
+            Label{x:32px;y:420px;width:648px;height:23px;text:"独立保存一集，不占视频缓存额度。清理缓存时一起删除。命中后先播并校验，失败停播。";}
             }
             Label{x:32px;y:449px;height:27px;width:648px;text:root.setting-busy?"处理中…":root.setting-note; color:#ffbf98;}
             Action{x:32px;y:486px;width:116px;height:42px;label:"恢复默认";enabled:!root.setting-busy;tapped=>{root.configure("defaults");}}

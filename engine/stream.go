@@ -31,6 +31,7 @@ func (t *transfer) close() {
 }
 
 type metrics struct {
+	NextQuality                                                          int    `json:",omitempty"`
 	NextState                                                            string `json:",omitempty"`
 	NextBytes                                                            int64  `json:",omitempty"`
 	IndexPrefetch, IndexHit, Preloaded                                   bool
@@ -391,6 +392,8 @@ func redirectAge(h http.Header) time.Duration {
 	return min(age, 30*time.Minute)
 }
 
+var errMediaConnection = errors.New("无法连接播放节点或等候响应超时")
+
 func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 	if s.preparing && !s.episodeRead && (start != 0 || s.snapshot().Requests != 0) {
 		return nil, context.Canceled
@@ -471,7 +474,7 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 		s.update(func(m *metrics) { s.activeAt = time.Time{} })
 		if err != nil {
 			cancel()
-			return nil, errors.New("无法连接播放节点或等候响应超时")
+			return nil, errMediaConnection
 		}
 		closeResp := func() { cancel(); resp.Body.Close() }
 		if resp.StatusCode >= 301 && resp.StatusCode <= 308 && resp.StatusCode != 304 {

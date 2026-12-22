@@ -181,8 +181,8 @@ func saveSettings(v settings) (settings, error) {
 	reset := !v.PreloadNext || old != dir || v.mode() == "memory"
 	if c := current.Load(); c != nil {
 		c.setImageDirectory(v)
-		if reset || prior.videoLimit() != v.videoLimit() {
-			c.episode.cancelJob(0, true)
+		if reset {
+			c.episode.stopAndWait()
 		}
 	}
 	if prior.PreloadNext && oldErr == nil && reset {

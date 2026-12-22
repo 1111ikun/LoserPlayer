@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -207,6 +208,56 @@ func TestViewOrderOnEmbyAndMG(t *testing.T) {
 			}
 			if got != tc.expected || requests.Load() != 2 {
 				t.Fatal(got, requests.Load())
+			}
+		})
+	}
+}
+
+func TestReverseSeasonPagination(t *testing.T) {
+	for _, mode := range []string{"paged", "no-count", "whole-season", "short-page"} {
+		t.Run(mode, func(t *testing.T) {
+			c := startupClient(t, defaults(), func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				if r.URL.Path != "/emby/Shows/A/Episodes" || q.Get("SeasonId") != "S" {
+					t.Error("wrong season", r.URL)
+				}
+				at, _ := strconv.Atoi(q.Get("StartIndex"))
+				n := 24
+				if mode == "short-page" {
+					n = 10
+				}
+				if mode == "whole-season" {
+					at, n = 0, 51
+				}
+				p := itemPage{TotalRecordCount: 51}
+				if mode == "no-count" {
+					p.TotalRecordCount = 0
+				}
+				for i := at + 1; i <= min(at+n, 51); i++ {
+					p.Items = append(p.Items, item{Id: strconv.Itoa(i), IndexNumber: i})
+				}
+				json.NewEncoder(w).Encode(p)
+			})
+			got := 0
+			for _, at := range []int{0, 24, 48, 72} {
+				raw, e := c.page(command{Kind: "season-reverse", Series: "A", ID: "S", Offset: at})
+				if e != nil {
+					t.Fatal(e)
+				}
+				p := raw.(*itemPage)
+				if p.TotalRecordCount != 51 || len(p.Items) != min(24, max(51-at, 0)) {
+					t.Fatalf("offset %d got %d/%d", at, len(p.Items), p.TotalRecordCount)
+				}
+				for _, row := range p.Items {
+					if row.IndexNumber != 51-got {
+						t.Fatal("unexpected episode", row.Id)
+					}
+					got++
+				}
+			}
+			raw, e := c.page(command{Kind: "season", Series: "A", ID: "S"})
+			if e != nil || raw.(*itemPage).Items[0].IndexNumber != 1 || got != 51 {
+				t.Fatal("reverse modified ascending sequence", e)
 			}
 		})
 	}

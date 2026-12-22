@@ -109,7 +109,7 @@ func TestRcloneSequence(t *testing.T) {
 				})
 				dir := t.TempDir()
 				stream := &stream{ctx: c.ctx, c: c, prefs: defaults(), session: playback{dir: dir, item: "A1", nextSeries: "A"}}
-				state := stream.downloadEpisode(c.ctx, "A2")
+				state, _ := stream.downloadEpisode(c.ctx, "A2")
 				m := stream.snapshot()
 				t.Logf("prefetch=%s upstream GETs=%d metadata requests=%d player bytes=%d remote bytes=%d", state, files.Load(), meta.Load(), m.NextBytes, upstreamBytes.Load())
 				if state != "已缓存" || m.NextBytes != 10*mib || files.Load() == 0 {

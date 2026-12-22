@@ -226,9 +226,15 @@ pub fn run(
     let series = args["series"].as_str().filter(|v| !v.is_empty());
     let (list_tx, list_rx) = channel();
     if let Some(series) = series {
-        let q = json!({"op":"playlist","series":series,"loginID":args["loginID"]});
+        let q = json!({"op":"playlist","id":args["id"],"series":series,"loginID":args["loginID"]});
         thread::spawn(move || {
-            let _ = list_tx.send(request(q));
+            let result = request(q.clone());
+            if result.is_err() {
+                thread::sleep(Duration::from_millis(800));
+                let _ = list_tx.send(request(q));
+            } else {
+                let _ = list_tx.send(result);
+            }
         });
     }
     let mut episodes = Vec::new();
@@ -530,7 +536,10 @@ pub fn run(
                 event = "Start";
                 seeking = false;
             }
-            Signal::Seek => seeking = true,
+            Signal::Seek => {
+                seeking = true;
+                last_update = None;
+            }
             Signal::Ready if seeking => {
                 event = "Seeked";
                 seeking = false;
@@ -562,7 +571,10 @@ pub fn run(
                     )
                 })
                 .collect();
-            let playlist = json!({"rows":labels,"current":current.map(|i|i+1).unwrap_or_default(),"next":next_episode(&episodes,current).map(|i|i+1).unwrap_or_default()});
+            let mut playlist = json!({"rows":labels,"current":current.map(|i|i+1).unwrap_or_default(),"next":next_episode(&episodes,current).map(|i|i+1).unwrap_or_default()});
+            if let Some(reverse) = args["reverse"].as_bool() {
+                playlist["reverse"] = json!(reverse);
+            }
             let _ = p.command(&["script-message", "lp-list", &playlist.to_string()]);
             list_update = false;
         }
@@ -599,14 +611,14 @@ pub fn run(
                     .unwrap_or_default();
                 stats = json!({"op":"stats","key":key,"ready":true,"duration":ticks(sample.duration),"paused":p.property("pause")=="yes","buffered":sample.buffered,"forward":forward});
             }
-            if meta["PreloadNext"] == true
-                && ready
-                && !seeking
-                && p.property("paused-for-cache") != "yes"
-            {
+            if meta["PreloadNext"] == true && ready && !seeking {
+                // The engine can recover a missing playlist. Send the settled
+                // playhead even when the asynchronous list hasn't arrived yet.
+                stats["DiskNext"] = json!(true);
+                stats["Position"] = json!(ticks(position));
+                stats["Constrained"] = json!(p.property("paused-for-cache") == "yes");
                 if let Some(n) = next_episode(&episodes, current) {
                     stats["NextID"] = episodes[n]["Id"].clone();
-                    stats["Position"] = json!(ticks(position));
                 }
             }
             sample.stat = request(stats).unwrap_or_default();

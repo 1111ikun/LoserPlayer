@@ -248,16 +248,20 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 targetLabel=it.display()
                 val series=if(it.s("Type")=="Episode")it.s("SeriesId") else ""
                 if(series.isNotEmpty())scope.launch{
-                    val rows=runCatching{episodeNeighbors(it)}.getOrDefault(emptyList())
+                    var rows=runCatching{episodeNeighbors(it)}.getOrDefault(emptyList())
+                    if(rows.isEmpty() && gen==generation){
+                        delay(800)
+                        if(gen==generation)rows=runCatching{episodeNeighbors(it)}.getOrDefault(emptyList())
+                    }
                     if(gen==generation){episodes=rows;next=nextIndex(rows,id)}
                 }
                 val sources=it.list("MediaSources")
-                if(handoff==null && src.isEmpty() && sources.size>1 && !consecutive){
+                if(handoff==null && src.isEmpty() && sources.size>1 && !consecutive && it.s("PreferredSourceId").isBlank()){
                     choosingVersion=true
                     loading=false
                     return@launch
                 }
-                val version=if(src.isEmpty())sources.firstOrNull()?:json() else
+                val version=if(src.isEmpty())it.preferredSource()?:json() else
                     sources.firstOrNull{v->v.s("Id")==src}?:error("原版本已不可用，请返回详情选择其他版本")
                 source=version.s("Id")
                 val result=handoff?.result?.await()?:Api.authorize(applicationContext,owner,it,source,ticks,requestedAudio,requestedSub,consecutive)
@@ -460,13 +464,15 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             val gap=(now-lastStats).coerceAtLeast(1000);lastStats=now
             val k=key
             val seekTime=jumpedAt
-            val upcoming=if(media.b("PreloadNext") && next>=0 && inForeground && !loading && !checking &&
-                !paused && now-jumpedAt>700 && length>0 && position*10>=length*7 &&
-                !Api.metered(this))episodes.getOrNull(next)?.s("Id") else null
+            val preload=media.b("PreloadNext")
+            val constrained=!inForeground || loading || now-jumpedAt<700
+            val metered=preload && Api.metered(this)
+            val upcoming=if(preload)episodes.getOrNull(next)?.s("Id") else null
             pendingStats=scope.launch{
                 runCatching{
                     val m=Api.call("stats","Key" to k,"Paused" to paused,"Ready" to b.loaded,"Seeking" to (now-jumpedAt<500),"Duration" to length*10000,"Buffered" to b.ahead,"Forward" to b.forward,
-                        "Position" to position*10000,"NextID" to upcoming)
+                        "Position" to position*10000,"NextID" to upcoming,"DiskNext" to preload,
+                        "Constrained" to constrained,"Metered" to metered)
                     if(key==k && backend===b && seekTime==jumpedAt){
                         if(m.b("Rejected")){
                             stats=m
@@ -524,7 +530,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     }
     private fun seek(ms:Long){
         if(length<=0)return
-        position=ms.coerceIn(0,(length-1).coerceAtLeast(0));jumpedAt=now();tailStart=-1
+        position=ms.coerceIn(0,(length-1).coerceAtLeast(0));jumpedAt=now();tailStart=-1;lastStats=0
         bufferEnd=position;diskExtra=0
         backend?.seek(position)
         if(ready && now()-lastReport>650)report("Seek")
@@ -545,7 +551,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private fun pause(p:Boolean){
         if(p)hold(false)
         if(!p && paused)focus()
-        paused=p;backend?.pause(p);controls();publishState()
+        paused=p;lastStats=0;backend?.pause(p);controls();publishState()
         if(p)window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if(ready)report(if(p)"Pause" else "Unpause")
     }
@@ -873,7 +879,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                                 Hint("授权  "+stats.n("InfoMs")+" ms    缓存检查  "+stats.n("CacheMs")+" ms    视频首包  "+stats.n("FirstMs")+" ms")
                             }
                             if(media.b("Preloaded"))Hint("已从下一集预缓存起播")
-                            if(stats.s("NextState").isNotEmpty())Hint("下一集 "+stats.s("NextState")+"  "+(stats.n("NextBytes")/1048576)+" MiB")
+                            if(stats.s("NextState").isNotEmpty()){
+                                val quality=stats.n("NextQuality").takeIf{it>0}?.let{"${it}p "}.orEmpty()
+                                val amount=stats.n("NextBytes").takeIf{it>0}?.let{"  "+bytes(it)}.orEmpty()
+                                Hint("下一集 "+quality+stats.s("NextState")+amount)
+                            }
                             if(stats.b("IndexHit"))Hint("已复用 MP4 尾部索引请求")
                             Hint("当前下载  "+bytes(rate)+"/s")
                             Hint("本次下载  "+bytes(stats.n("Received"))+"    代理  "+bytes(stats.n("ProxyBytes")))

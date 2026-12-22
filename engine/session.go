@@ -161,12 +161,16 @@ func dispatch(q command) (any, error) {
 			return s.finish(), nil
 		case "stats":
 			s.playbackState(q.Paused, q.Seeking)
-			s.episodeProgress(q)
+			status := s.episodeProgress(q)
 			if q.Ready && !q.Paused && !q.Seeking {
 				s.decoderReady()
 				s.buffer(q)
 			}
-			return s.snapshot(), nil
+			m := s.snapshot()
+			if m.NextState == "" {
+				m.NextState = status
+			}
+			return m, nil
 		case "report":
 			return true, s.report(q)
 		case "subtitle":
@@ -191,7 +195,7 @@ func dispatch(q command) (any, error) {
 	case "warm-episode":
 		return c.warmEpisode(q)
 	case "playlist":
-		return c.episodeList(q.Series)
+		return c.playlistFor(q.Series, q.ID)
 	case "preview":
 		return c.preview(), nil
 	case "browse":
@@ -291,6 +295,9 @@ func (c *client) play(q command) (any, error) {
 
 func (s *stream) publish() playback {
 	s.startIndex()
+	if v := s.session.remembered.Version; v != nil && v.series != "" {
+		s.c.version.Store(v)
+	}
 	if s.session.nextSeries != "" {
 		s.c.episode.foreground(s.session.Key)
 	}
@@ -338,7 +345,6 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	var cached, preloaded bool
 	persistent := q.DiskNext
 	q.DiskNext = persistent && !preparing && prefs.PreloadNext && prefs.mode() != "memory" && series != "" && c.loginID != 0 && q.LoginID == c.loginID
-	reserveNext := q.DiskNext && !q.Constrained && !q.Metered
 	var h *replayHint
 	if !preparing {
 		h = c.replayHint(q)
@@ -353,7 +359,7 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 		key := videoKey(c, q, h.src)
 		retireCancelled(key)
 		if st, e := os.Lstat(filepath.Join(dir, videoFolder, key+".lpvideo")); e == nil && st.Mode().IsRegular() {
-			d = prefs.openPlaybackCache(dir, key, reserveNext)
+			d = prefs.openCache(dir, key)
 		}
 		if d.store != nil {
 			idx, cached = d.loadIndex()
@@ -386,7 +392,7 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 		if q.DiskNext {
 			preloaded = c.promoteEpisode(dir, q, src)
 		}
-		d = prefs.openPlaybackCache(dir, key, reserveNext)
+		d = prefs.openCache(dir, key)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &stream{cacheKey: key, log: newPlayLog(c, q, src.Id), ctx: ctx, cancel: cancel, cache: d, prefs: prefs, bitrate: src.Bitrate, sizeHint: src.Size, c: c, start: time.Now(), original: grant.target, resume: q.Position > 0, stats: metrics{InfoMs: ms}}
@@ -405,6 +411,27 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	src.MediaStreams = mergeTracks(src.MediaStreams, fallback)
 	prior := <-pre
 	p.series, p.remembered, p.MonthProxy = series, prior.options, prior.used
+	if persistent && series != "" {
+		edition := versionOf(src)
+		if detail, ok := c.lastDetail.version(q.ID, src.Id); ok {
+			// PlaybackInfo can be much sparser than the detail response.
+			other := versionOf(detail)
+			if edition.Quality == 0 {
+				edition.Quality = other.Quality
+			}
+			if edition.Codec == "" {
+				edition.Codec = other.Codec
+			}
+			if edition.Range == "" {
+				edition.Range = other.Range
+			}
+			if other.Label != "" {
+				edition.Label = other.Label
+			}
+		}
+		edition.series = series
+		p.remembered.Version = &edition
+	}
 	p.AudioDelay, p.SubDelay = prior.options.AudioDelay, prior.options.SubDelay
 	p.SleepMinutes, p.EpisodeLimit, p.QuotaGiB, p.Keys = prefs.SleepMinutes, prefs.EpisodeLimit, prefs.QuotaGiB, prefs.Keys
 	p.AutoIntro, p.AutoCredits = prefs.AutoIntro, prefs.AutoCredits
@@ -521,8 +548,7 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 		s.stats.Preloaded = p.Preloaded
 		// The one-episode disk slot uses bounded reads on local and cloud
 		// storage alike. Keep QuickStart specific to the local playback path.
-		p.PreloadNext = !s.constrained && !s.cache.frozen && s.cache.store != nil &&
-			(src.episodeDirect() || s.policy.kind != storageUnknown && !src.RequiresOpening && !src.IsInfiniteStream)
+		p.PreloadNext = !src.RequiresOpening && !src.IsInfiniteStream
 	}
 	s.session = p
 	if preparing {
@@ -536,7 +562,9 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	return s, nil
 }
 func (s *stream) report(q command) error {
-	if s.session.nextSeries != "" && (q.Event == "Pause" || q.Event == "Seek" || q.Event == "Seeked" || q.Event == "Stopped") {
+	// Asynchronous reports may arrive after the first settled post-seek
+	// sample. Only live playback state (or a stop) controls the disk job.
+	if s.session.nextSeries != "" && q.Event == "Stopped" {
 		s.c.episode.cancelJob(s.session.Key, false)
 	}
 	if s.session.PreloadNext && (q.Event == "Pause" || q.Event == "Seek" || q.Event == "Seeked" || q.Event == "Stopped" && !q.Completed) {

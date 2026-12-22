@@ -144,7 +144,7 @@ pub(super) fn start(ui: &WindowUI, meta: &Value, series: &str) {
                 s.episodes.seasons = seasons;
                 (idx, (n - 1) / PAGE * PAGE)
             });
-            load_page(&ui, idx, offset);
+            load_page(&ui, idx, if ui.get_episode_reverse() { 0 } else { offset });
         });
     });
 }
@@ -173,9 +173,11 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
     ui.set_another_page(false);
     let login = state(|s| s.login);
     let weak = ui.as_weak();
+    let reverse = ui.get_episode_reverse();
     thread::spawn(move || {
+        let kind = if reverse { "season-reverse" } else { "season" };
         let page = net::request(
-            json!({"op":"browse","loginID":login,"kind":"season","id":sid,"series":series,"offset":offset}),
+            json!({"op":"browse","loginID":login,"kind":kind,"id":sid,"series":series,"offset":offset}),
         );
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if gen.load(Ordering::Relaxed) != ticket {
@@ -202,7 +204,14 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
             }
             let end = offset + rows.len();
             ui.set_episode_note(
-                if total > 0 && total >= end {
+                if reverse && total >= end {
+                    format!(
+                        "{} – {}   /   共 {} 集",
+                        total - offset,
+                        total - end + 1,
+                        total
+                    )
+                } else if total > 0 && total >= end {
                     format!("{} – {}   /   共 {} 集", offset + 1, end, total)
                 } else {
                     format!("{} – {} 集", offset + 1, end)
@@ -221,6 +230,8 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
                 let n = num(&rows[i], "IndexNumber");
                 if n > 0 {
                     n as usize
+                } else if reverse && total >= end {
+                    total - offset - i
                 } else {
                     offset + i + 1
                 }
@@ -252,14 +263,15 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
                 })
                 .collect();
             ui.set_episode_cards(Rc::new(VecModel::from(cards)).into());
-            ui.set_episode_pos(chosen.saturating_sub(1) as i32);
+            let first = if reverse { 0 } else { chosen.saturating_sub(1) };
+            ui.set_episode_pos(first as i32);
             state(|s| {
                 s.episodes.rows = rows;
                 s.episodes.preferred = Some(chosen);
             });
             let cols =
                 (ui.window().size().width as f32 / ui.window().scale_factor() / 238.) as usize;
-            load_images(&ui, chosen.saturating_sub(1), cols.max(2));
+            load_images(&ui, first, cols.max(2));
         });
     });
 }
@@ -347,6 +359,14 @@ pub(super) fn init(ui: &WindowUI) {
         let ui = w.unwrap();
         if idx >= 0 {
             load_page(&ui, idx as usize, 0)
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_reverse_episodes(move || {
+        let ui = w.unwrap();
+        if !ui.get_episode_loading() {
+            ui.set_episode_reverse(!ui.get_episode_reverse());
+            load_page(&ui, ui.get_season_idx().max(0) as usize, 0);
         }
     });
     let w = ui.as_weak();

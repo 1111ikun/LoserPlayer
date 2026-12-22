@@ -13,6 +13,11 @@ local hits, drag, menu, offset = {}, nil, nil, 0
 local data, stats = {}, {}
 local starting,standby=true,false
 local playlist,skipped={rows={}},false
+local episode_reverse=false
+local function episode_index(i)
+    if episode_reverse and i>0 then return #playlist.rows+1-i end
+    return i
+end
 local last_move, tip, expires, seek_target = mp.get_time(), "", 0, nil
 local drawn, pending_click, hovered, sub_pos = false, nil, nil, 100
 local white, dim, green, bg = "FAFAFC", "B8C4CF", "83DF87", "10161F"
@@ -65,7 +70,7 @@ local function button(cx,cy,w,str,fn,on,info)
 end
 local function toggle(which)
     if menu==which then menu=nil else menu=which end
-    offset=(menu=="选集") and max(0,(playlist.current or 1)-3) or 0
+    offset=(menu=="选集") and max(0,episode_index(playlist.current or 1)-3) or 0
     last_move=mp.get_time()
 end
 local function message(s)
@@ -491,7 +496,8 @@ local function panel()
             local page=min(n,max(2,floor((H-198)/38)))
             offset=clamp(offset,0,n-page)
             for i=offset+1,offset+page do
-                rows[i]={name=clean(playlist.rows[i],18),on=i==playlist.current,cb=function() select_episode(i) end}
+                local original=episode_index(i)
+                rows[i]={name=clean(playlist.rows[original],18),on=original==playlist.current,cb=function() select_episode(original) end}
             end
         end
     elseif menu=="信息" then
@@ -507,6 +513,12 @@ local function panel()
         add("诊断    "..(stats.Diagnostic or "启动中").."  ·  掉帧 "..(stats.Dropped or 0))
         if (stats.Remaining or 0)>0 then add("定时停止    "..clock(stats.Remaining)) end
         if opts.last_episode then add("本集播完后停止连播") end
+        if stats.Preloaded then add("已从下一集预缓存起播") end
+        if stats.NextState then
+            local quality=stats.NextQuality and (stats.NextQuality.."p  ") or ""
+            local amount=stats.NextBytes and ("  "..mb("NextBytes")) or ""
+            add("下一集    "..quality..stats.NextState..amount)
+        end
         add("线路流量    "..mb("RouteBytes"))
         add("当前下载    "..mb("Rate").."/s")
         add("本次接收    "..mb("Received"))
@@ -522,8 +534,6 @@ local function panel()
         add("有效流量    "..mb("Unique"))
         add("重复流量    "..("%.2f MiB"):format(((stats.Received or 0)-(stats.Unique or 0))/1048576))
         add("缓存回读    "..mb("Cached"))
-        if stats.Preloaded then add("已从下一集预缓存起播") end
-        if stats.NextState then add("下一集    "..stats.NextState.."  "..mb("NextBytes")) end
         add("播放授权    "..(stats.InfoMs or 0).." 毫秒")
         add("缓存检查    "..(stats.CacheMs or 0).." 毫秒")
         if stats.ReadyMs then add("起播总耗时    "..stats.ReadyMs.." 毫秒") end
@@ -543,6 +553,12 @@ local function panel()
     box(x,y,pw,ph,bg,16,10)
     hit(x,y,pw,ph,function()end)
     label(x+20,y+28,title,22)
+    if menu=="选集" and #playlist.rows>1 then
+        button(x+pw-226,y+28,64,episode_reverse and "正序" or "倒序",function()
+            episode_reverse=not episode_reverse
+            offset=0
+        end)
+    end
     if total>count then
         button(x+pw-158,y+28,46,"上页",function() offset=offset-count end)
         button(x+pw-105,y+28,46,"下页",function() offset=offset+count end)
@@ -800,7 +816,8 @@ mp.register_script_message("lp-list",function(s)
     playlist=utils.parse_json(s) or {}
     playlist.rows=playlist.rows or {}
     playlist.ready=true
-    if menu=="选集" then offset=max(0,(playlist.current or 1)-3) end
+    if type(playlist.reverse)=="boolean" then episode_reverse=playlist.reverse end
+    if menu=="选集" then offset=max(0,episode_index(playlist.current or 1)-3) end
 end)
 mp.register_script_message("lp-state",function(s)
     data=utils.parse_json(s) or {}

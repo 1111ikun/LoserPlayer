@@ -4,6 +4,22 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class InteractionTest{
+    @Test fun followEpisodeVersionByIdWithFallback(){
+        val item=json("PreferredSourceId" to "new1080","MediaSources" to
+            org.json.JSONArray().put(json("Id" to "new4k")).put(json("Id" to "new1080")))
+        assertEquals("new1080",item.preferredSource()?.s("Id"))
+        item.put("MediaSources",org.json.JSONArray().put(json("Id" to "only720")))
+        assertEquals("only720",item.preferredSource()?.s("Id"))
+        assertNull(json().preferredSource())
+    }
+    @Test fun mergedResumeStaysInTheRightShow(){
+        val rows=listOf(episode(1),episode(2))
+        val other=episode(1).put("Id","alternate")
+        assertEquals(1,nextIndex(alignCurrentEpisode(rows,other),"alternate"))
+        assertEquals("e1",rows[0].s("Id"))
+        other.put("SeriesId","another")
+        assertEquals(-1,nextIndex(alignCurrentEpisode(rows,other),"alternate"))
+    }
     @Test fun wrapDpadAndRefresh(){
         assertEquals(5,bannerIndex(0,-1,6))
         assertEquals(0,bannerIndex(5,1,6))

@@ -56,7 +56,8 @@ type info struct {
 	PlaySessionId string
 }
 type item struct {
-	LocalPositionTicks                                                                           int64 `json:",omitempty"`
+	PreferredSourceId                                                                            string `json:",omitempty"`
+	LocalPositionTicks                                                                           int64  `json:",omitempty"`
 	PrimaryImageItemId, ParentThumbImageTag                                                      string
 	ChildCount                                                                                   int
 	Chapters                                                                                     []chapter
@@ -98,6 +99,9 @@ type itemPage struct {
 }
 
 func (c *client) browse(q command) (any, error) {
+	if q.Kind == "season-reverse" {
+		return c.reverseSeason(q)
+	}
 	if q.Kind == "favorites" {
 		return c.favorites(q)
 	}
@@ -163,6 +167,7 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 		args.Set("EnableTotalRecordCount", "true")
 		args.Set("Fields", "SeriesName,SeriesId,ParentIndexNumber,IndexNumber,SeasonId,RunTimeTicks,UserData")
 	case "season":
+		args.Set("EnableTotalRecordCount", "true")
 		path = "/Shows/" + url.PathEscape(q.Series) + "/Episodes"
 		if q.ID != "" {
 			args.Set("SeasonId", q.ID)
@@ -177,7 +182,10 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 			args.Set("SearchTerm", q.Text)
 		} else if q.Kind == "person" {
 			args.Set("PersonIds", q.ID)
-		} else if q.Kind == "favorites" {
+		} else if q.Kind == "season-reverse" {
+			return c.reverseSeason(q)
+		}
+		if q.Kind == "favorites" {
 			args.Set("Filters", "IsFavorite")
 			args.Set("IsFavorite", "true")
 			args.Set("IncludeItemTypes", types)
@@ -223,8 +231,11 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 		}
 	}
 	if q.Kind == "season" && len(page.Items) > 24 {
-		page.TotalRecordCount = max(page.TotalRecordCount, len(page.Items))
-		start := min(max(0, q.Offset), len(page.Items))
+		start := 0
+		if page.TotalRecordCount <= len(page.Items) {
+			page.TotalRecordCount = len(page.Items)
+			start = min(max(0, q.Offset), len(page.Items))
+		}
 		page.Items = page.Items[start:min(start+24, len(page.Items))]
 	}
 	if q.Kind == "latest" || q.Kind == "shelf" {
@@ -309,6 +320,18 @@ func (c *client) sourceTracks(q command) (any, error) {
 		return nil, errors.New("找不到该版本的音轨信息")
 	})
 }
+func (c *client) ensureSources(ctx context.Context, it *item) error {
+	if len(it.MediaSources) == 0 && it.Type != "Series" && it.Type != "Season" {
+		var data info
+		err := c.call(ctx, "/Items/"+url.PathEscape(it.Id)+"/PlaybackInfo", map[string]any{"UserId": c.user, "IsPlayback": false}, &data)
+		if err != nil {
+			return err
+		}
+		it.MediaSources = data.MediaSources
+	}
+	return nil
+}
+
 func (c *client) detail(id string) (any, error) {
 	it, hit := c.next.detail(id)
 	var err error
@@ -318,13 +341,8 @@ func (c *client) detail(id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(it.MediaSources) == 0 && it.Type != "Series" && it.Type != "Season" {
-		var data info
-		err := c.call(c.ctx, "/Items/"+url.PathEscape(id)+"/PlaybackInfo", map[string]any{"UserId": c.user, "IsPlayback": false}, &data)
-		if err != nil {
-			return nil, err
-		}
-		it.MediaSources = data.MediaSources
+	if err = c.ensureSources(c.ctx, &it); err != nil {
+		return nil, err
 	}
 	for i := range it.MediaSources {
 		src := &it.MediaSources[i]
@@ -332,6 +350,14 @@ func (c *client) detail(id string) (any, error) {
 			src.MediaStreams = mergeTracks(src.MediaStreams, it.MediaStreams)
 		} else {
 			src.MediaStreams = mergeTracks(src.MediaStreams, nil)
+		}
+	}
+	it.PreferredSourceId = ""
+	if it.Type == "Episode" && len(it.MediaSources) > 1 {
+		if v := c.preferredVersion(it.SeriesId); v != nil {
+			if i := v.choose(it.MediaSources); i >= 0 {
+				it.PreferredSourceId = it.MediaSources[i].Id
+			}
 		}
 	}
 	c.lastDetail.store(id, it.MediaSources)

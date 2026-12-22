@@ -19,6 +19,7 @@ type choice struct {
 	External, Forced, Off  bool
 }
 type seriesOptions struct {
+	Version              *episodeVersion `json:",omitempty"`
 	Audio, Subtitle      *choice
 	AudioDelay, SubDelay float64
 }

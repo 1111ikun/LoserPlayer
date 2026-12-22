@@ -45,6 +45,18 @@ internal suspend fun episodePage(series:String,season:String,at:Int,limit:Int=EP
     return EpisodePage(rows,result.optInt("TotalRecordCount",0).coerceAtLeast(0))
 }
 
+// Resume can name a physical file while the playlist uses a grouped item.
+internal fun alignCurrentEpisode(rows:List<Json>,item:Json):List<Json> {
+    val id=item.s("Id")
+    if(id.isEmpty() || item.n("IndexNumber")<=0 || rows.any{it.s("Id")==id})return rows
+    val i=rows.indexOfFirst{
+        it.s("SeriesId")==item.s("SeriesId") && it.n("IndexNumber")==item.n("IndexNumber") &&
+            it.n("ParentIndexNumber")==item.n("ParentIndexNumber") &&
+            (item.s("SeasonId").isEmpty() || it.s("SeasonId").isEmpty() || item.s("SeasonId")==it.s("SeasonId"))
+    }
+    return if(i<0)rows else rows.toMutableList().also{it[i]=item}
+}
+
 // Find the successor without downloading a 200+ episode playlist at startup.
 // Series with skipped numbers may need a binary search by actual episode number.
 internal suspend fun episodeNeighbors(item:Json):List<Json>{
@@ -59,7 +71,7 @@ internal suspend fun episodeNeighbors(item:Json):List<Json>{
     var high=Int.MAX_VALUE
     repeat(18){
         val page=episodePage(series,season,start,3)
-        val rows=page.items
+        val rows=alignCurrentEpisode(page.items,item)
         val i=rows.indexOfFirst{it.s("Id")==id}
         if(i>=0){
             if(i<rows.lastIndex)return rows

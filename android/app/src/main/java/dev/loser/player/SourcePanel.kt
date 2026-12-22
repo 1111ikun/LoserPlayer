@@ -82,10 +82,16 @@ internal fun Json.tracksOf(kind:String)=list("MediaStreams").filter{
     }
 }
 
+internal fun Json.preferredSource():Json? {
+    val sources=list("MediaSources")
+    val id=s("PreferredSourceId")
+    return sources.firstOrNull{id.isNotEmpty() && it.s("Id")==id}?:sources.firstOrNull()
+}
+
 internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=item.progress(),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false){
     val id=item.s("Id")
     val known=if(quick)Api.recentDetail(id) else item
-    val source=src.ifEmpty{known?.list("MediaSources")?.firstOrNull()?.s("Id").orEmpty()}
+    val source=src.ifEmpty{known?.preferredSource()?.s("Id").orEmpty()}
     val cmd=Intent(context,PlayerActivity::class.java).putExtra("id",id).putExtra("src",source)
         .putExtra("ticks",ticks).putExtra("owner",Api.login).putExtra("label",item.display())
     audio?.let{cmd.putExtra("audio",it)}
@@ -104,7 +110,7 @@ internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=it
     val sources=item.list("MediaSources")
     val ticks=item.n("RunTimeTicks")
     var version by rememberSaveable(id){mutableStateOf("")}
-    val src=sources.firstOrNull{it.s("Id")==version}?:sources.firstOrNull()
+    val src=sources.firstOrNull{version.isNotEmpty() && it.s("Id")==version}?:item.preferredSource()
     val sid=src?.s("Id").orEmpty()
     key(id,sid){
         var audio by rememberSaveable{mutableStateOf<Int?>(null)}

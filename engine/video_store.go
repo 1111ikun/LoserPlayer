@@ -30,7 +30,6 @@ type videoFile struct {
 	episode               string
 	dir                   string
 	cap, allowed, written int64
-	nextReserve           int64
 	saved, unchanged      bool
 	nextCheck             time.Time
 }
@@ -64,7 +63,7 @@ func scanVideo(dir string) ([]videoEntry, int64) {
 	var entries []videoEntry
 	var total int64
 	for _, f := range files {
-		if !videoName.MatchString(f.Name()) && f.Name() != episodeSlot && f.Name() != episodePart {
+		if !videoName.MatchString(f.Name()) {
 			continue
 		}
 		if st, e := f.Info(); e == nil && st.Mode().IsRegular() {
@@ -160,7 +159,7 @@ func clearImageMemory() {
 }
 func clearCache() (any, error) {
 	if c := current.Load(); c != nil {
-		c.episode.cancelJob(0, true)
+		c.episode.stopAndWait()
 	}
 	v, e := readSettings()
 	if e != nil {
@@ -171,6 +170,9 @@ func clearCache() (any, error) {
 		return nil, e
 	}
 	removed, kept := trimVideo(dir, 0, true)
+	n, busy := clearEpisode(dir)
+	removed += n
+	kept += busy
 	clearImageMemory()
 	imageStore.Lock()
 	images := filepath.Join(dir, "images-v1")
@@ -257,7 +259,7 @@ func (d *disk) room(end int64) bool {
 	if e != nil || end > v.cap-indexLimit {
 		return false
 	}
-	target := min(v.cap-v.nextReserve-indexLimit, max(end+8*mib, v.written))
+	target := min(v.cap-indexLimit, max(end+8*mib, v.written))
 	if target < end {
 		return false
 	}
@@ -269,17 +271,6 @@ func (d *disk) room(end int64) bool {
 			return
 		}
 		list, total := scanVideo(v.dir)
-		// Leave the requested headroom during normal LRU growth. Both
-		// committed and in-progress episode files already count in total.
-		if v.nextReserve > 0 {
-			spare := v.nextReserve
-			for _, ent := range list {
-				if name := filepath.Base(ent.path); name == episodeSlot || name == episodePart {
-					spare -= ent.size
-				}
-			}
-			total += max(0, spare)
-		}
 		if total+extra > v.cap || free < reserveSpace+extra {
 			oldestFirst(list)
 		}
@@ -287,7 +278,7 @@ func (d *disk) room(end int64) bool {
 			if total+extra <= v.cap && free >= reserveSpace+extra {
 				break
 			}
-			if filepath.Base(ent.path) != episodeSlot && ent.path != d.file.Name() && discardVideo(ent) {
+			if ent.path != d.file.Name() && discardVideo(ent) {
 				total -= ent.size
 				free, known = freeBytes(v.dir)
 				if !known {

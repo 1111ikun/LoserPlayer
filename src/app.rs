@@ -42,6 +42,16 @@ fn time(seconds: f64) -> String {
     let s = seconds as u64;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
+fn preferred_source(item: &Value) -> Option<usize> {
+    let id = item["PreferredSourceId"]
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    item["MediaSources"]
+        .as_array()?
+        .iter()
+        .position(|v| v["Id"] == id)
+}
+
 fn position(item: &Value) -> i64 {
     let data = &item["UserData"];
     let length = num(item, "RunTimeTicks");
@@ -803,7 +813,8 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         w.set_status("没有可播放的媒体源".into());
         return;
     };
-    let single_source = srcs.len() == 1;
+    let preferred = preferred_source(&detail);
+    let automatic = srcs.len() == 1 || preferred.is_some();
     let names = srcs
         .iter()
         .enumerate()
@@ -846,10 +857,11 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
     w.set_selection(title.into());
     detail::show(w, &detail, &it);
     w.set_versions(strings(names));
-    w.set_version_idx(0);
+    let version = preferred.unwrap_or_default() as i32;
+    w.set_version_idx(version);
     w.set_has_run(switching);
     state(|s| s.detail = detail);
-    set_tracks(w, 0);
+    set_tracks(w, version);
     w.set_can_play(true);
     if switching {
         w.set_progress(0.);
@@ -858,7 +870,7 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         w.set_queued_play(false);
     } else {
         w.set_drawer(true);
-        if single_source && local <= 0 && (autoplay || w.get_queued_play()) {
+        if automatic && local <= 0 && (autoplay || w.get_queued_play()) {
             launch(w, resume > 0);
         }
     }
@@ -1058,7 +1070,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
         } else {
             String::new()
         };
-        json!({"op":"play","loginID":s.login,"series":series,"series_name":d["SeriesName"],"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
+        json!({"op":"play","loginID":s.login,"series":series,"series_name":d["SeriesName"],"reverse":ui.get_episode_reverse(),"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
             "title":ui.get_selection().to_string(),"audio":audio,"subtitle":sub,"duration":num(d,"RunTimeTicks")})
     });
     ui.set_playing(true);
@@ -1124,7 +1136,8 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
                 num(&next, "IndexNumber")
             );
             let start = position(&next);
-            args = json!({"op":"play","loginID":login,"series":next["SeriesId"],"series_name":next["SeriesName"],"chapters":chapters_for_source(&next, &next["MediaSources"][0]),"id":next["Id"],"source":next["MediaSources"][0]["Id"],"title":title,"position":start,"duration":num(&next,"RunTimeTicks")});
+            let version = &next["MediaSources"][preferred_source(&next).unwrap_or_default()];
+            args = json!({"op":"play","loginID":login,"series":next["SeriesId"],"series_name":next["SeriesName"],"chapters":chapters_for_source(&next, version),"id":next["Id"],"source":version["Id"],"title":title,"position":start,"duration":num(&next,"RunTimeTicks")});
             args["AutoAdvance"] = json!(last.as_ref().is_some_and(|s| s.completed));
             let prev = last.take();
             let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -1265,6 +1278,15 @@ thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(
 #[cfg(test)]
 mod chapter_source_tests {
     use super::*;
+
+    #[test]
+    fn preferred_version_uses_the_next_items_source_id() {
+        let mut d =
+            json!({"PreferredSourceId":"new1080","MediaSources":[{"Id":"new4k"},{"Id":"new1080"}]});
+        assert_eq!(preferred_source(&d), Some(1));
+        d["MediaSources"] = json!([{"Id":"new4k"}]);
+        assert_eq!(preferred_source(&d), None);
+    }
 
     #[test]
     fn selected_timeline_stays_with_its_cut() {

@@ -116,3 +116,18 @@ check("段落 #16",true);check("段落 #24",false);keys.WHEEL_DOWN();at(750);che
 click(690,112);seek(700)
 start({},false,0);at(0);show_chapters(0);check("段落",false)
 print("PASS: OSD chapter menu, empty/reset, wheel, sorted exact seeks, markers, embedded chapters, partial defaults, credits, next episode, movie, finale and resume")
+
+-- Reversing the visible rows must send the original playlist index.
+start({},true,2)
+msg["lp-list"]({rows={"E1","E2","E3","E4"},current=1,next=2,reverse=false})
+at(90);click(773,42);at(90);check("倒序",true)
+assert(drawn:find("E1")<drawn:find("E4"))
+click(750,296);at(90);check("正序",true)
+assert(drawn:find("E4")<drawn:find("E1"))
+click(710,341)
+local chosen=commands[#commands]
+assert(chosen[2]=="lp-episode" and chosen[3]=="4")
+at(1480);click()
+chosen=commands[#commands]
+assert(chosen[2]=="lp-episode" and chosen[3]=="2")
+print("PASS: reverse episode display, selection and chronological Next")
