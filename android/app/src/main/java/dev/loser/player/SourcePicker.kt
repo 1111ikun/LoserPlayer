@@ -183,7 +183,7 @@ internal fun compareRows(all:List<Json>,filter:Int,order:Int):List<Json>{
             finally{busy=false}
         }
     }
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+    RemoteDialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
         BoxWithConstraints(Modifier.fillMaxSize().background(Bg).safeDrawingPadding()){
             val wide=maxWidth>=806.dp && maxHeight>=404.dp
             val episode=item.s("Type")=="Episode"
@@ -225,7 +225,15 @@ internal fun compareRows(all:List<Json>,filter:Int,order:Int):List<Json>{
                         }
                         val first=remember{FocusRequester()}
                         var focused by remember{mutableStateOf(false)}
-                        LaunchedEffect(all.isNotEmpty()){if(tv && all.isNotEmpty() && !focused){withFrameNanos{};focused=runCatching{first.requestFocus()}.getOrDefault(false)}}
+                        LaunchedEffect(list.isNotEmpty(),manual,all.isNotEmpty()){
+                            if(tv && (list.isNotEmpty() || manual&&level==0&&side.isNotEmpty()) && !focused){
+                                repeat(3){
+                                    withFrameNanos{}
+                                    focused=runCatching{first.requestFocus()}.getOrDefault(false)
+                                    if(focused)return@LaunchedEffect
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth().padding(top=if(wide)22.dp else 6.dp,bottom=7.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                             Text(if(wide)"选择播放版本" else "选版本",fontWeight=FontWeight.Bold,fontSize=if(wide)23.sp else 18.sp)
                             Text("${all.map{it.s("Name")}.distinct().size} 服 · ${all.size} 版",Modifier.weight(1f),color=Gray,fontSize=12.sp,maxLines=1)

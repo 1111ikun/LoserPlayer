@@ -392,6 +392,21 @@ pub fn run(
     // last, and never manufacture a start or overwrite history on load failure.
     let (events, rx) = channel::<Value>();
     let (notice, problems) = channel::<String>();
+    let mut caption =
+        request(json!({"op":"caption"})).unwrap_or(json!({"Scale":100,"Ink":0,"Background":0}));
+    // Keep style writes independent of potentially slow Emby progress reports.
+    let (save_style, style_queue) = channel::<Value>();
+    let style_error = notice.clone();
+    let writer = thread::spawn(move || {
+        while let Ok(mut style) = style_queue.recv() {
+            for newer in style_queue.try_iter() {
+                style = newer;
+            }
+            if let Err(e) = request(json!({"op":"save-caption","Caption":style})) {
+                let _ = style_error.send(format!("字幕样式保存失败：{e}"));
+            }
+        }
+    });
     let reporter = thread::spawn(move || {
         // Keep the session alive until the last report, without holding
         // the player or its disk cache while the server replies.
@@ -525,6 +540,10 @@ pub fn run(
                     let _ = done.send(request(json!({"op":"switch-lane","key":key,"offset":i-1})));
                 });
             }
+            Signal::Caption(scale, ink, bg) => {
+                caption = json!({"Scale":scale,"Ink":ink,"Background":bg});
+                let _ = save_style.send(caption.clone());
+            }
             Signal::Track(s, i) => {
                 pending = Some(if s {
                     Control::Subtitle(i)
@@ -629,7 +648,7 @@ pub fn run(
             let state = json!({"title":args["title"],"tracks":meta["Tracks"],"audio":audio,"sub":sub,"jump":meta["Jump"],"intro":intro_seconds(&meta,&args),"series":series.is_some()});
             if !headless {
                 if !state_sent {
-                    let options = json!({"versions":args["versionMenu"],"active":args["source"],"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
+                    let options = json!({"caption":caption,"versions":args["versionMenu"],"active":args["source"],"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
                     let _ = p.command(&["script-message", "lp-options", &options.to_string()]);
                     state_sent = true;
                 }
@@ -858,6 +877,8 @@ pub fn run(
         report("Stopped", &sample, audio, sub);
     }
     drop(events);
+    drop(save_style);
+    let _ = writer.join();
     if sample.next.is_some() || sample.edition.is_some() {
         // Drain this item's EndFile before reusing the private input. Manual
         // selection can happen while paused or while the reader is blocked.

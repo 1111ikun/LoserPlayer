@@ -246,7 +246,7 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
 @Composable internal fun OrderButton(feed:EpisodeFeed) {
     var choosing by remember{mutableStateOf(false)}
     if(feed.total>EPISODE_BATCH)Pill("分段"){choosing=true}
-    if(choosing)AlertDialog(onDismissRequest={choosing=false},title={Heading("选择剧集区间")},text={
+    if(choosing)RemoteAlertDialog(onDismissRequest={choosing=false},title={Heading("选择剧集区间")},text={
         LazyColumn{
             items((feed.total-1)/EPISODE_BATCH+1){i->
                 val start=i*EPISODE_BATCH

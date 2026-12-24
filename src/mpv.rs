@@ -199,6 +199,7 @@ impl Drop for Player {
 pub enum Signal {
     Loaded,
     Track(bool, i32),
+    Caption(i32, i32, i32),
     Episode(usize),
     Route(usize),
     Edition(usize),
@@ -441,7 +442,7 @@ impl Player {
                 // the next wait_event; never forward arbitrary mpv commands.
                 16 if !ev.data.is_null() => {
                     let msg = &*ev.data.cast::<ClientMessage>();
-                    if !(1..=3).contains(&msg.count) || msg.args.is_null() {
+                    if !(1..=4).contains(&msg.count) || msg.args.is_null() {
                         return Signal::None;
                     }
                     let parts = std::slice::from_raw_parts(msg.args, msg.count as usize);
@@ -467,6 +468,12 @@ impl Player {
                                 b"lp-preview" => Signal::Preview(index),
                                 _ => Signal::Episode(index),
                             };
+                        }
+                    }
+                    if parts.len() == 4 && arg(0) == b"lp-caption" {
+                        let n = |i| std::str::from_utf8(arg(i)).unwrap_or("").parse::<i32>();
+                        if let (Ok(scale), Ok(ink), Ok(bg)) = (n(1), n(2), n(3)) {
+                            return Signal::Caption(scale, ink, bg);
                         }
                     }
                     if parts.len() == 3

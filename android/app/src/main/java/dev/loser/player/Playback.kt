@@ -134,6 +134,7 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
     private var cueIndex=Int.MIN_VALUE
     private val renderText=Runnable{refreshText()}
     private var sentTrackDefaults=false
+    var missingCaption=false
     private val url=Uri.parse("lpmedia://video/stream."+when(data.s("Container").lowercase()){
         "mkv","matroska"->"mkv"
         "mp4","mov","m4v"->"mp4"
@@ -210,7 +211,14 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
                         }
                         val sub=data.n("Subtitle").toInt()
                         if((sub>0 || sub == -1) && !track(true,sub)){
-                            decoderFailure=true;error="Exo 无法显示指定的字幕"
+                            if(sub>ordered(C.TRACK_TYPE_TEXT).sumOf{it.length}){
+                                // A stale media scan can advertise a track absent from this cut.
+                                // Preserve the video and do not save "off" as a series preference.
+                                track(true,-1)
+                                missingCaption=true
+                            }else{
+                                decoderFailure=true;error="Exo 无法显示指定的字幕"
+                            }
                         }
                     }
                 }
@@ -237,6 +245,25 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             rows+=Chapter(entry.startTimeMs.toLong(),title,end=entry.endTimeMs.toLong())
         }
         if(rows.isNotEmpty())embedded=(embedded+rows).distinctBy{it.at}.take(2048).sortedBy{it.at}
+    }
+    fun applyCaption(style:CaptionStyle){
+        if(released)return
+        if(mpv){
+            cmd("set","sub-ass-override",style.override)
+            cmd("set","sub-scale",(style.scale/100f).toString())
+            cmd("set","sub-color",style.foreground)
+            cmd("set","sub-back-color",style.background)
+            cmd("set","sub-border-style",if(style.shade>=2)"background-box" else "outline-and-shadow")
+            cmd("set","sub-shadow-offset",if(style.shade>=2)"4" else "0")
+        }else{
+            subtitles.setApplyEmbeddedStyles(!style.custom)
+            subtitles.setApplyEmbeddedFontSizes(!style.custom && style.scale==100)
+            subtitles.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION*style.scale/100f)
+            subtitles.setStyle(if(style.custom)androidx.media3.ui.CaptionStyleCompat(
+                android.graphics.Color.parseColor(style.foreground),android.graphics.Color.parseColor(style.background),
+                android.graphics.Color.TRANSPARENT,androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK,null) else androidx.media3.ui.CaptionStyleCompat.DEFAULT)
+        }
     }
     fun setPicture(choice:Picture){
         picture=choice

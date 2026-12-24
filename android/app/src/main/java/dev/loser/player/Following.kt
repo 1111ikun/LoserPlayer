@@ -77,7 +77,7 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     val choose=rememberTrack(r)
     val id=card.show().s("Id")
     var confirm by remember{mutableStateOf(false)}
-    AlertDialog(onDismissRequest=close,title={Heading(if(confirm)"取消追剧？" else card.show().s("Name"))},
+    RemoteAlertDialog(onDismissRequest=close,title={Heading(if(confirm)"取消追剧？" else card.show().s("Name"))},
         text={if(confirm)Hint("仅从追剧列表移除，观看记录与收藏会保留。")else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             Hint("已看 ${card.n("Watched")} / ${card.n("Total")} 集")
             Pill("详情与选集"){close();r.openSeries(card)}
@@ -107,7 +107,7 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     var busy by remember{mutableStateOf(false)}
     if(item.n("IndexNumber")<=0||item.n("ParentIndexNumber")<=0)return
     Pill("看到这里"){confirm=true}
-    if(confirm)AlertDialog(onDismissRequest={if(!busy)confirm=false},title={Heading("标记看到这里？")},text={
+    if(confirm)RemoteAlertDialog(onDismissRequest={if(!busy)confirm=false},title={Heading("标记看到这里？")},text={
         Column{
             Hint("将本季第 1 集至第 ${item.n("IndexNumber")} 集一起标记为已看。")
             if(busy)LinearProgressIndicator() else Notice(note)
@@ -123,10 +123,11 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
 @Composable private fun NewEpisodes(r:Router,close:()->Unit){
     val rows=r.following.list("Items").filter{it.n("New")>0}.sortedByDescending{it.n("Updated")}
     val choose=rememberTrack(r)
-    AlertDialog(onDismissRequest=close,title={Heading("新集提醒")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-            if(rows.isEmpty())Hint("暂时没有新集")
-            LazyColumn(Modifier.heightIn(max=320.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+    RemoteAlertDialog(onDismissRequest=close,title={Heading("新集提醒")},text={
+        LazyColumn(Modifier.heightIn(max=400.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                item{Pill(if(r.following.b("Quiet"))"解除全部静音" else "静音全部提醒"){choose("quiet","",0)}}
+                item{Column(verticalArrangement=Arrangement.spacedBy(8.dp)){FollowSystemOption(r)}}
+                if(rows.isEmpty())item{Hint("暂时没有新集")}
                 items(rows){x->
                     Row(Modifier.fillMaxWidth().action{
                         choose("read",x.show().s("Id"),0)
@@ -139,8 +140,6 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
                         }
                     }
                 }
-            }
-            Pill(if(r.following.b("Quiet"))"开启应用内提醒" else "关闭应用内提醒"){choose("quiet","",0)}
         }
     },confirmButton={Pill("关闭"){close()}},dismissButton={Pill("全部已读"){choose("read-all","",0)}})
 }
@@ -247,7 +246,7 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     val h=rows.filter{!it.b("Caught")&&it.n("Total")>0}.maxByOrNull{maxOf(it.n("LastWatch"),it.n("Added"))}
     val order=listOf("最近观看","最近更新","最近加入","剧名排序")
     if(dialog=="news")NewEpisodes(r){dialog=""}
-    if(dialog=="sort")AlertDialog(onDismissRequest={dialog=""},title={Heading("排序")},text={
+    if(dialog=="sort")RemoteAlertDialog(onDismissRequest={dialog=""},title={Heading("排序")},text={
         Column{order.forEachIndexed{i,s->Pill(s,state.n("Sort").toInt()==i){choose("sort","",i);dialog=""}}}
     },confirmButton={Pill("关闭"){dialog=""}})
     val g=rememberLazyGridState()

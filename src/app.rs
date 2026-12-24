@@ -331,7 +331,7 @@ fn home(ui: &WindowUI, p: Page, mode: &str) {
     ui.set_shelves(ModelRc::default());
     ui.set_cards(ModelRc::default());
     ui.set_tab("latest".into());
-    library::sync(ui, true);
+    library::sync(ui, false);
     ui.set_heading(p.title.clone().into());
     ui.set_status("".into());
     ui.set_has_back(false);
@@ -1714,6 +1714,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let _ = ui
         .as_weak()
         .upgrade_in_event_loop(|ui| crate::frame::attach(&ui));
+    #[cfg(windows)]
+    let _alerts = {
+        let timer = slint::Timer::default();
+        let w = ui.as_weak();
+        // The timer is local. The engine checks the account's persisted
+        // two-hour deadline before any HTTP request.
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(600),
+            move || {
+                if let Some(u) = w.upgrade() {
+                    library::scheduled(&u);
+                }
+            },
+        );
+        timer
+    };
     slint::run_event_loop()
 }
 thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}

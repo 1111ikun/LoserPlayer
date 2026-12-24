@@ -19,13 +19,30 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // Only listen while the TV's pairing page is open. The pin is advertised
 // over NSD/QR. Approval on the TV also binds the displayed number to this
 // specific TLS session, since multicast discovery is not trusted.
+type lanDevice struct {
+	lan     atomic.Pointer[lanSession]
+	account func() *client
+}
+
+// Device authorization is independent of the current media account. No media
+// client, proxy transport or server connection owns the lifetime of the link.
+var localDevice = lanDevice{account: current.Load}
+
+type lanMessage struct {
+	tvEvent
+	Scope string `json:",omitempty"`
+	Title string `json:",omitempty"`
+}
+
 type lanSession struct {
+	account         func() *client
 	id              string
 	tv              bool
 	ctx             context.Context
@@ -44,10 +61,7 @@ type lanInfo struct {
 
 var errLAN = errors.New("局域网遥控已结束，请重新配对")
 
-func (c *client) lanCommand(q command) (any, error) {
-	if c.loginID == 0 || c.loginID != q.LoginID || c.token == "" || c.user == "" {
-		return nil, errTVClosed
-	}
+func (c *lanDevice) lanCommand(q command) (any, error) {
 	if q.Kind == "listen" || q.Kind == "dial" {
 		return c.openLAN(q)
 	}
@@ -102,14 +116,48 @@ func (c *client) lanCommand(q command) (any, error) {
 		select {
 		case <-s.active:
 			ev := tvEvent{q.Event, q.Text, q.Position}
-			if !s.tv && validLANEvent(ev) && s.send(ev) {
+			if !s.tv && validLANEvent(ev) && ev.Action == "play" {
+				user := c.account()
+				if user == nil || user.loginID != q.LoginID {
+					return nil, errTVClosed
+				}
+				scope := mediaScope(s.conn, user)
+				if scope == "" {
+					return nil, errLAN
+				}
+				if s.writeFrame(lanMessage{ev, scope, shortTitle(q.Title)}) {
+					return true, nil
+				}
+			} else if !s.tv && validLANEvent(ev) && s.send(ev) {
 				return true, nil
 			}
 		default:
 		}
 	case "receive":
 		if s.tv {
-			return receiveTV(s.ctx, s.events)
+			v, err := receiveTV(s.ctx, s.events)
+			if err != nil {
+				return nil, err
+			}
+			ev := v.(tvEvent)
+			if ev.Action != "play" {
+				return ev, nil
+			}
+			var m lanMessage
+			if json.Unmarshal([]byte(ev.Value), &m) != nil {
+				return nil, errLAN
+			}
+			user := s.account()
+			if user == nil || m.Scope == "" || m.Scope != mediaScope(s.conn, user) {
+				if m.Title != "" {
+					return tvEvent{Action: "search", Value: m.Title}, nil
+				}
+				return tvEvent{}, nil
+			}
+			return struct {
+				tvEvent
+				LoginID int64
+			}{m.tvEvent, user.loginID}, nil
 		}
 	}
 	return nil, errLAN
@@ -134,9 +182,9 @@ func lanCertificate(ip netip.Addr) (tls.Certificate, error) {
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
-func (c *client) openLAN(q command) (lanInfo, error) {
-	ctx, cancel := context.WithTimeout(c.ctx, 2*time.Hour)
-	s := &lanSession{id: rand.Text(), tv: q.Kind == "listen", ctx: ctx, cancel: cancel, events: make(chan timedTVEvent, 4), pending: make(chan struct{}), active: make(chan struct{})}
+func (c *lanDevice) openLAN(q command) (lanInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	s := &lanSession{account: c.account, id: rand.Text(), tv: q.Kind == "listen", ctx: ctx, cancel: cancel, events: make(chan timedTVEvent, 4), pending: make(chan struct{}), active: make(chan struct{})}
 	s.pairTimeout = time.AfterFunc(120*time.Second, cancel)
 	if old := c.lan.Swap(s); old != nil {
 		old.cancel()
@@ -166,7 +214,7 @@ func (c *client) openLAN(q command) (lanInfo, error) {
 		info.Address = l.Addr().String()
 		info.Pin = lanPin(cert.Certificate[0])
 		ready = true
-		go s.accept(l, cert, c)
+		go s.accept(l, cert)
 		return info, nil
 	}
 	address, err := netip.ParseAddrPort(q.Server)
@@ -198,7 +246,7 @@ func (c *client) openLAN(q command) (lanInfo, error) {
 	conn := raw.(*tls.Conn)
 	context.AfterFunc(ctx, func() { conn.NetConn().Close() })
 	scan := lanFrames(conn)
-	code, proof, err := c.lanBinding(conn)
+	code, proof, err := lanBinding(conn)
 	if err != nil {
 		return lanInfo{}, errLAN
 	}
@@ -207,7 +255,7 @@ func (c *client) openLAN(q command) (lanInfo, error) {
 		return lanInfo{}, errLAN
 	}
 	if scan.Text() != "pending" {
-		return lanInfo{}, errors.New("请在手机和电视登录相同服务器及账号")
+		return lanInfo{}, errors.New("请将手机和电视都升级到支持独立直连的版本")
 	}
 	_ = conn.SetDeadline(time.Time{})
 	s.conn = conn
@@ -217,22 +265,39 @@ func (c *client) openLAN(q command) (lanInfo, error) {
 	return info, nil
 }
 
-func (c *client) lanBinding(conn *tls.Conn) (string, string, error) {
+func lanBinding(conn *tls.Conn) (string, string, error) {
 	st := conn.ConnectionState()
 	code, err := st.ExportKeyingMaterial("EXPORTER-LoserPlayer-pair", nil, 8)
 	if err != nil {
 		return "", "", err
 	}
-	// Scope matching only. No server address, user ID or login token on the wire.
+	proof, err := st.ExportKeyingMaterial("EXPORTER-LoserPlayer-device-v2", nil, 32)
+	return fmt.Sprintf("%06d", binary.BigEndian.Uint64(code)%1000000), base64.RawURLEncoding.EncodeToString(proof), err
+}
+
+// An item ID is meaningful only in its own library. Bind direct playback
+// to the current account without transmitting credentials or an address.
+func mediaScope(conn *tls.Conn, c *client) string {
+	if c == nil || c.root == nil || c.user == "" || c.loginID == 0 {
+		return ""
+	}
+	st := conn.ConnectionState()
 	scope, err := st.ExportKeyingMaterial("EXPORTER-LoserPlayer-scope", []byte(serverKey(c.root)+"\x00"+c.user), 32)
-	return fmt.Sprintf("%06d", binary.BigEndian.Uint64(code)%1000000), base64.RawURLEncoding.EncodeToString(scope), err
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(scope)
+}
+func shortTitle(s string) string {
+	r := []rune(strings.TrimSpace(s))
+	return string(r[:min(120, len(r))])
 }
 func lanFrames(conn *tls.Conn) *bufio.Scanner {
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 4096), 4096)
 	return sc
 }
-func (s *lanSession) accept(l *net.TCPListener, cert tls.Certificate, c *client) {
+func (s *lanSession) accept(l *net.TCPListener, cert tls.Certificate) {
 	defer l.Close()
 	for {
 		raw, err := l.AcceptTCP()
@@ -251,7 +316,7 @@ func (s *lanSession) accept(l *net.TCPListener, cert tls.Certificate, c *client)
 			raw.Close()
 			continue
 		}
-		code, proof, err := c.lanBinding(conn)
+		code, proof, err := lanBinding(conn)
 		if err != nil || scan.Text() != proof {
 			fmt.Fprintln(conn, "mismatch")
 			raw.Close()
@@ -271,6 +336,9 @@ func (s *lanSession) accept(l *net.TCPListener, cert tls.Certificate, c *client)
 	}
 }
 func (s *lanSession) send(ev tvEvent) bool {
+	return s.writeFrame(lanMessage{tvEvent: ev})
+}
+func (s *lanSession) writeFrame(ev lanMessage) bool {
 	s.write.Lock()
 	defer s.write.Unlock()
 	if s.ctx.Err() != nil {
@@ -318,10 +386,11 @@ func (s *lanSession) read(scan *bufio.Scanner) {
 		if !scan.Scan() {
 			return
 		}
-		var ev tvEvent
-		if json.Unmarshal(scan.Bytes(), &ev) != nil {
+		var packet lanMessage
+		if json.Unmarshal(scan.Bytes(), &packet) != nil {
 			return
 		}
+		ev := packet.tvEvent
 		select {
 		case <-s.active:
 		default:
@@ -341,6 +410,12 @@ func (s *lanSession) read(scan *bufio.Scanner) {
 		}
 		if !validLANEvent(ev) {
 			return
+		}
+		if ev.Action == "play" {
+			// Validate against the active TV library at dequeue time.
+			packet.Title = shortTitle(packet.Title)
+			raw, _ := json.Marshal(packet)
+			ev.Value = string(raw)
 		}
 		select {
 		case s.events <- timedTVEvent{ev, time.Now()}:

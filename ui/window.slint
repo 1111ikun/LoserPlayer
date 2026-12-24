@@ -408,6 +408,9 @@ export component WindowUI inherits Window {
     callback logout();
     callback configure(string);
     in-out property<int> preference-tab;
+    in-out property<int> caption-scale:100;
+    in-out property<int> caption-ink;
+    in-out property<int> caption-background;
     in-out property<string> cache-gib;
     in-out property<bool> memory-only;
     in property<int> saved-cache-gib:20;
@@ -954,10 +957,30 @@ export component WindowUI inherits Window {
             Label{x:365px;y:23px;width:270px;height:34px;text:"保存后从下次播放开始生效";horizontal-alignment:right;}
             Round{x:651px;y:22px;enabled:!root.setting-busy;icon:@image-url("close.svg");hit=>{root.configure("close");}}
             Rectangle{x:32px;y:74px;width:648px;height:1px;background:Look.edge;}
-            Action{x:32px;y:85px;width:145px;height:35px;label:"缓存与流量";active:root.preference-tab==0;tapped=>{root.preference-tab=0;}}
-            Action{x:187px;y:85px;width:145px;height:35px;label:"播放与追剧";active:root.preference-tab==1;tapped=>{root.preference-tab=1;}}
-            Action{x:342px;y:85px;width:155px;height:35px;label:"跳过与快捷键";active:root.preference-tab==2;tapped=>{root.preference-tab=2;}}
-            Action{x:506px;y:85px;width:174px;height:35px;label:"检查更新";enabled:!root.playing && !root.setting-busy;tapped=>{UpdateUI.action("open");}}
+            Action{x:32px;y:85px;width:122px;height:35px;label:"缓存与流量";active:root.preference-tab==0;tapped=>{root.preference-tab=0;}}
+            Action{x:162px;y:85px;width:122px;height:35px;label:"播放与追剧";active:root.preference-tab==1;tapped=>{root.preference-tab=1;}}
+            Action{x:292px;y:85px;width:128px;height:35px;label:"跳过与快捷键";active:root.preference-tab==2;tapped=>{root.preference-tab=2;}}
+            Action{x:428px;y:85px;width:122px;height:35px;label:"字幕样式";active:root.preference-tab==3;tapped=>{root.preference-tab=3;}}
+            Action{x:558px;y:85px;width:122px;height:35px;label:"检查更新";enabled:!root.playing && !root.setting-busy;tapped=>{UpdateUI.action("open");}}
+            if root.preference-tab==3: Rectangle{
+                Rectangle{x:32px;y:142px;width:648px;height:88px;border-radius:14px;background:#353e49;
+                    Rectangle{width:sample.preferred-width + 24px;height:sample.preferred-height + 8px;border-radius:4px;
+                        background:root.caption-background==2?#00000080:root.caption-background==3?#000000bf:root.caption-background==4?black:transparent;
+                        sample:=Text{text:"每一帧都有故事";font-size:root.caption-scale * 0.22px;horizontal-alignment:center;vertical-alignment:center;
+                            color:root.caption-ink==2?#ffe066:root.caption-ink==3?#83e9ff:root.caption-ink==4?#aaffbb:white;}
+                    }
+                }
+                Label{x:32px;y:245px;height:38px;width:110px;text:"字幕大小";}
+                Action{x:145px;y:245px;width:58px;height:38px;label:"－";enabled:root.caption-scale>60;tapped=>{root.caption-scale -= 10;}}
+                Label{x:205px;y:245px;width:94px;height:38px;text:root.caption-scale+"%";horizontal-alignment:center;color:Look.accent;}
+                Action{x:300px;y:245px;width:58px;height:38px;label:"＋";enabled:root.caption-scale<200;tapped=>{root.caption-scale += 10;}}
+                Action{x:562px;y:245px;height:38px;width:118px;label:"重置样式";tapped=>{root.caption-scale=100;root.caption-ink=0;root.caption-background=0;}}
+                Label{x:32px;y:300px;height:38px;width:110px;text:"文字颜色";}
+                for ink[i] in ["原色","白色","明黄","浅青","浅绿"]:Action{x:145px + i*109px;y:300px;width:99px;height:38px;label:ink;active:root.caption-ink==i;tapped=>{root.caption-ink=i;}}
+                Label{x:32px;y:355px;height:38px;width:110px;text:"字幕背景";}
+                for bg[i] in ["默认","透明","半透黑","深黑","纯黑"]:Action{x:145px + i*109px;y:355px;width:99px;height:38px;label:bg;active:root.caption-background==i;tapped=>{root.caption-background=i;}}
+                Label{x:32px;y:413px;height:24px;width:648px;text:"播放时调整会自动保存。硬字幕无法调整，图形字幕与内嵌特效可能保留原样。";}
+            }
             if root.preference-tab==0: Rectangle{
             Label{x:32px;y:133px;height:21px;text:"按所选片源换算后，只采用最大的值。填 0 或留空可忽略该项，全部为 0 时预读全片的 20%。";}
             Label{x:32px;y:156px;width:200px;height:21px;text:"大小（MiB）";}

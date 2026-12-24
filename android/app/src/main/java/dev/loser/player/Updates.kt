@@ -39,7 +39,7 @@ internal data class TransferRoute(val id:String="",val name:String="本地直连
             options=rows.map { TransferRoute(it.s("ID"),it.s("Name")) }
         }
     }
-    Dialog(onDismissRequest=dismiss){
+    RemoteDialog(onDismissRequest=dismiss){
         Column(Modifier.widthIn(max=530.dp).heightIn(max=if(tv)460.dp else 590.dp)
             .background(Bg, Shape).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Heading(if(error.isBlank())"选择本次更新线路" else "更换线路重试")

@@ -11,6 +11,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.material3.AlertDialog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -18,15 +22,76 @@ import kotlinx.coroutines.channels.Channel
 internal data class TVLink(
     val code:String, val owner:Long, val name:String="", val lan:Boolean=false
 ){
-    suspend fun call(op:String,action:String="",value:String="",pos:Long=0)=
+    fun valid()=lan || owner==Api.login
+    suspend fun call(op:String,action:String="",value:String="",pos:Long=0,title:String="")=
         if(!lan && !tv && op=="leave")json()
         else Api.call(if(lan)"lan-remote" else if(tv)"emby-receiver" else "emby-remote",
-            "Kind" to op,"ID" to code,"LoginID" to owner,"Event" to action,"Text" to value,"Position" to pos)
+            "Kind" to op,"ID" to code,"LoginID" to (if(lan)Api.login else owner),"Title" to title,"Event" to action,"Text" to value,"Position" to pos)
 }
 
-private data class RemotePress(val key:String,val text:String,val pos:Long,val at:Long=SystemClock.elapsedRealtime())
+private data class RemotePress(val key:String,val text:String,val pos:Long,val title:String,val login:Long,val at:Long=SystemClock.elapsedRealtime())
 private class RemoteFocus(val prepare:()->Unit,val move:(FocusDirection)->Boolean)
 private val focusHosts=mutableMapOf<ComponentActivity,RemoteFocus>()
+
+// A Compose dialog owns a separate window, input mode and focus tree.
+// Register the actual Compose view instead of guessing the window token.
+// Track nesting so closing a text editor restores its parent dialog.
+private val LocalRemoteOwner=staticCompositionLocalOf<ComponentActivity?>{null}
+private class RemoteWindow(val owner:ComponentActivity,val view:View,val focus:RemoteFocus,val dismiss:()->Unit)
+private val dialogs=mutableListOf<RemoteWindow>()
+private fun activeDialog(activity:ComponentActivity)=dialogs.lastOrNull{
+    it.owner===activity && it.view.isAttachedToWindow && it.view.hasWindowFocus()
+}
+
+@Composable private fun BindRemoteWindow(onDismiss:()->Unit){
+    val activity=LocalRemoteOwner.current?:return
+    val view=LocalView.current
+    val manager=LocalFocusManager.current
+    val mode=LocalInputModeManager.current
+    val dismiss by rememberUpdatedState(onDismiss)
+    LaunchedEffect(view){
+        if(mode.inputMode!=InputMode.Keyboard)mode.requestInputMode(InputMode.Keyboard)
+    }
+    DisposableEffect(activity,view,manager,mode){
+        (view.parent as? DialogWindowProvider)?.window?.let{window->
+            androidx.core.view.WindowCompat.getInsetsController(window,view)
+                .hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        val host=RemoteFocus({
+            if(mode.inputMode!=InputMode.Keyboard)mode.requestInputMode(InputMode.Keyboard)
+            if(!view.hasFocus())view.requestFocusFromTouch()
+        },manager::moveFocus)
+        val entry=RemoteWindow(activity,view,host){dismiss()}
+        dialogs.add(entry)
+        onDispose{dialogs.remove(entry)}
+    }
+}
+
+@Composable internal fun RemoteDialog(onDismissRequest:()->Unit,properties:DialogProperties=DialogProperties(),content:@Composable ()->Unit){
+    Dialog(onDismissRequest=onDismissRequest,properties=properties){
+        BindRemoteWindow(onDismissRequest)
+        content()
+    }
+}
+
+@Composable internal fun RemoteAlertDialog(onDismissRequest:()->Unit,title:@Composable ()->Unit,
+    text:@Composable ()->Unit,confirmButton:@Composable ()->Unit,dismissButton:(@Composable ()->Unit)?=null,
+    initialFocus:Boolean=true){
+    AlertDialog(onDismissRequest=onDismissRequest,title={
+        BindRemoteWindow(onDismissRequest)
+        if(tv && initialFocus){
+            val manager=LocalFocusManager.current
+            val mode=LocalInputModeManager.current
+            LaunchedEffect(manager){
+                withFrameNanos{}
+                mode.requestInputMode(InputMode.Keyboard)
+                manager.moveFocus(FocusDirection.Next)
+            }
+        }
+        title()
+    },
+        text=text,confirmButton=confirmButton,dismissButton=dismissButton)
+}
 
 // Enter keyboard mode before delivering a D-pad press. An Activity-level
 // dispatch does not go through Android's hardware touch-mode transition.
@@ -44,7 +109,9 @@ private val focusHosts=mutableMapOf<ComponentActivity,RemoteFocus>()
         },manager::moveFocus)
         onDispose{focusHosts.remove(activity)}
     }
-    Box(Modifier.fillMaxSize().onFocusChanged{hasChild=it.hasFocus}.focusGroup()){content()}
+    CompositionLocalProvider(LocalRemoteOwner provides activity){
+        Box(Modifier.fillMaxSize().onFocusChanged{hasChild=it.hasFocus}.focusGroup()){content()}
+    }
 }
 
 private fun deliverKey(activity:ComponentActivity,action:String){
@@ -57,21 +124,19 @@ private fun deliverKey(activity:ComponentActivity,action:String){
         "back"->KeyEvent.KEYCODE_BACK
         else->return
     }
-    val dialog=if(activity.hasWindowFocus())null else {
-        if(android.os.Build.VERSION.SDK_INT<29)return
-        android.view.inspector.WindowInspector.getGlobalWindowViews().lastOrNull{
-            it.hasWindowFocus() && it.applicationWindowToken==activity.window.decorView.applicationWindowToken
-        }?:return
+    val dialog=activeDialog(activity)
+    if(dialog==null && !activity.hasWindowFocus())return
+    if(action=="back"){
+        if(dialog!=null)dialog.dismiss() else activity.onBackPressedDispatcher.onBackPressed()
+        return
     }
-    if(action=="back" && dialog==null){activity.onBackPressedDispatcher.onBackPressed();return}
-    val host=if(dialog==null)focusHosts[activity] else null
+    val host=dialog?.focus?:focusHosts[activity]
     host?.prepare?.invoke()
-    if(dialog!=null && !dialog.hasFocus())dialog.requestFocusFromTouch()
     val time=SystemClock.uptimeMillis()
     fun press(edge:Int):Boolean{
         val event=KeyEvent(time,SystemClock.uptimeMillis(),edge,key,0,0,
             KeyCharacterMap.VIRTUAL_KEYBOARD,0,0,InputDevice.SOURCE_DPAD)
-        return dialog?.dispatchKeyEvent(event)?:activity.dispatchKeyEvent(event)
+        return dialog?.view?.rootView?.dispatchKeyEvent(event)?:activity.dispatchKeyEvent(event)
     }
     val handled=press(KeyEvent.ACTION_DOWN)
     press(KeyEvent.ACTION_UP)
@@ -107,21 +172,24 @@ internal object TVRemote{
     }
     fun connect(grant:TVLink){
         close()
-        if(grant.owner!=Api.login){appScope.launch{runCatching{grant.call("leave")}};return}
+        if(!grant.valid()){appScope.launch{runCatching{grant.call("leave")}};return}
         link=grant
         val queue=Channel<RemotePress>(4,BufferOverflow.DROP_OLDEST)
         presses=queue
         receiver=appScope.launch(Dispatchers.Main.immediate){
             try{
                 if(tv){
-                    while(isActive && grant===link && grant.owner==Api.login){
+                    while(isActive && grant===link && grant.valid()){
                         val msg=grant.call("receive")
-                        if(grant!==link || grant.owner!=Api.login)break
+                        if(grant!==link || !grant.valid())break
                         val action=msg.s("Action")
                         if(action.isEmpty())continue
+                        if(grant.lan && action=="play" && (Api.login==0L || msg.n("LoginID")!=Api.login))continue
+                        if(action=="search" && Api.login==0L)continue
                         val window=player?:main?:continue
                         when(action){
-                            "play","search"->if(window.hasWindowFocus()){
+                            "play","search"->if(window.hasWindowFocus() || activeDialog(window)!=null){
+                                activeDialog(window)?.dismiss?.invoke()
                                 if(player!=null)player?.remoteAction(msg) else main?.remoteAction(msg)
                             }
                             "pause","resume","toggle","seek","seekTo","stop"->player?.remoteAction(msg)
@@ -131,10 +199,11 @@ internal object TVRemote{
                 }else coroutineScope{
                     if(grant.lan)launch{while(isActive)grant.call("watch")}
                     for(press in queue){
-                        if(grant!==link || grant.owner!=Api.login)break
+                        if(grant!==link || !grant.valid())break
                         if(SystemClock.elapsedRealtime()-press.at>550)continue
                         try{
-                            grant.call("send",press.key,press.text,press.pos)
+                            if(press.key=="play" && press.login!=Api.login)continue
+                            grant.call("send",press.key,press.text,press.pos,press.title)
                             if(link===grant)note=""
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){
@@ -148,7 +217,7 @@ internal object TVRemote{
             catch(e:Exception){if(link===grant){close();note=e.explain()}}
         }
     }
-    fun send(action:String,value:String="",pos:Long=0){
-        if(link?.owner==Api.login)presses?.trySend(RemotePress(action,value,pos))
+    fun send(action:String,value:String="",pos:Long=0,title:String=""){
+        if(link?.valid()==true)presses?.trySend(RemotePress(action,value,pos,title,Api.login))
     }
 }

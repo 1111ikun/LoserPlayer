@@ -4,6 +4,8 @@ mod frame;
 mod installer;
 mod mpv;
 mod net;
+#[cfg(windows)]
+mod notifications;
 mod play;
 mod preview;
 

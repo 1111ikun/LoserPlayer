@@ -18,10 +18,10 @@ import (
 // Keep the account's tracking list separate from favorites and playback
 // history. No stream URL, device token or per-episode plot is written here.
 type episodeState struct {
-	ID                      string
-	Season, Number          int
-	Length, Position, Local int64 `json:",omitempty"`
-	Played, Hidden, New     bool  `json:",omitempty"`
+	ID                            string
+	Season, Number                int
+	Length, Position, Local       int64 `json:",omitempty"`
+	Played, Hidden, New, Notified bool  `json:",omitempty"`
 }
 type followed struct {
 	Show                             item
@@ -31,10 +31,10 @@ type followed struct {
 	Muted, Pinned, Read              bool
 }
 type followFile struct {
-	Shows               map[string]*followed
-	ShowSpoilers, Quiet bool
-	Sort                int
-	Checked             int64
+	Shows                       map[string]*followed
+	ShowSpoilers, Quiet, System bool
+	Sort                        int
+	Checked                     int64
 }
 type followCard struct {
 	Show, Next                                                                     item
@@ -44,11 +44,15 @@ type followCard struct {
 	Strip                                                                          []episodeState
 }
 type followView struct {
-	Items               []followCard
-	Unread, Sort        int
-	ShowSpoilers, Quiet bool
-	Warning             string `json:",omitempty"`
+	Alert                       followAlert
+	Items                       []followCard
+	Unread, Sort                int
+	ShowSpoilers, Quiet, System bool
+	Warning                     string `json:",omitempty"`
 }
+
+const visitInterval = 15 * time.Minute
+const alertInterval = 2 * time.Hour
 
 var followMu sync.Mutex
 var followSlots = make(chan struct{}, 2)
@@ -145,7 +149,7 @@ func (t *followed) pick() followCard {
 	return card
 }
 func (c *client) followList(f followFile) followView {
-	v := followView{ShowSpoilers: f.ShowSpoilers, Sort: f.Sort, Quiet: f.Quiet}
+	v := followView{ShowSpoilers: f.ShowSpoilers, Sort: f.Sort, Quiet: f.Quiet, System: f.System, Alert: f.alert()}
 	for _, show := range f.Shows {
 		t := show.pick()
 		if t.New > 0 && !t.Muted && !t.Read && !v.Quiet {
@@ -250,6 +254,7 @@ func (t *followed) merge(rows []episodeState, now int64) {
 				rows[j].Hidden = before.Hidden
 				rows[j].Local = before.Local
 			}
+			rows[j].Notified = before.Notified
 			rows[j].New = before.New && !rows[j].Played
 		} else if len(old) > 0 && !r.Played {
 			rows[j].New = true
@@ -309,11 +314,11 @@ func (c *client) fetchSeries(id string, initial bool) error {
 	return writeFollowing(c, f)
 }
 
-// Triggered by foreground visits, never timers. A single latest page identifies
+// Triggered by foreground visits or an opt-in scheduled check. A single latest page identifies
 // candidates; an explicit refresh reconciles all followed series, even older imports.
 func (c *client) refreshFollowing(f followFile, force bool) string {
 	now := time.Now().UnixMilli()
-	if len(f.Shows) == 0 || !force && now-f.Checked < 45000 {
+	if len(f.Shows) == 0 {
 		return ""
 	}
 	ids := map[string]bool{}
@@ -337,7 +342,7 @@ func (c *client) refreshFollowing(f followFile, force bool) string {
 			if i.Type == "Series" {
 				id = i.Id
 			}
-			if t := f.Shows[id]; t != nil && (i.Type == "Series" && now-t.Checked > 300000 || i.Type == "Episode" && !slices.ContainsFunc(t.Episodes, func(e episodeState) bool { return e.ID == i.Id })) {
+			if t := f.Shows[id]; t != nil && (i.Type == "Series" && now-t.Checked > visitInterval.Milliseconds() || i.Type == "Episode" && !slices.ContainsFunc(t.Episodes, func(e episodeState) bool { return e.ID == i.Id })) {
 				ids[id] = true
 			}
 		}
@@ -345,7 +350,7 @@ func (c *client) refreshFollowing(f followFile, force bool) string {
 		// grouped or truncated latest page. Never scan the library in the background.
 		var oldest string
 		for id, t := range f.Shows {
-			if now-t.Checked > 300000 && (oldest == "" || t.Checked < f.Shows[oldest].Checked) {
+			if now-t.Checked > visitInterval.Milliseconds() && (oldest == "" || t.Checked < f.Shows[oldest].Checked) {
 				oldest = id
 			}
 		}
@@ -451,10 +456,17 @@ func (c *client) follow(q command) (any, error) {
 		q.Kind = "list"
 	}
 	var notice string
-	if q.Kind == "refresh" {
+	if q.Kind == "refresh" || q.Kind == "scheduled" {
+		interval := visitInterval
+		scheduled := q.Kind == "scheduled"
+		if scheduled {
+			interval = alertInterval
+		}
 		followMu.Lock()
 		f, e := readFollowing(c)
-		if e == nil && len(f.Shows) > 0 && (q.Refresh || time.Now().UnixMilli()-f.Checked >= 45000) {
+		elapsed := time.Since(time.UnixMilli(f.Checked))
+		due := len(f.Shows) > 0 && (q.Refresh || elapsed < 0 || elapsed >= interval) && (!scheduled || f.enabled())
+		if e == nil && due {
 			next := f
 			next.Checked = time.Now().UnixMilli()
 			e = writeFollowing(c, next)
@@ -463,7 +475,16 @@ func (c *client) follow(q command) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		notice = c.refreshFollowing(f, q.Refresh)
+		if due {
+			if scheduled {
+				for id, s := range f.Shows {
+					if s.Muted {
+						delete(f.Shows, id)
+					}
+				}
+			}
+			notice = c.refreshFollowing(f, q.Refresh)
+		}
 		q.Kind = "list"
 	}
 	followMu.Lock()
@@ -479,9 +500,20 @@ func (c *client) follow(q command) (any, error) {
 		f.Sort = max(0, min(3, q.Offset))
 	case "shield":
 		f.ShowSpoilers = !f.ShowSpoilers
+	case "system":
+		f.System = q.Save
+		f.markNotified("")
+	case "ack":
+		if q.Text == "" || f.alert().Token != q.Text {
+			return true, nil
+		}
+		f.markNotified("")
+		return true, writeFollowing(c, f)
 	case "quiet":
+		f.markNotified("")
 		f.Quiet = !f.Quiet
 	case "read-all":
+		f.markNotified("")
 		for _, s := range f.Shows {
 			s.Read = true
 		}
@@ -494,8 +526,10 @@ func (c *client) follow(q command) (any, error) {
 		if q.Kind == "pin" {
 			t.Pinned = !t.Pinned
 		} else if q.Kind == "mute" {
+			f.markNotified(q.ID)
 			t.Muted = !t.Muted
 		} else {
+			f.markNotified(q.ID)
 			t.Read = true
 		}
 	default:

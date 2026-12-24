@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"net"
 	"net/netip"
 	"net/url"
@@ -29,7 +28,8 @@ func TestLANRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer probe.Close()
-	local, err := net.DialTimeout("tcp4", probe.Addr().String(), time.Second)
+	dialer := net.Dialer{Timeout: time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
+	local, err := dialer.Dial("tcp4", probe.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,14 +42,15 @@ func TestLANRemote(t *testing.T) {
 	if !lanIP(peer.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()) {
 		t.Skip("Local addresses masked by public SNAT")
 	}
-	ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
-	defer stop()
 	root, _ := url.Parse("https://example.invalid")
-	tv := &client{ctx: ctx, loginID: 1, user: "a", token: "one", root: root}
-	phone := &client{ctx: ctx, loginID: 1, user: "a", token: "two", root: root}
-	call := func(c *client, q command) any {
+	var tvAccount, phoneAccount *client
+	tv := &lanDevice{account: func() *client { return tvAccount }}
+	phone := &lanDevice{account: func() *client { return phoneAccount }}
+	call := func(c *lanDevice, q command) any {
 		t.Helper()
-		q.LoginID = 1
+		if c.account() != nil {
+			q.LoginID = c.account().loginID
+		}
 		v, err := c.lanCommand(q)
 		if err != nil {
 			t.Fatal(err)
@@ -62,11 +63,6 @@ func TestLANRemote(t *testing.T) {
 		t.Fatal("bad pin accepted")
 	}
 	dial.Via = l.Pin
-	phone.user = "b"
-	if _, e := phone.lanCommand(dial); e == nil {
-		t.Fatal("wrong account accepted")
-	}
-	phone.user = "a"
 	conn := call(phone, dial).(lanInfo)
 	if code := call(tv, command{Kind: "status", ID: l.ID}).(lanInfo).Code; code != conn.Code || len(code) != 6 {
 		t.Fatal("pairing code mismatch")
@@ -82,11 +78,45 @@ func TestLANRemote(t *testing.T) {
 	if !call(phone, command{Kind: "status", ID: conn.ID}).(lanInfo).Active {
 		t.Fatal("no ack")
 	}
-	for _, ev := range []tvEvent{{"right", "", 0}, {"enter", "", 0}, {"search", "街头霸王", 0}, {"play", "123", 1000}, {"seek", "", -10000}, {"toggle", "", 0}} {
+	for _, ev := range []tvEvent{{"right", "", 0}, {"enter", "", 0}, {"search", "街头霸王", 0}, {"seek", "", -10000}, {"toggle", "", 0}} {
 		call(phone, command{Kind: "send", ID: conn.ID, Event: ev.Action, Text: ev.Value, Position: ev.Position})
 		if got := call(tv, command{Kind: "receive", ID: l.ID}); got != ev {
 			t.Fatalf("%v != %v", got, ev)
 		}
+	}
+	// Both ends began with no configured server. Login and switch each
+	// independently without replacing the accepted TLS connection.
+	tvAccount = &client{loginID: 5, user: "a", root: root}
+	phoneAccount = &client{loginID: 7, user: "b", root: root}
+	play := command{Kind: "send", ID: conn.ID, Event: "play", Text: "123", Title: "影片甲", Position: 1000}
+	read := command{Kind: "receive", ID: l.ID}
+	call(phone, play)
+	if got := call(tv, read); got != (tvEvent{Action: "search", Value: "影片甲"}) {
+		t.Fatalf("cross-account play %v", got)
+	}
+	phoneAccount = &client{loginID: 8, user: "a", root: root}
+	call(phone, play)
+	got := call(tv, read)
+	if x, ok := got.(struct {
+		tvEvent
+		LoginID int64
+	}); !ok || x.LoginID != 5 || x.Value != "123" || x.Position != 1000 {
+		t.Fatal(got)
+	}
+	other, _ := url.Parse("https://other.invalid")
+	call(phone, play)
+	tvAccount = &client{loginID: 9, user: "a", root: other}
+	if got := call(tv, read); got != (tvEvent{Action: "search", Value: "影片甲"}) {
+		t.Fatalf("stale owner %v", got)
+	}
+	call(phone, move)
+	if got := call(tv, read); got != (tvEvent{Action: "right"}) {
+		t.Fatal(got)
+	}
+	phoneAccount = nil
+	call(phone, command{Kind: "send", ID: conn.ID, Event: "toggle"})
+	if got := call(tv, read); got != (tvEvent{Action: "toggle"}) {
+		t.Fatal(got)
 	}
 	call(phone, command{Kind: "leave", ID: conn.ID})
 	if _, e := tv.lanCommand(command{Kind: "receive", LoginID: 1, ID: l.ID}); e == nil {

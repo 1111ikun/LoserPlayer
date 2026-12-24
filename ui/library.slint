@@ -35,6 +35,7 @@ export global LibraryUI {
     in-out property <int> filter;
     in-out property <int> sort;
     in-out property <bool> quiet;
+    in-out property <bool> system-alerts;
     in-out property <bool> protected;
     in-out property <bool> following;
     in-out property <bool> trackable;
@@ -306,7 +307,9 @@ export component LibraryDialog inherits Rectangle {
         Action{x:352px;y:23px;width:108px;label:"全部已读";tapped=>{LibraryUI.act("read-all",0);}}
         Action{x:469px;y:23px;width:84px;label:"关闭";tapped=>{LibraryUI.act("close",0);}}
         if LibraryUI.inbox.length==0:Label{horizontal-alignment:center;text:"暂无新集";}
-        ListView{x:22px;width:536px;y:81px;height:parent.height - 100px;horizontal-scrollbar-policy:always-off;
+        Action{x:24px;y:77px;width:143px;height:38px;label:LibraryUI.system-alerts?"关闭系统通知":"开启系统通知";tapped=>{LibraryUI.act("system",0);}}
+        Label{x:179px;y:77px;width:377px;height:38px;text:LibraryUI.quiet?"已静音，后台检查暂停":"开启后，运行或最小化时约每 2 小时检查一次";font-size:13px;}
+        ListView{x:22px;width:536px;y:128px;height:parent.height - 146px;horizontal-scrollbar-policy:always-off;
             for row[i] in LibraryUI.inbox: Rectangle{height:74px;
                 Rectangle{x:0;y:0;width:parent.width - 4px;height:64px;background:row-hit.has-hover?Look.hover:Look.button;border-radius:13px;
                     Heading{x:16px;y:9px;width:parent.width - 134px;text:row.title;height:23px;font-size:16px;}

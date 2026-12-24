@@ -47,6 +47,16 @@ fn values(ui: &WindowUI) -> Result<Value, String> {
         "Fullscreen":ui.get_fullscreen_start()
     }))
 }
+fn populate_caption(ui: &WindowUI, v: &Value) {
+    let scale = num(v, "Scale") as i32;
+    ui.set_caption_scale(if (60..=200).contains(&scale) {
+        scale
+    } else {
+        100
+    });
+    ui.set_caption_ink(num(v, "Ink") as i32);
+    ui.set_caption_background(num(v, "Background") as i32);
+}
 fn populate(ui: &WindowUI, v: &Value) {
     ui.set_memory_only(text(v, "CacheMode") == "memory");
     ui.set_saved_cache_gib(num(v, "CacheGiB") as i32);
@@ -117,13 +127,14 @@ pub(super) fn init(ui: &WindowUI) {
                 json!({"op":"settings"})
             }
             "defaults" => {
+                populate_caption(&ui,&Value::Null);
                 populate(&ui, &json!({"Percent":20,"Speed":1,"Jump":10,"CacheGiB":20,"Intro":30,"HistoryDays":30}));
                 return;
             }
             "clear" => json!({"op":"clear-cache"}),
             "folder" => json!({"op":"pick-directory"}),
             "save" => match values(&ui) {
-                Ok(settings) => json!({"op":"save-settings","settings":settings}),
+                Ok(settings) => json!({"op":"save-settings","settings":settings,"Caption":{"Scale":ui.get_caption_scale(),"Ink":ui.get_caption_ink(),"Background":ui.get_caption_background()}}),
                 Err(msg) => {
                     ui.set_setting_note(msg.into());
                     return;
@@ -146,6 +157,7 @@ pub(super) fn init(ui: &WindowUI) {
                     Ok(v) => match action.as_str() {
                         "open" => {
                             populate(&ui, &v["Values"]);
+                            populate_caption(&ui,&v["Caption"]);
                             capacity(&ui, &v);
                             ui.set_default_dir(text(&v, "DefaultDir").into());
                             ui.set_setting_note(text(&v, "Notice").into());

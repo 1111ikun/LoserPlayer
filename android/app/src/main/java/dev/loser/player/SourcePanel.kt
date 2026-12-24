@@ -278,7 +278,7 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
             val isAudio=dialog=="音轨"
             val choice=if(isAudio)audio else subtitle
             fun select(index:Int?){if(isAudio)versions.audio=index else versions.subtitle=index;dialog=""}
-            AlertDialog(onDismissRequest={dialog=""},title={Heading("选择"+dialog)},confirmButton={Pill("收起"){dialog=""}},text={
+            RemoteAlertDialog(onDismissRequest={dialog=""},title={Heading("选择"+dialog)},confirmButton={Pill("收起"){dialog=""}},text={
                 @Composable fun option(text:String,checked:Boolean,run:()->Unit){
                     Text(text,Modifier.fillMaxWidth().action(checked,run=run).padding(14.dp),
                         fontSize=14.sp,lineHeight=21.sp,color=if(checked)Lime else TextInk)

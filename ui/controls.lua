@@ -204,6 +204,26 @@ local function select_episode(i)
 end
 -- Marker resolution and preview generation are local to this item.
 local opts,pip,markers,undo,timeline={},nil,nil,nil,nil
+local caption={Scale=100,Ink=0,Background=0}
+local inks={"#FFFFFF","#FFFFFF","#FFE066","#83E9FF","#AAFFBB"}
+local shades={"#00000000","#00000000","#80000000","#BF000000","#FF000000"}
+local inkNames={"原色","白色","明黄","浅青","浅绿"}
+local shadeNames={"默认","透明","半透黑","深黑","纯黑"}
+local function apply_caption(save)
+    local c=caption
+    local box=c.Background>=2
+    local custom=c.Ink>0 or c.Background>0
+    local function set(k,v) pcall(mp.set_property,k,tostring(v)) end
+    set("sub-ass-override",custom and "force" or (c.Scale~=100 and "scale" or "no"))
+    set("sub-scale",c.Scale/100)
+    set("sub-color",inks[c.Ink+1])
+    set("sub-back-color",shades[c.Background+1])
+    set("sub-border-style",box and "background-box" or "outline-and-shadow")
+    set("sub-shadow-offset",box and 4 or 0)
+    if save then
+        mp.commandv("script-message","lp-caption",("%d"):format(c.Scale),("%d"):format(c.Ink),("%d"):format(c.Background))
+    end
+end
 local credits_at,credits_done=nil,false
 local thumbs,thumb_step,overlay,request_at={},30,nil,0
 local chapter_id,busy_id,hovered_id,hovered_at,capture_id=0,nil,nil,0,0
@@ -522,6 +542,17 @@ local function panel()
             end}
         end
     elseif menu=="字幕" or menu=="音轨" then
+        if menu=="字幕" then
+            add("字幕颜色　"..inkNames[caption.Ink+1].."　›",false,function()
+                caption.Ink=(caption.Ink+1)%#inks; apply_caption(true)
+            end)
+            add("字幕背景　"..shadeNames[caption.Background+1].."　›",false,function()
+                caption.Background=(caption.Background+1)%#shades; apply_caption(true)
+            end)
+            add("重置字幕样式",false,function()
+                caption={Scale=100,Ink=0,Background=0};apply_caption(true)
+            end)
+        end
         track_rows(add,menu=="字幕")
     elseif menu=="倍速" then
         for _,v in ipairs({.5,.75,1,1.25,1.5,1.75,2,2.5,3}) do
@@ -648,7 +679,12 @@ local function panel()
         local function step(row,desc,key,delta,low,high)
             local v=num(key,0)
             local cy=y+count*38+82+(row-1)*40
-            local function set(n) mp.set_property_number(key,clamp(n,low,high)) end
+            local function set(n)
+                if key=="sub-scale" then
+                    caption.Scale=floor(clamp(n,low,high)*100+.5)
+                    apply_caption(true)
+                else mp.set_property_number(key,clamp(n,low,high)) end
+            end
             label(x+22,cy,desc,17,dim)
             button(x+166,cy,34,"-",function() set(v-delta) end)
             button(x+224,cy,74,key=="sub-scale" and ("%d%%"):format(floor(v*100+.5)) or ("%+.1fs"):format(v),
@@ -658,7 +694,7 @@ local function panel()
         box(x+18,y+count*38+58,pw-36,1,"384450")
         if menu=="字幕" then
             step(1,"字幕同步","sub-delay",.1,-60,60)
-            step(2,"字幕大小","sub-scale",.1,.4,3)
+            step(2,"字幕大小","sub-scale",.1,.6,2)
         else step(1,"音频同步","audio-delay",.1,-10,10) end
     end
 end
@@ -902,6 +938,7 @@ set_keys("")
 key("n",function() toggle("线路") end)
 mp.register_script_message("lp-options",function(s)
     opts=utils.parse_json(s) or {}; markers,timeline=nil,nil
+    if type(opts.caption)=="table" then caption=opts.caption;apply_caption(false) end
     set_keys(opts.keys)
 end)
 key("m",function() mp.commandv("cycle","mute");last_move=mp.get_time() end)

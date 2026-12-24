@@ -15,6 +15,7 @@ import (
 )
 
 type command struct {
+	Caption                                                           *captionStyle
 	Job                                                               int64
 	Profile, MirrorID                                                 string
 	Previous                                                          *source
@@ -115,6 +116,14 @@ func dispatch(q command) (any, error) {
 		}
 		used := videoUsage(q.Settings)
 		return map[string]any{"Cache": q.Settings.cacheState(used), "VideoUsed": used}, nil
+	case "lan-remote":
+		return localDevice.lanCommand(q)
+	case "caption":
+		return captions(nil)
+	case "save-caption":
+		return captions(q.Caption)
+	case "follow-check":
+		return checkFollowing(q)
 	case "settings":
 		v, err := readSettings()
 		var notice string
@@ -123,9 +132,14 @@ func dispatch(q command) (any, error) {
 		}
 		dir, _ := defaults().directory()
 		used := videoUsage(v)
-		return map[string]any{"Values": v, "DefaultDir": dir, "Notice": notice, "VideoUsed": used, "Cache": v.cacheState(used)}, nil
+		caption, _ := captions(nil)
+		return map[string]any{"Caption": caption, "Values": v, "DefaultDir": dir, "Notice": notice, "VideoUsed": used, "Cache": v.cacheState(used)}, nil
 	case "save-settings":
-		return saveSettings(q.Settings)
+		v, err := saveSettings(q.Settings)
+		if err == nil && q.Caption != nil {
+			_, err = captions(q.Caption)
+		}
+		return v, err
 	case "pick-directory":
 		return folderDialog()
 	case "switch", "profiles", "export", "import", "forget":
@@ -217,8 +231,6 @@ func (c *client) invoke(q command) (any, error) {
 	switch q.Op {
 	case "follow":
 		return c.follow(q)
-	case "lan-remote":
-		return c.lanCommand(q)
 	case "emby-receiver":
 		return c.receiverCommand(q)
 	case "emby-remote":

@@ -31,6 +31,7 @@ import kotlinx.coroutines.*
 @Composable internal fun SettingsIndex(r:Router,signOut:()->Unit){
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(13.dp)){
         Identity(Api.server)
+        if(tv)TvZoomOption()
         for ((kind,title) in listOf("home-editor" to "首页与搜索偏好","remote" to (if(tv && TVRemote.link!=null)"已连接手机 · 断开遥控" else "电视配对与遥控"),"history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
             Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network")Api.server else ""))}.padding(horizontal=17.dp,vertical=15.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
@@ -131,6 +132,8 @@ import kotlinx.coroutines.*
             Heading("播放内核")
             Strip{listOf("mpv" to "兼容 mpv","auto" to "自动","exo" to "系统 Exo").forEach{(id,title)->Pill(title,core==id){core=id}}}
             Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")
+            Heading("字幕样式")
+            CaptionControls()
             if(!tv){
                 Heading("手势")
                 Hint("双击两侧快退或快进，双击中间暂停或播放。横滑定位，双指开合切换铺满或原比例。长按临时倍速，松手恢复。")

@@ -119,7 +119,7 @@ import kotlin.math.abs
                 Box(Modifier.size(9.dp).background(Neon,CircleShape))
                 Column(Modifier.weight(1f)){
                     Text(link.name,maxLines=1,overflow=TextOverflow.Ellipsis,color=TextInk,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
-                    Text(if(link.lan)"局域网直连" else "Emby 遥控",color=Gray,fontSize=12.sp)
+                    Text(if(link.lan)"局域网直连 · 切服保持连接" else "Emby 遥控",color=Gray,fontSize=12.sp)
                 }
                 Pill("断开"){TVRemote.close()}
             }

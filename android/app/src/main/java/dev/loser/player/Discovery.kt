@@ -27,7 +27,7 @@ internal fun filterLabels(raw:String):List<String>{
     val chosen=remember{filters.mapIndexed{i,opts->parts.getOrNull(i)?.toIntOrNull()?.takeIf{it in opts.indices}?:0}.toMutableStateList()}
     var year by remember{mutableStateOf(parts.getOrNull(4).orEmpty())}
     var genre by remember{mutableStateOf(parts.getOrNull(5).orEmpty())}
-    AlertDialog(onDismissRequest=close,title={Heading("排序与筛选")},text={
+    RemoteAlertDialog(onDismissRequest=close,title={Heading("排序与筛选")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
             filters.forEachIndexed{i,options->
                 Strip{options.forEachIndexed{j,opt->Pill(opt,chosen[i]==j){chosen[i]=j}}}

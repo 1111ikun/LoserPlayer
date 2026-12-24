@@ -52,7 +52,7 @@ import kotlinx.coroutines.*
         var connected=false
         try{
             checking=result.s("Code")
-            while(currentCoroutineContext().isActive && owner==Api.login){
+            while(currentCoroutineContext().isActive){
                 if(key.call("status").b("Active")){
                     TVRemote.connect(key)
                     connected=true
@@ -80,7 +80,7 @@ import kotlinx.coroutines.*
             }
             parts.size==2 && parts[0]=="login" && parts[1].matches(Regex("[A-Z2-7]{10}")) && !uri.getQueryParameter("server").isNullOrBlank()->{
                 code=parts[1];server=uri.getQueryParameter("server").orEmpty()
-                mode="login";error=""
+                if(owner==0L)error="手机登录后才能为电视授权登录" else{mode="login";error=""}
             }
             else->error="请在电视上开启局域网直连或扫码登录"
         }
@@ -129,13 +129,13 @@ import kotlinx.coroutines.*
                 else->{
                     Strip{
                         Pill("附近电视",mode=="nearby"){mode="nearby";error=""}
-                        Pill("Emby 遥控",mode=="emby"){mode="emby";error=""}
-                        Pill("登录电视",mode=="login"){mode="login";error=""}
+                        if(owner>0L)Pill("Emby 遥控",mode=="emby"){mode="emby";error=""}
+                        if(owner>0L)Pill("登录电视",mode=="login"){if(owner==0L)error="手机登录后才能为电视授权登录" else{mode="login";error=""}}
                     }
                     when(mode){
                         "nearby"->{
                             Heading("局域网直连")
-                            Hint("电视打开「我的 → 电视配对与遥控」，两端使用同一网络和账号。")
+                            Hint("电视在登录页或「我的 → 电视配对与遥控」开启直连。只需同一局域网，切换服务器不必重连。")
                             nearby.forEach{device->Pill(device.name,true,Modifier.fillMaxWidth()){pair(device)}}
                             if(nearby.isEmpty())Hint(if(unavailable)"当前网络无法发现设备，请扫码配对" else "正在搜索附近的电视…")
                             Lead("扫描电视二维码",Modifier.fillMaxWidth()){scan()}

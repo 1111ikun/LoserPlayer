@@ -113,7 +113,7 @@ internal val Shape=RoundedCornerShape(13.dp)
             editing=false
             runCatching{origin.requestFocus()}
         }
-        AlertDialog(onDismissRequest={finish(false)},title={Heading(label)},text={
+        RemoteAlertDialog(initialFocus=false,onDismissRequest={finish(false)},title={Heading(label)},text={
             val ime=LocalSoftwareKeyboardController.current
             LaunchedEffect(Unit){
                 editor.requestFocus()
@@ -176,6 +176,7 @@ internal fun Json.destination(currentSeries:String):Page? {
 }
 
 internal class Router{
+    var openAlerts by mutableStateOf(false)
     var following by mutableStateOf(json())
     var followStamp=0
     val resumeFirst=FocusRequester()
@@ -214,7 +215,10 @@ internal class Router{
         following=json()
         followStamp++
         Api.restoreAttempted=true
-        if(Api.login!=view.n("LoginID")){TVRemote.close();Api.clearSession()}
+        if(Api.login!=view.n("LoginID")){
+            if(TVRemote.link?.lan!=true)TVRemote.close()
+            Api.clearSession()
+        }
         Api.login=view.n("LoginID");Api.server=server;Api.profile=view.s("Active")
         login=Api.login
         history.clear()
@@ -224,7 +228,21 @@ internal class Router{
 }
 class MainActivity:ComponentActivity(){
     private val router=Router()
+    private val displayScale by lazy { TvDisplayState(applicationContext) }
+    override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean{
+        if(tv && event.keyCode==android.view.KeyEvent.KEYCODE_MENU &&
+            event.action==android.view.KeyEvent.ACTION_DOWN && event.isLongPress){
+            displayScale.save(100)
+            android.widget.Toast.makeText(this,"页面缩放已恢复 100%",android.widget.Toast.LENGTH_SHORT).show()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
     private var resumed=false
+    override fun onNewIntent(intent:android.content.Intent){
+        super.onNewIntent(intent)
+        if(intent.action==FollowAlerts.OPEN)router.openAlerts=true
+    }
     internal fun remoteAction(msg:Json){
         when(msg.s("Action")){
             "play"->startPlayback(this,json("Id" to msg.s("Value")),ticks=msg.n("Position"),quick=true)
@@ -235,6 +253,7 @@ class MainActivity:ComponentActivity(){
     override fun onResume(){super.onResume();if(tv)TVRemote.main=this;if(resumed)router.refresh++;resumed=true}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        if(savedInstanceState==null && intent.action==FollowAlerts.OPEN)router.openAlerts=true
         if(tv)window.setBackgroundDrawable(null)
         enableEdgeToEdge()
         androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).run{
@@ -242,7 +261,9 @@ class MainActivity:ComponentActivity(){
             isAppearanceLightNavigationBars=false
             if(tv)hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
-        setContent { Theme { RemoteFocusHost(this@MainActivity){ Browser(router) } } }
+        setContent { Theme { RemoteFocusHost(this@MainActivity){
+            if(tv)TVBrowserDisplay(displayScale){Browser(router)} else Browser(router)
+        } } }
     }
 }
 
@@ -252,12 +273,28 @@ class MainActivity:ComponentActivity(){
     LaunchedEffect(r.login,r.refresh,p.nonce){
         if(r.login>0)try{
             r.track("list")
-            if(p.kind=="home"||p.kind=="following")r.track("refresh")
+            if(p.kind=="following")r.track("refresh")
         }catch(e:CancellationException){throw e}
         catch(e:Exception){if(r.login>0)r.following=r.following.copy().put("Warning",e.explain())}
     }
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
+    LaunchedEffect(r.login,r.openAlerts){
+        if(r.login>0 && r.openAlerts){
+            r.openAlerts=false
+            if(r.page.kind!="following")r.go(Page("following","追剧"))
+        }
+    }
+    val data=r.following
+    val enabled=data.b("System") && !data.b("Quiet") && data.list("Items").any{!it.b("Muted")}
+    LaunchedEffect(r.login,enabled,data.has("Items"),r.refresh){
+        if(r.login==0L || data.has("Items")){
+            runCatching{FollowAlerts.schedule(context,Api.profile,enabled && FollowAlerts.allowed(context))}
+        }
+    }
+    LaunchedEffect(r.login,data.obj("Alert").s("Token")){
+        if(r.login!=0L && enabled)runCatching{FollowAlerts.deliver(context.applicationContext,r.login,Api.profile,data.obj("Alert"),false)}
+    }
     BackHandler(r.history.isNotEmpty()){r.back()}
     LaunchedEffect(Api.syncWarning){
         if(Api.syncWarning.isNotBlank()){
@@ -413,7 +450,7 @@ class MainActivity:ComponentActivity(){
         return
     }
     remove?.let{record->
-        AlertDialog(onDismissRequest={remove=null},title={Heading("移除保存的账号")},
+        RemoteAlertDialog(onDismissRequest={remove=null},title={Heading("移除保存的账号")},
             text={Text(record.s("Name")+"  ·  "+record.s("User")+"\n将从本机移除登录记录。")},
             confirmButton={Pill("确认移除"){
                 remove=null
@@ -455,6 +492,9 @@ class MainActivity:ComponentActivity(){
                         Pill(item.s("Name")+"  ·  "+item.s("User"),true,Modifier.weight(1f)){connect(item)}
                         Pill("移除"){remove=item}
                     }
+                }
+                if(r.login==0L)Pill(if(TVRemote.link==null)"局域网遥控 · 无需登录" else "已连接局域网遥控"){
+                    r.go(Page("remote","电视配对与遥控"))
                 }
                 Field("服务器地址   https://",url){url=it}
                 if(tv && r.login==0L)Pill("手机扫码登录"){
@@ -520,7 +560,7 @@ class MainActivity:ComponentActivity(){
             choose.value=false
             startPlayback(context,item,ticks=at,quick=true)
         }
-        AlertDialog(onDismissRequest={choose.value=false},title={Heading("选择播放位置")},text={
+        RemoteAlertDialog(onDismissRequest={choose.value=false},title={Heading("选择播放位置")},text={
             Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
                 Hint("上次进度未同步，服务器记录可能来自其他设备。")
                 Pill("本机  "+duration(pending/10000)){start(pending)}
@@ -655,7 +695,7 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
-    AlertDialog(onDismissRequest={if(!busy)close()},title={Heading(item.display())},text={
+    RemoteAlertDialog(onDismissRequest={if(!busy)close()},title={Heading(item.display())},text={
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
             Pill("查看详情"){if(!busy){if(tv)r.returnToResume=id;close();r.open(item)}}
             Pill("从继续观看移除"){update(false)}
@@ -982,9 +1022,18 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
         }catch(e:CancellationException){throw e}
         catch(e:Exception){err=e.explain()}
     }
-    if(full)AlertDialog(onDismissRequest={full=false},title={Heading(p.name)},text={
-        Text((d?:p.preview)?.s("Overview").orEmpty(),Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()).focusable(),lineHeight=23.sp)
-    },confirmButton={Pill("关闭"){full=false}})
+    if(full)RemoteAlertDialog(initialFocus=false,onDismissRequest={full=false},title={Heading(p.name)},text={
+        Text((d?:p.preview)?.s("Overview").orEmpty(),Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()).onPreviewKeyEvent{
+            if(tv && it.key in listOf(Key.DirectionCenter,Key.Enter,Key.NumPadEnter)){
+                if(it.type==KeyEventType.KeyUp)full=false
+                true
+            }else false
+        }.focusable(),lineHeight=23.sp)
+    },confirmButton={
+        val close=remember{FocusRequester()}
+        LaunchedEffect(Unit){if(tv){withFrameNanos{};runCatching{close.requestFocus()}}}
+        Pill("关闭",modifier=Modifier.focusRequester(close)){full=false}
+    })
     // Show the tapped card immediately. Only resolved details can enable
     // playback and favorite actions or supply a version and track list.
     val item=remember(d,r.refresh){d?.let{Api.withPosition(it)}?:p.preview}
@@ -1112,7 +1161,7 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
                     ThroughButton(r,playable){r.refresh++}
                 }
                 if(!tv && TVRemote.link!=null && !playable.s("Id").startsWith("lp~"))Strip{
-                    Pill("电视播放"){TVRemote.send("play",playable.s("Id"),resumeTicks(playable));r.go(Page("remote","电视遥控"))}
+                    Pill("电视播放"){TVRemote.send("play",playable.s("Id"),resumeTicks(playable),playable.s("SeriesName").ifBlank{playable.s("Name")});r.go(Page("remote","电视遥控"))}
                 }
                 Hint(watchNote)
             }else {

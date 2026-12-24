@@ -5,6 +5,8 @@ use crate::{Chapter, Feature, LibraryUI, Variant};
 pub(super) struct Library {
     tracking: Value,
     track_req: usize,
+    #[cfg(windows)]
+    receipt: String,
     track_art: Arc<AtomicUsize>,
     search_art: Arc<AtomicUsize>,
     picker_art: Arc<AtomicUsize>,
@@ -195,6 +197,7 @@ fn render_tracking(ui: &WindowUI) {
     let ticket = bump(&gen);
     lib.set_protected(v["ShowSpoilers"] != true);
     lib.set_quiet(v["Quiet"] == true);
+    lib.set_system_alerts(v["System"] == true);
     lib.set_sort(num(&v, "Sort") as i32);
     lib.set_unread(num(&v, "Unread") as i32);
     let all = rows(&v, "Items");
@@ -345,6 +348,28 @@ fn render_tracking(ui: &WindowUI) {
 pub(super) fn sync(ui: &WindowUI, refresh: bool) {
     track(ui, if refresh { "auto" } else { "list" }, "", 0)
 }
+#[cfg(windows)]
+pub(super) fn scheduled(ui: &WindowUI) {
+    let l = ui.global::<LibraryUI>();
+    if l.get_system_alerts() && !l.get_quiet() && l.get_total() > 0 && !ui.get_playing() {
+        track(ui, "scheduled", "", 0);
+    }
+}
+
+#[cfg(windows)]
+fn notify(ui: &WindowUI, v: &Value, owner: i64) {
+    let token = text(&v["Alert"], "Token");
+    if token.is_empty() || state(|s| s.library.receipt == token) {
+        return;
+    }
+    if crate::notifications::post(ui, &text(&v["Alert"], "Text")) {
+        state(|s| s.library.receipt = token.clone());
+        thread::spawn(move || {
+            let _ = net::request(json!({"op":"follow","Kind":"ack","Text":token,"LoginID":owner}));
+        });
+    }
+}
+
 fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
     let l = ui.global::<LibraryUI>();
     if l.get_working() {
@@ -355,7 +380,7 @@ fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
         return;
     }
     let auto = op == "auto";
-    let edit = !matches!(op, "list" | "auto");
+    let edit = !matches!(op, "list" | "auto" | "scheduled");
     if edit {
         l.set_working(true)
     }
@@ -364,7 +389,7 @@ fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
         s.library.track_req
     });
     let op = op.to_owned();
-    let q = json!({"op":"follow","Kind":if auto{"refresh"}else{&op},"LoginID":owner,"ID":id,"Offset":offset,"Series":if op=="through"{state(|s|s.library.series.clone())}else{String::new()},"Save":op=="through","Refresh":op=="refresh"});
+    let q = json!({"op":"follow","Kind":if auto{"refresh"}else{&op},"LoginID":owner,"ID":id,"Offset":offset,"Series":if op=="through"{state(|s|s.library.series.clone())}else{String::new()},"Save":op=="through" || (op=="system" && !l.get_system_alerts()),"Refresh":op=="refresh"});
     let weak = ui.as_weak();
     thread::spawn(move || {
         if auto {
@@ -386,6 +411,8 @@ fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
             l.set_working(false);
             match res {
                 Ok(v) => {
+                    #[cfg(windows)]
+                    notify(&ui, &v, owner);
                     if l.get_page() != "search" {
                         l.set_note(text(&v, "Warning").into());
                     }
@@ -964,7 +991,9 @@ pub(super) fn init(ui: &WindowUI) {
                 l.set_filter(i);
                 render_tracking(&ui)
             }
-            "shield" | "quiet" | "read-all" | "sort" | "refresh" => track(&ui, &op, "", i),
+            "system" | "shield" | "quiet" | "read-all" | "sort" | "refresh" => {
+                track(&ui, &op, "", i)
+            }
             "pin" | "mute" | "read" => {
                 track(&ui, &op, &l.get_managed().key, 0);
                 l.set_modal("".into());

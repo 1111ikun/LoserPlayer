@@ -41,7 +41,7 @@ import kotlinx.coroutines.*
     var discoveryFailed by remember{mutableStateOf(false)}
     var standard by remember{mutableStateOf(false)}
     var visible by remember{mutableStateOf(true)}
-    val link=TVRemote.link
+    val link=TVRemote.link.takeUnless{login}
     fun loginCode(op:String,key:Json?)=json("Op" to "tv","Kind" to op,"ID" to key?.s("Code").orEmpty(),
         "Server" to address,"Password" to key?.s("Secret").orEmpty(),"LoginID" to owner,"Save" to save)
     fun lan(key:Json)=TVLink(key.s("ID"),owner,lan=true)
@@ -94,13 +94,13 @@ import kotlinx.coroutines.*
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)){
         if(link!=null){
             Heading(if(link.lan)"已连接局域网遥控" else "已开启 Emby 遥控")
-            Hint("本次连接最长两小时，退出账号会断开")
+            Hint(if(link.lan)"直连最长两小时，切换服务器或退出账号仍可遥控。用完请主动断开。" else "本次连接最长两小时，退出账号会断开")
             Pill("断开遥控"){TVRemote.close();r.back()}
             return@Column
         }
         if(!login)Strip{
             Pill("局域网直连",!standard){if(!busy)standard=false}
-            Pill("Emby 遥控",standard){if(!busy)standard=true}
+            if(owner>0)Pill("Emby 遥控",standard){if(!busy)standard=true}
         } else Heading("手机扫码登录电视")
         Notice(error)
         val grant=challenge
@@ -132,12 +132,12 @@ import kotlinx.coroutines.*
                     else "loserplayer://pair/lan?address="+Uri.encode(grant.s("Address"))+"&fp="+grant.s("Pin")
                 PairingCode(qr)
                 if(login)Heading(grant.s("Code"))
-                Hint(if(login)address else android.os.Build.MODEL+"  ·  同一局域网和账号  ·  "+seconds+" 秒")
+                Hint(if(login)address else android.os.Build.MODEL+"  ·  同一局域网即可  ·  "+seconds+" 秒")
                 if(discoveryFailed)Hint("无法广播设备，请直接扫码")
                 Hint("手机打开「我的 → 电视配对与遥控」"+if(login)"  ·  "+seconds+" 秒" else "")
             }else{
                 Text(if(login)pending+"   ·   "+grant.s("Code") else pending,color=Lime,fontSize=36.sp,letterSpacing=3.sp)
-                Hint(if(login)"确认是本人登录，并核对手机账号和配对码。" else "请核对手机上的六位数字，数字一致再允许遥控。")
+                Hint(if(login)"确认是本人登录，并核对手机账号和配对码。" else "仅允许可信设备，核对六位数字后再确认。切换或退出账号后仍可遥控。")
                 val focus=remember{FocusRequester()}
                 LaunchedEffect(grant){runCatching{focus.requestFocus()}}
                 Lead(if(busy)"正在确认…" else if(login)"确认登录" else "允许遥控",Modifier.focusRequester(focus)){
@@ -153,7 +153,7 @@ import kotlinx.coroutines.*
                                     val active=lan(grant)
                                     active.call("accept",value=pending)
                                     challenge=null
-                                    if(!visible || owner!=Api.login)active.call("leave")
+                                    if(!visible)active.call("leave")
                                     else{TVRemote.connect(active);r.back()}
                                 }
                             }catch(e:Exception){error=e.explain();if(!visible)discard(grant)}

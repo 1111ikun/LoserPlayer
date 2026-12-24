@@ -346,7 +346,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             val current=media.copy().put("Audio",trackOrdinal("AudioTracks",audio)).put("Subtitle",trackOrdinal("SubTracks",sub))
                 .put("SubDelay",subDelay).put("AudioDelay",audioDelay).put("Software",media.b("Software") || forceSoft)
             startedAt=now()
-            backend=Backend(this,view,aspect,caption,current,activeMpv,position,speed,paused,forceBase,blockedCodec).also{it.setPicture(picture)}
+            backend=Backend(this,view,aspect,caption,current,activeMpv,position,speed,paused,forceBase,blockedCodec).also{it.setPicture(picture);it.applyCaption(CaptionStyle.read(preferences))}
             loading=true;lastTick=now()
         }catch(e:Exception){recover(e.explain(),true)}
     }
@@ -461,6 +461,12 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         val before=b.loaded
         val oldLength=length
         b.tick()
+        if(b.missingCaption){
+            b.missingCaption=false
+            pickedSub=false
+            sub=-1
+            say("当前版本没有所选字幕，可在字幕菜单中重新选择")
+        }
         if(!b.loaded && rollback!=null && now-startedAt>18000 && b.error.isEmpty())b.error="等待首帧超时"
         if(b.error.isNotEmpty()){
             val reason=stats.s("Problem")
@@ -1049,11 +1055,16 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     "倍速"->items(listOf(.5f,.75f,1f,1.25f,1.5f,1.75f,2f,2.5f,3f)){f->
                         entry("$f 倍",speed==f){backend?.speed(f);speed=f;publishState();done()}
                     }
+                    "字幕样式"->{
+                        item{entry("返回字幕列表"){menu="字幕"}}
+                        item{CaptionControls{backend?.applyCaption(it)}}
+                    }
                     "字幕","音轨"->{
                         val text=menu=="字幕"
                         val tracks=media.list("Tracks").filter{it.s("Type").equals(if(text)"subtitle" else "audio",true)}
                         val inner=tracks.filter{!it.b("IsExternal")}
                         val actual=backend?.tracks(text).orEmpty()
+                        if(text)item{entry("字幕样式　›"){menu="字幕样式"}}
                         if(text)item{entry("关闭字幕",sub == -1){subRequest++;sub=-1;pickedSub=true;backend?.track(true,-1);done()}}
                         items(maxOf(inner.size,actual.size)){i->
                             val track=inner.getOrNull(i)
