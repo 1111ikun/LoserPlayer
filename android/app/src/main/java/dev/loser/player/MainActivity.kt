@@ -439,8 +439,10 @@ class MainActivity:ComponentActivity(){
     }
 }
 
-@Composable internal fun Poster(item:Json,wide:Boolean=false,hero:Boolean=false,modifier:Modifier=Modifier,fit:Boolean=false){
-    val request=remember(item,wide,hero,Api.login){Api.imageRequest(item,wide,hero)}
+@Composable internal fun Poster(item:Json,wide:Boolean=false,hero:Boolean=false,modifier:Modifier=Modifier,fit:Boolean=false,bannerThumb:Boolean=false){
+    val request=remember(item,wide,hero,bannerThumb,Api.login){
+        if(bannerThumb)HomeArtwork(item).thumbnail(Api.login) else Api.imageRequest(item,wide,hero)
+    }
     if(tv && !fit && !hero){
         TvPoster(request,item.s("Name"),modifier)
         return
@@ -448,14 +450,26 @@ class MainActivity:ComponentActivity(){
     // Lazy lists can reuse a whole card in one frame. Serve decoded images
     // synchronously so revisiting a row does not flash an empty placeholder.
     var bitmap by remember(request){mutableStateOf(request?.let{Api.cached(it)})}
+    var unavailable by remember(request){mutableStateOf(request==null)}
     if(bitmap==null && request!=null)LaunchedEffect(request){
         val loaded=runCatching{Api.poster(request)}.getOrNull()
         ensureActive()
         bitmap=loaded
+        unavailable=loaded==null
     }
     val picture=remember(bitmap){bitmap?.asImageBitmap()}
     if(picture!=null){
         Image(picture,item.s("Name"),modifier,contentScale=if(fit)ContentScale.Fit else ContentScale.Crop)
+    }else if(unavailable && !hero && !fit && !bannerThumb && item.s("Type") in listOf("Movie","Episode","Series","Season")){
+        val name=item.s("SeriesName").ifBlank{item.s("Name")}
+        val ink=coverTone(item.s("Id"))
+        Column(modifier.background(Brush.linearGradient(listOf(ink,Panel))).padding(horizontal=8.dp),
+            verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+            Icon(painterResource(R.drawable.film_placeholder),null,Modifier.size(if(wide)24.dp else 34.dp),tint=Color.White.copy(alpha=.34f))
+            Text(name,Modifier.padding(top=5.dp),maxLines=if(wide)1 else 3,overflow=TextOverflow.Ellipsis,
+                textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=13.sp,lineHeight=18.sp,
+                fontWeight=FontWeight.Bold,color=Color.White)
+        }
     }else Box(modifier.background(Panel),contentAlignment=Alignment.Center){
         Icon(if(item.s("Type")=="Person")Icons.Default.Person else Icons.Default.PlayArrow,null,Modifier.size(30.dp),tint=Gray.copy(alpha=.45f))
     }
@@ -673,7 +687,7 @@ class MainActivity:ComponentActivity(){
         TvHome(r,list,resume,libs,loading,error,resumeError,overlay){retry++}
         return
     }
-    val banners=remember(list){list.take(5)}
+    val banners=list
     LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(bottom=22.dp)){
         if(banners.isEmpty())item{HomeTools(r)}
         if(loading && list.isEmpty())item{Box(Modifier.padding(Inset)){CircularProgressIndicator()}}

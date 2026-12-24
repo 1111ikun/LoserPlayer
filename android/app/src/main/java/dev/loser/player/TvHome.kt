@@ -177,7 +177,7 @@ private class TvSection(library:Json){
 @Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,overlay:(Boolean)->Unit,retry:()->Unit){
     val sections=remember(libs.map{it.s("Id") to it.s("Name")}){libs.distinctBy{it.s("Id")}.take(14).map{TvSection(it)}}
     val state=rememberLazyListState(prefetchStrategy=remember{TvPrefetch()})
-    val banners=remember(latest){latest.take(5)}
+    val banners=latest
     val onOverlay by rememberUpdatedState(overlay)
     LaunchedEffect(state,banners.isNotEmpty(),error){
         snapshotFlow{banners.isNotEmpty() && error.isEmpty() && state.firstVisibleItemIndex==0 && state.firstVisibleItemScrollOffset<35}

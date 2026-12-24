@@ -44,8 +44,8 @@ internal fun Json.metadata():String=listOfNotNull(
     }
 ).joinToString("   ·   ")
 
-@Composable internal fun TitleArt(item:Json,center:Boolean=false,large:Boolean=false){
-    val request=remember(item,Api.login){Api.logoRequest(item)}
+@Composable internal fun TitleArt(item:Json,center:Boolean=false,large:Boolean=false,showLogo:Boolean=true){
+    val request=remember(item,Api.login,showLogo){if(showLogo)Api.logoRequest(item) else null}
     val bitmap=remember(request){mutableStateOf(request?.let{Api.cached(it)})}
     if(request!=null && bitmap.value==null)LaunchedEffect(request){
         val logo=runCatching{Api.poster(request)}.getOrNull()
@@ -75,7 +75,11 @@ internal fun backdropFade(portrait:Boolean) = listOf(
     .90f to Color(0xe60d0e11), .95f to Color(0xf90d0e11), .98f to Color(0xff0d0e11), 1f to Color(0xff0d0e11)
 )
 
-@Composable internal fun Backdrop(item:Json,portrait:Boolean,modifier:Modifier,episode:Json?=null,preview:Json?=null,home:Boolean=false){
+private val coverTones=listOf(Color(0xff33576a),Color(0xff455c46),Color(0xff5d4565),Color(0xff66513c))
+internal fun coverTone(id:String)=coverTones[(id.hashCode() ushr 1)%coverTones.size]
+
+@Composable internal fun Backdrop(item:Json,portrait:Boolean,modifier:Modifier,episode:Json?=null,
+    preview:Json?=null,home:Boolean=false,onMissing:(Json)->Unit={},onShape:(String,Boolean)->Unit={_,_->}){
     val fade=remember(portrait){Brush.verticalGradient(*backdropFade(portrait).toTypedArray())}
     val canvas=Bg
     Box(modifier.background(canvas).clipToBounds().drawWithContent{
@@ -89,16 +93,42 @@ internal fun backdropFade(portrait:Boolean) = listOf(
             val sources=remember(home,item,episode,preview,Api.login){
                 if(home)Api.bannerArt(item) else Api.episodeArt(requireNotNull(episode),preview)
             }
-            key(sources){
-                val image by produceState<android.graphics.Bitmap?>(null,sources){
-                    // A slow provider should never prevent an initial library preview.
-                    val small=if(home && sources.size>1)launch {
-                        delay(170)
-                        Api.landscape(listOf(sources[1].copy(offset=1)))?.let{if(value==null)value=it}
-                    } else null
-                    Api.landscape(sources)?.let{value=it;small?.cancel()}
+            key(sources,home){
+                val missing by rememberUpdatedState(onMissing)
+                val initial=remember{if(home)cachedBanner(sources) else null}
+                val image by produceState(initial,sources){
+                    if(home){
+                        if(!loadBanner(sources){value=it} && value==null){
+                            ensureActive()
+                            missing(item)
+                        }
+                    }else value=Api.landscape(sources)
                 }
-                image?.let{Image(it.asImageBitmap(),null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)}
+                val picture=image
+                if(home && picture!=null)LaunchedEffect(picture,item){
+                    onShape(item.s("Id"),picture.height>=picture.width)
+                }
+                when{
+                    picture==null && home->{
+                        // A library with no artwork still gets a readable, intentional title card.
+                        val tint=remember(item){coverTone(item.s("Id"))}
+                        Box(Modifier.matchParentSize().background(Brush.radialGradient(
+                            listOf(tint,Color(0xff181b25),canvas),radius=with(LocalDensity.current){480.dp.toPx()})))
+                        Icon(painterResource(R.drawable.film_placeholder),null,Modifier.align(if(portrait)Alignment.TopCenter else Alignment.CenterEnd)
+                            .padding(top=if(portrait)90.dp else 0.dp,end=if(portrait)0.dp else 110.dp)
+                            .size(if(portrait)92.dp else 164.dp),tint=Color.White.copy(alpha=.10f))
+                    }
+                    picture!=null && picture.height>=picture.width && !portrait->{
+                        val cover=picture.asImageBitmap()
+                        Image(cover,null,Modifier.matchParentSize(),alpha=.22f,contentScale=ContentScale.Crop)
+                        Image(cover,null,Modifier.align(Alignment.CenterEnd).padding(end=64.dp)
+                            .fillMaxHeight(.84f).aspectRatio(picture.width.toFloat()/picture.height)
+                            .clip(RoundedCornerShape(12.dp)),contentScale=ContentScale.Fit)
+                    }
+                    picture!=null->Image(picture.asImageBitmap(),null,Modifier.matchParentSize(),
+                        alignment=if(picture.height>picture.width)Alignment.BottomCenter else Alignment.Center,
+                        contentScale=ContentScale.Crop)
+                }
             }
         }
         if(!portrait)Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
@@ -145,25 +175,47 @@ private val glass=Color(0x55000000)
     }
 }
 
-@Composable internal fun HomeBanner(r:Router,items:List<Json>,resumeError:Boolean=false,homeScroll:LazyListState?=null){
+@Composable internal fun HomeBanner(r:Router,latest:List<Json>,resumeError:Boolean=false,homeScroll:LazyListState?=null){
+    val account=Api.login
+    val recent=remember(latest,account,r.refresh){latest.map(::HomeArtwork)}
+    var extra by remember(recent,account,r.refresh){mutableStateOf(emptyList<HomeArtwork>())}
+    var failed by remember(recent,account,r.refresh){mutableStateOf(emptySet<String>())}
+    val supplement=recent.count{it.rank<3 && it.id !in failed}<SlideCount
+    LaunchedEffect(recent,supplement,account,r.refresh){
+        if(!supplement || recent.isEmpty())return@LaunchedEffect
+        val rows=try{Api.call("browse","Kind" to "home-art","LoginID" to account).list("Items")}
+            catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
+        ensureActive()
+        if(account==Api.login)extra=rows.map(::HomeArtwork)
+    }
+    val items=remember(recent,extra,failed){carouselPicks(recent,extra,failed)}
     if(items.isEmpty())return
+    fun missing(item:Json){
+        if(account==Api.login && failed.size<SlideCount*2)failed=failed+HomeArtwork(item).id
+    }
     val phone=!tv && currentPad==PadLayout.Compact
     val big=tv || currentPad==PadLayout.Split
-    var index by rememberSaveable{mutableIntStateOf(0)}
-    val current=index%items.size
+    var selected by rememberSaveable(account){mutableStateOf("")}
+    val current=items.indexOfFirst{it.s("Id")==selected}.coerceAtLeast(0)
     val slide=items[current]
+    val portraitCovers=remember(account,latest){mutableStateMapOf<String,Boolean>()}
     var held by remember{mutableStateOf(false)}
     var manual by remember{mutableStateOf(false)}
-    fun move(delta:Int){manual=true;index=bannerIndex(current,delta,items.size)}
+    fun move(delta:Int){manual=true;selected=items[bannerIndex(current,delta,items.size)].s("Id")}
     val latestMove by rememberUpdatedState<(Int)->Unit>{move(it)}
     LaunchedEffect(items,current){
         if(items.size<2)return@LaunchedEffect
         delay(if(Api.tier<=2)650 else 260)
         val pos=bannerIndex(current,1,items.size)
-        Api.landscape(Api.bannerArt(items[pos]))
+        val next=items[pos]
+        val requests=Api.bannerArt(next)
+        if(!loadBanner(requests){} && cachedBanner(requests)==null){
+            ensureActive()
+            missing(next)
+        }
     }
     LaunchedEffect(items,current,held,manual){
-        if((!held || !manual) && items.size>1){delay(6500);index=bannerIndex(current,1,items.size)}
+        if((!held || !manual) && items.size>1){delay(6500);selected=items[bannerIndex(current,1,items.size)].s("Id")}
     }
     val input=LocalInputModeManager.current
     val focus=r.heroFocus
@@ -207,23 +259,24 @@ private val glass=Color(0x55000000)
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var saving by remember{mutableStateOf(false)}
-    val favs=remember(items){mutableStateMapOf<String,Boolean>()}
+    val favs=remember(account,latest){mutableStateMapOf<String,Boolean>()}
     val id=slide.s("Id")
     val favorite=favs[id]?:slide.obj("UserData").b("IsFavorite")
     val canPlay=slide.s("Type") in listOf("Movie","Video","Episode") && slide.n("LocalPositionTicks")==0L
     val label=if(!canPlay)"查看详情" else if(resumeTicks(slide)>0)"继续播放" else "立即播放"
     fun play(){if(!canPlay)r.open(slide) else startPlayback(context,slide,ticks=resumeTicks(slide),quick=true)}
     Box(Modifier.fillMaxWidth().heightIn(min=height).then(gestures)){
-        if(tv)Backdrop(slide,false,Modifier.matchParentSize(),home=true)
+        if(tv)Backdrop(slide,false,Modifier.matchParentSize(),home=true,onMissing=::missing)
         else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(320),label="backdrop"){
-            Backdrop(it,phone,Modifier.fillMaxSize(),home=true)
+            Backdrop(it,phone,Modifier.fillMaxSize(),home=true,onMissing=::missing,
+                onShape={key,isPoster->portraitCovers[key]=isPoster})
         }
         if(!tv)HomeTools(r)
         Column(Modifier.align(if(phone)Alignment.BottomCenter else Alignment.BottomStart)
             .fillMaxWidth(if(phone)1f else if(big).54f else .74f)
             .padding(start=Inset,end=if(phone)Inset else 6.dp,top=66.dp,bottom=if(phone)49.dp else 47.dp),
             horizontalAlignment=if(phone)Alignment.CenterHorizontally else Alignment.Start){
-            TitleArt(slide,phone,big)
+            TitleArt(slide,phone,big,showLogo=!phone || portraitCovers[id]!=true)
             val meta=slide.metadata()
             if(meta.isNotBlank())Text(meta,Modifier.padding(top=5.dp),fontSize=if(phone)12.sp else 13.sp,
                 color=Color(0xfff2f2f1),maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -279,7 +332,7 @@ private val glass=Color(0x55000000)
                     val pick=if(tv)Modifier.focusProperties{canFocus=false} else Modifier
                     Box(pick.width(if(selected)width*1.17f else width).aspectRatio(1.74f).clip(edge)
                         .border(if(selected)2.dp else 0.dp,if(selected)Color.White else Color.Transparent,edge).clickable{move(i-current)}){
-                        Poster(it,true,modifier=Modifier.matchParentSize())
+                        Poster(it,true,modifier=Modifier.matchParentSize(),bannerThumb=true)
                         if(!selected)Box(Modifier.matchParentSize().background(Color(0x53000000)))
                     }
                 }

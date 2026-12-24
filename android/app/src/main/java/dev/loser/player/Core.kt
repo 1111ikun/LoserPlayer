@@ -298,23 +298,7 @@ internal object Api {
         if(id.isBlank() || tag.isBlank())return null
         return ArtRequest(login,id,"Logo",tag,5,null)
     }
-    // Home banners belong to movies or series. An episode provider ID and
-    // still belong only to its detail page and must not enter this list.
-    fun bannerArt(item:Json):List<ArtRequest>{
-        val child=item.s("Type") in listOf("Episode","Season")
-        val id=item.s(if(child)"SeriesId" else "Id")
-        if(id.isBlank())return emptyList()
-        val kind=if(child || item.s("Type")=="Series")"TMDBSeries" else "TMDBMovie"
-        val tmdb=if(child)"" else item.obj("ProviderIds").s("Tmdb")
-        val tag=when{
-            !child->item.optJSONArray("BackdropImageTags")?.optString(0).orEmpty()
-            item.s("ParentBackdropItemId")==id->item.optJSONArray("ParentBackdropImageTags")?.optString(0).orEmpty()
-            else->""
-        }
-        return listOf(ArtRequest(login,id,kind,tmdb,7,null),
-            ArtRequest(login,id,"Backdrop",tag,7,null),ArtRequest(login,id,"Backdrop",tag,2,null),
-            ArtRequest(login,id,"Thumb",if(child)"" else item.obj("ImageTags").s("Thumb"),2,null))
-    }
+    fun bannerArt(item:Json)=HomeArtwork(item).requests(login)
     suspend fun landscape(requests:List<ArtRequest>):Bitmap? {
         for(request in requests){
             currentCoroutineContext().ensureActive()
@@ -361,7 +345,14 @@ internal object Api {
         }
         if(id.isEmpty()) return null
         val offset=if(hero)2 else if(wide)1 else if(item.s("Type")=="Person")4 else 0
-        val alt=if(!folder)null else when{
+        val alt=if(!folder)when{
+            hero || wide || item.s("Type") !in listOf("Movie","Series","Episode","Season")->null
+            kind=="Primary" && item.s("SeriesId").isNotBlank() && id!=item.s("SeriesId")->
+                Triple(item.s("SeriesId"),"Primary",item.s("SeriesPrimaryImageTag"))
+            thumb.isNotBlank()->Triple(own,"Thumb",thumb)
+            back.isNotBlank()->Triple(if(item.optJSONArray("BackdropImageTags")?.optString(0).isNullOrEmpty())item.s("ParentBackdropItemId").ifBlank{own} else own,"Backdrop",back)
+            else->null
+        } else when{
             kind!="Thumb" && thumb.isNotEmpty()->Triple(own,"Thumb",thumb)
             kind!="Backdrop" && back.isNotEmpty()->Triple(own,"Backdrop",back)
             kind!="Primary"->Triple(primaryId,"Primary",primary)

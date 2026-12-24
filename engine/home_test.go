@@ -262,3 +262,33 @@ func TestReverseSeasonPagination(t *testing.T) {
 		})
 	}
 }
+
+func TestHomeArtOnlyRequestsTitlesAndCachesSupplement(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		q := r.URL.Query()
+		if r.URL.Path != "/emby/Users/user/Items" || q.Get("ImageTypes") != "Backdrop" || q.Get("IncludeItemTypes") != "Movie,Series" || q.Get("Recursive") != "true" || q.Get("Limit") != "16" || r.Header.Get("X-Emby-Token") != "local" {
+			t.Error("unexpected supplemental request", r.URL)
+		}
+		// Nonstandard servers may ignore the filter, return an array and omit image tags.
+		fmt.Fprint(w, `[{"Id":"episode","Type":"Episode","BackdropImageTags":["still"]},{"Type":"Movie","Id":"empty"},{"Id":"m","Type":"Movie","ImageTags":{"Primary":"poster"}},{"Id":"s","Type":"Series","BackdropImageTags":["wide"],"MediaSources":[{"Id":"private"}]}]`)
+	}))
+	defer server.Close()
+	c, _ := newClient(server.URL)
+	defer c.cancel()
+	c.user, c.token = "user", "local"
+	for range 2 {
+		got, err := c.page(command{Kind: "home-art"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := got.(*itemPage)
+		if len(p.Items) != 2 || p.TotalRecordCount != 2 || p.Items[0].Id != "m" || p.Items[1].Id != "s" || p.Items[1].MediaSources != nil {
+			t.Fatalf("unexpected titles %+v", p.Items)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("queries = %d", calls.Load())
+	}
+}

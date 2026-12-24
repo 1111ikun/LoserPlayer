@@ -132,6 +132,18 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 		// of movies. Do not cap a large server at 24 libraries.
 		path = c.path() + "/Views"
 		args = url.Values{}
+	case "home-art":
+		// Android requests this small metadata-only page when the recent
+		// items cannot fill the carousel. Keep it separate from /Latest and
+		// its offline snapshot. Some servers ignore ImageTypes or Limit.
+		args.Set("Recursive", "true")
+		args.Set("IncludeItemTypes", "Movie,Series")
+		args.Set("ImageTypes", "Backdrop")
+		args.Set("Fields", "Genres,ProductionYear,RunTimeTicks,UserData,ProviderIds")
+		args.Set("SortBy", "DateCreated")
+		args.Set("SortOrder", "Descending")
+		args.Set("EnableTotalRecordCount", "false")
+		args.Set("Limit", "16")
 	case "latest", "shelf":
 		path += "/Latest"
 		if q.Kind == "shelf" {
@@ -257,6 +269,20 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 			start = min(max(0, q.Offset), len(page.Items))
 		}
 		page.Items = page.Items[start:min(start+24, len(page.Items))]
+	}
+	if q.Kind == "home-art" {
+		rows := page.Items[:0]
+		for _, it := range page.Items {
+			if it.Id == "" || (it.Type != "Movie" && it.Type != "Series") ||
+				(len(it.BackdropImageTags) == 0 && it.ImageTags["Thumb"] == "" && it.ImageTags["Primary"] == "" && it.PrimaryImageTag == "") {
+				continue
+			}
+			rows = append(rows, it)
+			if len(rows) == 16 {
+				break
+			}
+		}
+		page.Items, page.TotalRecordCount = rows, len(rows)
 	}
 	if q.Kind == "latest" || q.Kind == "shelf" {
 		// Emby may return an array of episodes; preserve ordering and open
