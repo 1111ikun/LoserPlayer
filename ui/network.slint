@@ -180,20 +180,20 @@ export component NetworkDialog inherits Rectangle {
         if NetworkUI.tab==1: SourceTab{x:28px;y:146px;width:parent.width - 56px;height:332px;}
         if NetworkUI.tab==2: EdgeTab{x:28px;y:146px;width:parent.width - 56px;height:332px;}
         if NetworkUI.tab==4: Rectangle{x:28px;y:146px;width:parent.width - 56px;height:332px;
-            Label{height:32px;text:"高清轮播横图";font-size:19px;font-weight:700;color:Look.text;}
+            Label{x:0;y:0;height:32px;text:"高清轮播横图";font-size:19px;font-weight:700;color:Look.text;}
             Label{y:40px;height:32px;text:NetworkUI.tmdb-enabled?"已启用 TMDB，无法获取时自动使用媒体服务器横图。":"当前使用媒体服务器原图。配置后优先从 TMDB 获取电影或整部剧的横图。";}
-            Field{y:90px;height:44px;width:parent.width;secret:true;value<=>NetworkUI.tmdb;placeholder:"TMDB API Read Access Token 或 API Key";}
-            Action{y:149px;width:130px;strong:true;label:"保存并启用";enabled:!NetworkUI.busy && NetworkUI.tmdb!="";tapped=>{NetworkUI.action("tmdb",0);}}
+            Field{x:0;y:90px;height:44px;width:parent.width;enabled:!NetworkUI.busy;secret:true;value<=>NetworkUI.tmdb;placeholder:"TMDB API Read Access Token 或 API Key";}
+            Action{x:0;y:149px;width:130px;strong:true;label:"保存并启用";enabled:!NetworkUI.busy && NetworkUI.tmdb!="";tapped=>{NetworkUI.action("tmdb",0);}}
             if NetworkUI.tmdb-enabled:Action{x:146px;y:149px;width:145px;label:"移除并关闭";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("tmdb-clear",0);}}
             Label{y:201px;height:38px;text:"凭据仅在本机加密保存，按服务器独立设置。启用后将向 TMDB 请求影片或剧集 ID 对应的图片。";}
-            Image{y:267px;width:92px;height:15px;source:@image-url("tmdb.png");image-fit:contain;}
+            Image{x:0;y:267px;width:92px;height:15px;source:@image-url("tmdb.png");image-fit:contain;}
             Label{x:108px;y:259px;height:31px;width:parent.width - 108px;font-size:13px;text:"This product uses the TMDB API but is not endorsed or certified by TMDB.";}
         }
         if NetworkUI.tab==3: NodePicker{x:28px;y:83px;width:parent.width - 56px;height:418px;}
         Rectangle{y:498px;height:1px;background:Look.button;}
         Label{x:28px;y:510px;width:535px;height:59px;wrap:word-wrap;color:NetworkUI.error?Look.warning:Look.accent;
-            text:NetworkUI.status!=""?NetworkUI.status:NetworkUI.tab==1?"订阅和节点单独保存，选中的线路需点击保存才能生效。":NetworkUI.tab<0?"":"代理只在播放器内生效。系统已有的 VPN 或 TUN 仍可能接管连接。";}
-        Action{x:parent.width - 254px;y:520px;width:104px;height:42px;label:NetworkUI.busy?(NetworkUI.tab==2?"停止测速":"取消操作"):"关闭";tapped=>{NetworkUI.action(NetworkUI.busy?"cancel":"close",0);}}
+            text:NetworkUI.status!=""?NetworkUI.status:NetworkUI.tab==4?"仅影响首页轮播。详情页仍显示所选剧集自己的横图。":NetworkUI.tab==1?"订阅和节点单独保存，选中的线路需点击保存才能生效。":NetworkUI.tab<0?"":"代理只在播放器内生效。系统已有的 VPN 或 TUN 仍可能接管连接。";}
+        Action{x:parent.width - (NetworkUI.tab==4?132px:254px);y:520px;width:104px;height:42px;label:NetworkUI.busy?(NetworkUI.tab==2?"停止测速":"取消操作"):"关闭";tapped=>{NetworkUI.action(NetworkUI.busy?"cancel":"close",0);}}
         if NetworkUI.tab>=0 && NetworkUI.tab<3: Action{x:parent.width - 139px;y:520px;width:111px;height:42px;label:"保存线路";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("apply",0);}}
     }
 }
