@@ -117,6 +117,7 @@ struct NetworkPage:View {
     @State private var rules:Record = [:]
     @State private var address = ""
     @State private var link = ""
+    @State private var tmdb = ""
     @State private var via = ""
     @State private var status = ""
     @State private var job:Int64 = 0
@@ -137,6 +138,15 @@ struct NetworkPage:View {
                     Text("线路仅在播放器内生效。关闭跨域限制后，播放地址与页面同域也可使用不同线路。").font(.footnote)
                 }
                 speedSection
+                Section("首页横图") {
+                    Text(data.flag("TMDBEnabled") ? "已启用 TMDB，无法获取时使用服务器横图。" : "默认使用媒体服务器原图。启用后将向 TMDB 请求对应影片或剧集 ID 的横图。").font(.footnote)
+                    SecureField("TMDB API Read Access Token 或 API Key",text:$tmdb)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("保存并启用") { run("tmdb") }.disabled(tmdb.isEmpty)
+                    if data.flag("TMDBEnabled") { Button("移除并关闭") { run("tmdb-clear") } }
+                    Image("TMDB").resizable().scaledToFit().frame(width:84)
+                    Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.caption)
+                }
                 Section("订阅与节点") {
                     TextField("订阅地址或单个节点链接",text:$link).autocorrectionDisabled().textInputAutocapitalization(.never)
                     Picker("更新线路",selection:$via) {
@@ -223,7 +233,7 @@ struct NetworkPage:View {
         var config = next ?? rules
         if video && kind=="edges" { config["VideoOrigin"] = address; config["VideoIP"] = "" }
         let request:Record = ["Server":server,"Kind":kind,"Key":ticket,"ID":id,"Rules":config,"Via":via,
-                              "Password": kind=="feed" || kind=="node" ? link.trimmingCharacters(in:.whitespacesAndNewlines) : "",
+                              "Password": kind=="tmdb" ? tmdb : (kind=="feed" || kind=="node" ? link.trimmingCharacters(in:.whitespacesAndNewlines) : ""),
                               "Source":video ? "video" : "page"]
         status = ""
         Task {
@@ -236,6 +246,7 @@ struct NetworkPage:View {
                 data = response
                 rules = data.object("Rules")
                 address = [rules.text("VideoOrigin"),data.text("Last"),data.text("Origin")].first { !$0.isEmpty } ?? ""
+                if kind=="tmdb" || kind=="tmdb-clear" { tmdb = ""; Engine.images.removeAllObjects() }
                 if kind=="feed" || kind=="node" { link = "" }
                 if kind=="remove" { checks = []; via = "" }
                 results = []

@@ -5,7 +5,7 @@ export { HistoryUI, WatchRow, NodeRow }
 import { Look, Label, Action, Field, Round } from "common.slint";
 import { NetworkDialog, NetworkUI, ProxyLabel, EdgeRow } from "network.slint";
 export { NetworkUI, ProxyLabel, EdgeRow }
-import { CheckBox, ComboBox, ScrollView, Palette } from "std-widgets.slint";
+import { CheckBox, ComboBox, ScrollView, ListView, Palette } from "std-widgets.slint";
 import "wqy-zenhei.ttc";
 
 export struct Profile { id:string, server:string, name:string, user:string }
@@ -42,14 +42,31 @@ component NavItem inherits Rectangle {
         background:root.on-art ? Look.neon : Look.accent;animate width {duration:130ms;}}
     tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.hit();}}
 }
-component ThemeOptions inherits Rectangle {
-    in property<int> selected;
+component TrackPicker inherits Rectangle {
+    in property<image> icon;
+    in property<string> label;
+    in property<[string]> options;
+    in-out property<int> current;
+    in property<bool> enabled:true;
     callback choose(int);
-    height:46px;background:Look.inset;border-radius:23px;
-    for title[i] in ["跟随系统","浅色","深色"]: Action{
-        x:4px+i*self.width;y:4px;height:38px;width:(parent.width - 8px)/3;
-        label:title;active:root.selected==i;border-radius:19px;
-        tapped=>{root.choose(i);}
+    border-radius:10px;background:pick.has-hover ? #393b40e0 : #222428dc;
+    border-width:1px;border-color:pick.has-hover ? #ffffff55 : #ffffff1a;
+    Image{x:12px;width:17px;height:17px;colorize:#dddddf;source:root.icon;}
+    Label{x:37px;width:34px;color:#c9cacf;font-size:13px;text:root.label;}
+    Label{x:71px;width:parent.width - 100px;text:root.options[root.current];color:white;font-weight:600;font-size:13px;}
+    Image{x:parent.width - 23px;source:@image-url("next.svg");width:13px;height:13px;colorize:#dfdfe2;transform-rotation:90deg;}
+    pick:=TouchArea{enabled:root.enabled && root.options.length>0;mouse-cursor:pointer;clicked=>{choices.show();}}
+    choices:=PopupWindow{
+        x:0;y:root.height+5px;width:max(252px,root.width);height:min(214px,root.options.length*39px+12px);
+        Rectangle{border-radius:10px;border-width:1px;border-color:Look.edge;background:Look.panel;}
+        ListView{x:5px;y:6px;width:parent.width - 10px;height:parent.height - 12px;
+            for opt[i] in root.options: Rectangle {
+                height:39px;width:100%;border-radius:7px;
+                background:i==root.current ? Look.selected : row.has-hover?Look.hover:Look.panel;
+                Label{x:12px;width:parent.width - 20px;text:opt;color:i==root.current?Look.neon:white;}
+                row:=TouchArea{mouse-cursor:pointer;clicked=>{root.current=i;choices.close();root.choose(i);}}
+            }
+        }
     }
 }
 component Tile inherits Rectangle {
@@ -191,17 +208,11 @@ component SynopsisDialog inherits Rectangle {
 export component WindowUI inherits Window {
     in property<string> ui-font: "WenQuanYi Zen Hei";
     default-font-family: root.ui-font;
-    in property<int> appearance;
-    in property<string> appearance-note;
-    out property<bool> night:Look.night;
-    callback refresh-frame();
-    callback choose-appearance(int);
-    function sync-appearance(){
-        Palette.color-scheme=root.appearance==2 ? ColorScheme.dark : root.appearance==1 ? ColorScheme.light : ColorScheme.unknown;
-    }
-    init => { root.sync-appearance(); }
-    changed appearance => {root.sync-appearance();}
-    changed night => {root.refresh-frame();}
+    init => { Palette.color-scheme=ColorScheme.dark; }
+    in property<bool> series-tracks;
+    in property<string> quality;
+    private property<bool> detail-open:root.drawer && root.can-play;
+    private property<bool> has-tracks:!root.detail-preview && (!root.is-series || root.series-tracks);
     in property<image> title-art;
     in property<image> detail-logo;
     in property<[image]> thumbs;
@@ -213,7 +224,7 @@ export component WindowUI inherits Window {
     callback pick-library(int);
     private property<bool> library:root.tab=="library" && root.libraries.length>0;
     private property<bool> menu-open:false;
-    private property<bool> over-art:root.home && !root.scrolled && root.banner>0px;
+    private property<bool> over-art:root.detail-open ? root.detail-scroll > -24px : root.home && !root.scrolled && root.banner>0px;
     changed logged => {root.menu-open=false;if root.logged {keys.focus();}}
 
     title:"Loser Player";
@@ -300,6 +311,8 @@ export component WindowUI inherits Window {
     in property<image> frame-b;
     in-out property<bool> drawer;
     in property<bool> detail-preview;
+    in property<bool> switching-episode;
+    private property<bool> tall-header:root.has-tracks || (root.detail-preview && root.switching-episode);
     in-out property<bool> queued-play;
     callback close-detail();
     callback queue-start();
@@ -421,8 +434,7 @@ export component WindowUI inherits Window {
             Label { x:40px; y:506px; height:22px; text:"原画播放    ·    多音轨    ·    多字幕";font-size:12px;color:#dce2df; }
         }
         form := Rectangle {
-            x:529px; width:352px;
-            ThemeOptions{y:16px;width:100%;selected:root.appearance;choose(i)=>{root.choose-appearance(i);}}
+            x:529px; y:-25px; width:352px;
             Text { x:0; y:85px; height:42px; text:"登录你的媒体库"; color:Look.text; font-size:27px; font-weight:800; }
             Label {y:146px; height:22px; text:"服务器地址";}
             addr := Field { y:175px; value <=> root.server;placeholder:"输入完整地址，包含 http:// 或 https://";submit => {name.focus();}}
@@ -590,44 +602,6 @@ export component WindowUI inherits Window {
             }
         }
 
-        toolbar:=Rectangle{x:0;y:0;width:100%;height:73px;background:root.over-art ? transparent : Look.canvas;
-            Brand{x:root.left-pad;y:17px;width:152px;on-art:root.over-art;}
-            HorizontalLayout{x:root.left-pad+171px;y:16px;spacing:3px;width:self.preferred-width;height:43px;
-                NavItem{name:"首页";on-art:root.over-art;active:root.home;hit=>{root.nav("latest");}}
-                NavItem{name:"媒体库";on-art:root.over-art;active:root.tab=="views" || root.tab=="library" || root.tab=="series" || root.tab=="season";hit=>{root.nav("views");}}
-                NavItem{name:"收藏";on-art:root.over-art;active:root.tab=="favorites";hit=>{root.nav("favorites");}}
-                NavItem{name:"历史";on-art:root.over-art;active:root.tab=="resume";hit=>{root.nav("resume");}}
-                NavItem{name:"播放统计";width:86px;on-art:root.over-art;hit=>{HistoryUI.load(0);}}
-            }
-            Rectangle{x:parent.width - self.width - root.right-pad - 137px;width:min(247px,root.width - 811px);height:38px;
-                Field{value<=>root.query;placeholder:"搜索影视";right-inset:30px;width:100%;height:100%;border-radius:19px;submit=>{root.nav("search");}}
-                Rectangle{x:parent.width - 40px;width:38px;height:38px;
-                    Image{source:@image-url("search.svg");width:18px;height:18px;colorize:look.has-hover ? Look.accent : Look.muted;}
-                    look:=TouchArea{mouse-cursor:pointer;clicked=>{root.nav("search");}}
-                }
-            }
-            Round{x:parent.width - root.right-pad - 119px;on-art:root.over-art;enabled:root.can-play;icon:@image-url("signal.svg");hit=>{root.drawer=true;}}
-            Round{x:parent.width - root.right-pad - 77px;on-art:root.over-art;icon:@image-url("settings.svg");hit=>{root.menu-open=true;keys.focus();}}
-            Round{x:parent.width - root.right-pad - 34px;on-art:root.over-art;enabled:!root.playing;icon:@image-url("person.svg");hit=>{root.manage("accounts",-1);}}
-        }
-        if root.menu-open: Rectangle {
-            TouchArea{clicked=>{root.menu-open=false;}}
-            Rectangle{x:parent.width - self.width - root.right-pad;y:64px;width:302px;height:392px;border-radius:18px;
-                background:Look.panel;border-width:1px;border-color:Look.edge;
-                drop-shadow-blur:22px;drop-shadow-color:#0000004a;drop-shadow-offset-y:8px;
-                TouchArea{}
-                VerticalLayout{padding:18px;spacing:8px;
-                    Label{text:"外观";height:26px;color:Look.text;font-size:17px;font-weight:700;}
-                    ThemeOptions{selected:root.appearance;choose(i)=>{root.choose-appearance(i);}}
-                    Label{text:root.appearance-note!="" ? root.appearance-note : root.account;height:25px;}
-                    Action{height:39px;label:"播放设置";tapped=>{root.menu-open=false;root.configure("open");}}
-                    Action{height:39px;label:"网络与代理";enabled:!root.playing;tapped=>{root.menu-open=false;NetworkUI.action("open",-1);}}
-                    Action{height:39px;label:"检查更新";enabled:!root.playing;tapped=>{root.menu-open=false;UpdateUI.action("open");}}
-                    Action{height:39px;label:"服务器与账号";enabled:!root.playing;tapped=>{root.menu-open=false;root.manage("accounts",-1);}}
-                    Action{height:39px;label:"退出登录";enabled:!root.playing;tapped=>{root.menu-open=false;root.logout();}}
-                }
-            }
-        }
         if !root.drawer && root.status!="" && (!root.has-run || root.busy || !root.can-play): Rectangle {
             x:root.left-pad;y:parent.height - 58px;height:38px;width:min(parent.width - self.x - 30px,530px);
             background:Look.panel;border-radius:8px;
@@ -640,96 +614,119 @@ export component WindowUI inherits Window {
                 content-width:self.visible-width;content-y<=>root.detail-scroll;
                 content-height:max(self.visible-height,stack.y+stack.height+48px);
                 header:=Rectangle{
-                    x:0;y:0;width:parent.width;height:root.is-series ? 477px : 536px;clip:true;
-                    background:#111215;
-                    Image{width:100%;height:100%;source:root.backdrop;image-fit:cover;}
-                    Rectangle{background:@linear-gradient(90deg,#080a0df5,#0d1014b9 47%,#0d101427);}
-                    Rectangle{background:@linear-gradient(180deg,#090a0d33,#09090b3b 52%,#0d0e11e8 90%,Look.canvas 100%);}
-                    Round{x:parent.width * 0.04;y:20px;width:40px;height:40px;on-art:true;icon:@image-url("prev.svg");hit=>{root.close-detail();}}
-                    Label{x:parent.width * 0.04 + 55px;y:26px;height:27px;text:"返回";color:white;}
-                    Rectangle{x:parent.width*0.04;y:67px;width:min(884px,parent.width*0.76);height:442px;
-                        if root.detail-logo.width>0: Image{x:0;y:0;width:342px;height:70px;source:root.detail-logo;image-fit:contain;horizontal-alignment:left;}
-                        Label{y:root.detail-logo.width>0 ? 76px : 0px;height:root.detail-logo.width>0 ? 29px : 53px;color:white;font-size:root.detail-logo.width>0 ? 22px : 36px;font-weight:800;text:root.selection;}
-                        if root.detail-logo.width==0: Label{y:54px;height:23px;color:#e0e1e2;font-size:15px;text:root.original;}
-                        Label{y:root.detail-logo.width>0 ? 104px : 83px;height:23px;color:#f4f4f5;font-size:15px;text:(root.media.score!=""?"★  "+root.media.score+"     ·     ":"")+root.media.facts;}
-                        if root.detail-preview: HorizontalLayout{x:0;y:139px;height:43px;spacing:16px;
+                    x:0;y:0;width:parent.width;height:root.tall-header ? min(610px,max(484px,root.height*0.62)) : min(558px,max(432px,root.height*0.56));clip:true;
+                    background:Look.canvas;
+                    if root.backdrop.width>0:Image{width:100%;height:100%;source:root.backdrop;image-fit:cover;vertical-alignment:center;}
+                    Rectangle{background:@linear-gradient(90deg,#090b0efc 0%,#090b0edb 31%,#090b0e63 57%,#090b0e09 96%);}
+                    Rectangle{background:@linear-gradient(180deg,#080a0c6b,#0d0e1105 52%,#0d0e118a 77%,Look.canvas 100%);}
+                    Rectangle{x:root.left-pad;y:74px;width:82px;height:36px;
+                        Image{x:0;width:15px;height:15px;source:@image-url("prev.svg");colorize:back-hit.has-hover?Look.neon:white;}
+                        Label{x:23px;text:"返回";font-size:14px;color:back-hit.has-hover?Look.neon:white;}
+                        back-hit:=TouchArea{mouse-cursor:pointer;clicked=>{root.close-detail();}}
+                    }
+                    above:=Rectangle{x:root.left-pad;y:header.height - self.height - 29px;width:parent.width*0.90;height:root.tall-header ? 350px : 294px;
+                        if root.detail-logo.width>0: Image{x:0;y:0;width:min(420px,root.width*0.37);height:85px;source:root.detail-logo;image-fit:contain;horizontal-alignment:left;}
+                        if root.detail-logo.width==0: Label{x:0;y:13px; width:min(760px,root.width*0.62);height:76px;color:white;font-size:43px;font-weight:800;text:root.selection;}
+                        HorizontalLayout{x:0;y:98px;height:36px;width:min(parent.width,root.width*0.78);spacing:15px;
+                            if root.detail-logo.width>0 || root.original!="":Text{text:root.detail-logo.width>0 ? root.selection : root.original;
+                                color:root.detail-logo.width>0 ? white:Look.muted;font-weight:700;font-size:root.detail-logo.width>0 ? 23px : 16px;
+                                overflow:elide;max-width:root.width*0.31;vertical-alignment:center;}
+                            if root.media.score!="":Text{text:"★  "+root.media.score;color:#ffcf64;font-size:15px;vertical-alignment:center;font-weight:700;}
+                            Text{text:root.media.facts;color:#f3f3f4;vertical-alignment:center;font-size:15px;max-width:root.width*0.34;overflow:elide;}
+                            if root.quality!="":Rectangle{width:quality-text.preferred-width+14px;height:23px;border-radius:5px;border-width:1px;border-color:#ffffff78;background:#08090b52;
+                                quality-text:=Text{font-size:12px;color:white;text:root.quality;}}
+                            Rectangle{horizontal-stretch:1;}
+                        }
+                        if root.description!="":Rectangle{x:0;y:146px;width:min(660px,root.width*0.51);height:54px;
+                            Text{width:100%;height:100%;wrap:word-wrap;overflow:elide;vertical-alignment:top;font-size:16px;color:syn-tap.has-hover?white:#dedee2;text:root.media.copy;}
+                            syn-tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.dialog="synopsis";}}
+                        }
+                        if root.detail-preview: HorizontalLayout{x:0;y:217px;height:45px;spacing:16px;
                             if !root.is-series && root.busy: Action{on-art:true;width:146px;strong:true;enabled:!root.queued-play;label:root.queued-play?"准备播放…":root.progress>0?"继续播放":"立即播放";tapped=>{root.queue-start();root.queued-play=true;}}
-                            Label{width:min(440px,root.width * 0.38);text:!root.busy?root.status:root.is-series?"正在获取剧集…":"正在获取版本、音轨和字幕…";color:Look.neon;}
+                            Label{width:min(440px,root.width * 0.46);text:!root.busy?root.status:root.is-series?"正在获取剧集…":"正在获取版本、音轨和字幕…";color:Look.neon;}
                         }
-                        if !root.is-series && !root.detail-preview: HorizontalLayout{
-                            x:0;y:132px;width:min(parent.width,920px);height:65px;spacing:14px;
-                            Rectangle {horizontal-stretch:3; Label{y:0;height:19px;text:"播放版本";color:white;}
-                                ComboBox{y:25px;width:100%;height:36px;model:root.versions;enabled:!root.playing;current-index<=>root.version-idx;selected(v)=>{root.select-version(self.current-index);}}}
-                            Rectangle {horizontal-stretch:2;Label{y:0;height:19px;text:"音轨";color:white;}
-                                ComboBox{y:25px;width:100%;height:36px;model:root.languages;current-index<=>root.audio-idx;selected(v)=>{root.choose-track(false,self.current-index);}}}
-                            Rectangle {horizontal-stretch:2;Label{y:0;height:19px;text:"字幕";color:white;}
-                                ComboBox{y:25px;width:100%;height:36px;model:root.subtitles;current-index<=>root.sub-idx;selected(v)=>{root.choose-track(true,self.current-index);}}}
+                        if root.has-tracks:HorizontalLayout{x:0;y:283px;width:min(640px,root.width*0.60);height:39px;spacing:11px;
+                            TrackPicker{label:"版本";horizontal-stretch:4;enabled:!root.playing;icon:@image-url("film.svg");options:root.versions;current<=>root.version-idx;choose(i)=>{root.select-version(i);}}
+                            TrackPicker{label:"音轨";horizontal-stretch:3;icon:@image-url("wave.svg");options:root.languages;current<=>root.audio-idx;choose(i)=>{root.choose-track(false,i);}}
+                            TrackPicker{label:"字幕";horizontal-stretch:3;icon:@image-url("captions.svg");options:root.subtitles;current<=>root.sub-idx;choose(i)=>{root.choose-track(true,i);}}
                         }
-                        if !root.detail-preview: HorizontalLayout{x:0;y:root.is-series?140px:210px;height:43px;spacing:12px;
-                            if root.is-series: Action{on-art:true;width:192px;strong:true;enabled:!root.busy && root.episode-label!="";
-                                label:root.episode-loading?"正在加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label;
-                                tapped=>{root.open-episode(-1,true);}}
-                            if !root.is-series && !root.playing && root.local-resume!="": Action{on-art:true;
-                                width:143px;enabled:!root.busy;label:"本机 "+root.local-resume;tapped=>{root.local-play();}}
-                            if !root.is-series && !root.playing: Action{on-art:true;width:166px;strong:true;enabled:!root.busy;label:root.resume==""?"立即播放":(root.local-resume==""?"继续播放  ":"服务器  ")+root.resume;tapped=>{root.play(root.resume!="");}}
-                            if !root.is-series && !root.playing && root.resume!="": Action{on-art:true;width:108px;enabled:!root.busy;label:"从头播放";tapped=>{root.play(false);}}
+                        if !root.is-series && !root.detail-preview: Label{y:330px;height:21px;width:620px;text:(root.timeline!=""?root.timeline+"     ·     ":"")+root.summary;color:Look.muted;font-size:13px;}
+                        if !root.is-series && !root.detail-preview && root.progress>0:Rectangle{x:0;y:355px;width:min(root.width*0.42,525px);height:3px;background:#ffffff44;
+                            Rectangle{x:0;width:parent.width*root.progress;height:100%;background:Look.neon;}}
+                        if !root.detail-preview: HorizontalLayout{x:0;y:215px;height:46px;spacing:12px;
+                            if !root.is-series && !root.playing && root.local-resume!="": Action{on-art:true;width:140px;label:"本机 "+root.local-resume;tapped=>{root.local-play();}}
+                            if !root.playing:Rectangle{width:root.is-series?209px:root.resume==""?158px:208px;height:46px;border-radius:23px;
+                                property<bool> ready:!root.busy && (!root.is-series || root.episode-label!="");
+                                background:go.has-hover?#d7ff93:Look.neon;opacity:ready?1:0.62;
+                                Image{x:21px;width:18px;height:18px;source:@image-url("play.svg");}
+                                Label{x:45px;width:parent.width - 58px;color:Look.carbon;font-size:15px;font-weight:750;horizontal-alignment:center;
+                                    text:root.is-series ? (root.episode-loading?"加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label) : root.resume==""?"立即播放":(root.local-resume==""?"继续播放    ":"服务器    ")+root.resume;}
+                                go:=TouchArea{enabled:parent.ready;mouse-cursor:pointer;clicked=>{if root.is-series{root.open-episode(-1,true);}else{root.play(root.resume!="");}}}
+                            }
+                            if !root.playing && (root.is-series || root.resume!=""):Round{width:46px;height:46px;icon:@image-url("restart.svg");hint:"从头播放";enabled:!root.busy && (!root.is-series || root.series-tracks);hit=>{if root.is-series {root.open-episode(-2,true);}else{root.play(false);}}}
                             if root.playing: Action{on-art:true;width:94px;label:"后退 "+root.jump-seconds+" 秒";tapped=>{root.control("rew");}}
                             if root.playing: Action{on-art:true;width:96px;label:root.paused?"继续":"暂停";strong:true;tapped=>{root.control("pause");}}
                             if root.playing: Action{on-art:true;width:94px;label:"前进 "+root.jump-seconds+" 秒";tapped=>{root.control("fwd");}}
                             if root.playing: Action{on-art:true;width:70px;label:"结束";tapped=>{root.control("stop");}}
-                            Action{on-art:true;width:99px;enabled:!root.busy && !root.favorite-pending;opacity:root.busy?0.48:1;active:root.favorite;label:root.favorite?"已收藏":"+  收藏";tapped=>{root.toggle-fav();}}
+                            Round{width:46px;height:46px;icon:@image-url("heart.svg");hint:root.favorite?"取消收藏":"收藏";ink:root.favorite?Look.neon:white;enabled:!root.busy && !root.favorite-pending;hit=>{root.toggle-fav();}}
+                            Round{width:46px;height:46px;icon:@image-url("options.svg");hint:"完整简介";enabled:root.description!="";hit=>{root.dialog="synopsis";}}
                         }
-                        if !root.is-series && !root.detail-preview: Label{y:265px;height:22px;text:(root.timeline!=""?root.timeline+"     ·     ":"")+root.summary;color:Look.neon;}
-                        if !root.is-series && root.progress>0: Rectangle{x:0;y:295px;height:4px;width:min(parent.width,600px);background:Look.edge;
-                            Rectangle{x:0;height:100%;width:parent.width*root.progress;background:Look.neon;}}
-                        if root.description!="": Rectangle{
-                            x:0;y:root.is-series?210px:312px;width:min(670px,parent.width);height:root.is-series?112px:87px;
-                            preview-copy:=Label{x:0;y:0;height:min(self.preferred-height,parent.height - 24px);wrap:word-wrap;vertical-alignment:top;font-size:16px;color:overview-tap.has-hover?white:#e3e4e6;text:root.media.copy;}
-                            Label{x:0;y:preview-copy.height+2px;width:163px;height:22px;text:"查看完整简介  ›";font-size:14px;font-weight:600;color:overview-tap.has-hover?white:Look.neon;}
-                            overview-tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.dialog="synopsis";}}
-                        }
-                        Label{y:root.is-series?328px:405px;height:24px;color:#d7d9dd;text:root.credits;}
                     }
                 }
                 stack:=VerticalLayout{height:self.preferred-height;
                     x:parent.width*0.04;y:header.height;width:parent.width*0.92;spacing:20px;
                     if !root.detail-preview && root.status!="": Label{height:30px;text:root.status;color:Look.accent;font-size:14px;}
-                    if root.has-episodes && !root.detail-preview: episodes:=Rectangle {
-                        property<int> cols:max(2,floor((self.width + 16px)/238px));
+                    if root.has-episodes && (!root.detail-preview || root.switching-episode): episodes:=Rectangle {
+                        property<int> cols:min(5,max(2,floor((self.width + 16px)/230px)));
                         property<length> step:(self.width + 16px)/cols;
                         property<int> start:min(root.episode-pos,max(0,root.episode-cards.length - cols));
                         changed start => {root.episode-visible(self.start,self.cols);}
                         changed cols => {root.episode-visible(self.start,self.cols);}
-                        height:root.episode-cards.length==0 ? 58px : 118px+(step - 16px)*0.5625;
+                        height:root.episode-cards.length==0 ? 58px : 94px+(step - 16px)*0.5625;
                         Label{x:0;y:0;width:56px;height:36px;text:"选集";color:Look.text;font-weight:700;font-size:21px;}
-                        ComboBox{x:63px;y:0;width:174px;height:36px;model:root.season-names;
-                            enabled:root.season-names.length>1;current-index<=>root.season-idx;
+                        ComboBox{x:64px;y:0;width:118px;height:36px;model:root.season-names;
+                            enabled:!root.busy && root.season-names.length>1;current-index<=>root.season-idx;
                             selected(v)=>{root.select-season(self.current-index);}}
-                        Action{x:249px;y:0;width:78px;label:root.episode-reverse ? "正序" : "倒序";
-                            enabled:!root.episode-loading;tapped=>{root.reverse-episodes();}}
-                        Label{x:343px;y:0;height:36px;width:parent.width - 607px;text:root.episode-note;font-size:14px;}
+                        Action{x:parent.width - 350px;y:0;width:83px;label:root.episode-reverse ? "↓  倒序" : "↑  正序";
+                            enabled:!root.busy && !root.episode-loading;tapped=>{root.reverse-episodes();}}
+                        Label{x:202px;y:0;height:36px;width:parent.width - 569px;text:root.episode-note;font-size:14px;}
                         if root.episode-error: Action{x:parent.width - 247px;y:0;width:72px;label:"重试";tapped=>{root.episode-page(0);}}
                         if !root.episode-error && (root.earlier-page || root.another-page): HorizontalLayout{
                             x:parent.width - 252px;y:0;spacing:8px;height:35px;
-                            Action{width:74px;label:"上一页";enabled:root.earlier-page && !root.episode-loading;tapped=>{root.episode-page(-1);}}
-                            Action{width:74px;label:"下一页";enabled:root.another-page && !root.episode-loading;tapped=>{root.episode-page(1);}}
+                            Action{width:74px;label:"上一页";enabled:root.earlier-page && !root.busy && !root.episode-loading;tapped=>{root.episode-page(-1);}}
+                            Action{width:74px;label:"下一页";enabled:root.another-page && !root.busy && !root.episode-loading;tapped=>{root.episode-page(1);}}
                         }
                         Round{x:parent.width - 78px;y:1px;icon:@image-url("prev.svg");enabled:episodes.start>0;
                             hit=>{root.episode-pos=max(0,episodes.start - episodes.cols);}}
                         Round{x:parent.width - 34px;y:1px;icon:@image-url("next.svg");enabled:episodes.start+episodes.cols<root.episode-cards.length;
                             hit=>{root.episode-pos=episodes.start+episodes.cols;}}
-                        Rectangle{x:0;y:50px;width:100%;height:parent.height - 58px;clip:true;
-                            for ep[i] in root.episode-cards: Rectangle{
+                        Rectangle{x:0;y:50px;width:100%;height:parent.height - 50px;clip:true;
+                            for ep[i] in root.episode-cards: episode:=Rectangle{
                                 x:(i - episodes.start)*episodes.step;y:0;width:episodes.step - 16px;height:parent.height;
-                                animate x { duration:160ms;easing:ease-out; }
-                                Tile{card:ep;landscape:true;active:i==root.suggested-episode;hit=>{root.open-episode(i,false);}}
-                                if !root.playing: Action{
-                                    x:parent.width - 63px;y:9px;width:54px;height:28px;
-                                    on-art:true;background:#080d12be;border-radius:14px;label:"播放";enabled:!root.busy;
-                                    tapped=>{root.open-episode(i,true);}
+                                animate x {duration:150ms;easing:ease-out;}
+                                property<bool> current:i==root.suggested-episode;
+                                shot:=Rectangle{x:0;y:0;width:100%;height:parent.width*0.5625;border-radius:11px;clip:true;background:Look.panel;
+                                    if ep.has-art:Image{width:100%;height:100%;source:ep.art;image-fit:cover;}
+                                    if !ep.has-art:Label{horizontal-alignment:center;text:ep.title;}
+                                    Rectangle{background:@linear-gradient(180deg,#00000000 55%,#0000009e);}
+                                    if ep.badge!="" || episode.current:Rectangle{x:10px;y:9px;height:24px;width:episode.current?57px:24px;background:episode.current?Look.neon:#08090dc0;border-radius:7px;
+                                        Label{color:episode.current?Look.carbon:white;horizontal-alignment:center;font-weight:700;font-size:12px;text:episode.current?(ep.fraction>0?"续播":"当前"):ep.badge;}}
+                                    Label{x:8px;width:parent.width - 20px;y:parent.height - 37px;height:26px;horizontal-alignment:right;color:white;font-size:12px;text:ep.info;}
+                                    if ep.fraction>0:Rectangle{x:12px;y:parent.height - 9px;height:3px;width:parent.width - 24px;background:#ffffff6e;Rectangle{x:0;height:100%;width:parent.width*ep.fraction;background:Look.neon;}}
+                                    if episode.current || ep-tap.has-hover:Rectangle{border-width:2px;border-radius:11px;border-color:episode.current?Look.neon:#ffffffb3;}
+                                }
+                                Label{x:0;y:shot.height+6px;height:25px;color:episode.current?Look.neon:white;text:ep.title;font-size:14px;font-weight:600;}
+                                ep-tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.open-episode(i,false);}}
+                                if !root.playing:Rectangle{opacity:ep-tap.has-hover || play-tap.has-hover ? 1 : 0;x:parent.width - 47px;y:8px;width:36px;height:36px;border-radius:18px;background:Look.neon;
+                                    Image{source:@image-url("play.svg");width:16px;height:16px;}
+                                    play-tap:=TouchArea{mouse-cursor:pointer;clicked=>{root.open-episode(i,true);}}
                                 }
                             }
                         }
+                    }
+                    if root.credits!="":Rectangle{height:50px;
+                        Rectangle{y:0;height:1px;background:#ffffff18;}
+                        Label{x:0;y:13px;height:34px;text:root.credits;color:Look.text;}
                     }
                     if root.has-run: Rectangle{
                         height:263px;background:Look.panel;border-radius:10px;
@@ -752,6 +749,44 @@ export component WindowUI inherits Window {
                         full:=Text{x:0;y:43px;width:100%;text:root.description;wrap:word-wrap;color:read-all.has-hover?Look.text:Look.muted;font-size:15px;}
                         read-all:=TouchArea{mouse-cursor:pointer;clicked=>{root.dialog="synopsis";}}
                     }
+                }
+            }
+        }
+        toolbar:=Rectangle{x:0;y:0;width:100%;height:73px;background:root.over-art ? @linear-gradient(180deg,#05070aa6,#05070a00) : Look.canvas;
+            TouchArea{}
+            Brand{x:root.left-pad;y:17px;width:152px;on-art:root.over-art;}
+            HorizontalLayout{x:root.left-pad+171px;y:16px;spacing:3px;width:self.preferred-width;height:43px;
+                NavItem{name:"首页";on-art:root.over-art;active:!root.detail-open && root.home;hit=>{root.nav("latest");}}
+                NavItem{name:"媒体库";on-art:root.over-art;active:!root.detail-open && (root.tab=="views" || root.tab=="library" || root.tab=="series" || root.tab=="season");hit=>{root.nav("views");}}
+                NavItem{name:"收藏";on-art:root.over-art;active:!root.detail-open && root.tab=="favorites";hit=>{root.nav("favorites");}}
+                NavItem{name:"历史";on-art:root.over-art;active:!root.detail-open && root.tab=="resume";hit=>{root.nav("resume");}}
+                NavItem{name:"播放统计";width:86px;on-art:root.over-art;hit=>{HistoryUI.load(0);}}
+            }
+            Rectangle{x:parent.width - self.width - root.right-pad - 137px;width:min(247px,root.width - 811px);height:38px;
+                Field{value<=>root.query;placeholder:"搜索影视";right-inset:30px;width:100%;height:100%;border-radius:19px;submit=>{root.nav("search");}}
+                Rectangle{x:parent.width - 40px;width:38px;height:38px;
+                    Image{source:@image-url("search.svg");width:18px;height:18px;colorize:look.has-hover ? Look.accent : Look.muted;}
+                    look:=TouchArea{mouse-cursor:pointer;clicked=>{root.nav("search");}}
+                    if look.has-hover:Rectangle{y:44px;height:31px;width:58px;border-radius:8px;background:Look.hover;Label{text:"搜索";color:white;horizontal-alignment:center;}}
+                }
+            }
+            Round{x:parent.width - root.right-pad - 119px;on-art:root.over-art;enabled:root.can-play;icon:@image-url("last-selection.svg");hint:root.can-play?"上次选择 · 打开影片详情":"上次选择 · 尚未选择影片";hit=>{root.drawer=true;root.detail-scroll=0px;}}
+            Round{x:parent.width - root.right-pad - 77px;on-art:root.over-art;icon:@image-url("gear.svg");hint:"设置";hit=>{root.menu-open=true;keys.focus();}}
+            Round{x:parent.width - root.right-pad - 34px;on-art:root.over-art;enabled:!root.playing;icon:@image-url("person.svg");hint:"服务器与账号";hit=>{root.manage("accounts",-1);}}
+        }
+        if root.menu-open: Rectangle {
+            TouchArea{clicked=>{root.menu-open=false;}}
+            Rectangle{x:parent.width - self.width - root.right-pad;y:64px;width:302px;height:304px;border-radius:18px;
+                background:Look.panel;border-width:1px;border-color:Look.edge;
+                drop-shadow-blur:22px;drop-shadow-color:#0000004a;drop-shadow-offset-y:8px;
+                TouchArea{}
+                VerticalLayout{padding:18px;spacing:8px;
+                    Label{text:root.account!=""?root.account:"设置";height:28px;color:Look.text;font-size:16px;font-weight:600;}
+                    Action{height:39px;label:"播放设置";tapped=>{root.menu-open=false;root.configure("open");}}
+                    Action{height:39px;label:"网络与代理";enabled:!root.playing;tapped=>{root.menu-open=false;NetworkUI.action("open",-1);}}
+                    Action{height:39px;label:"检查更新";enabled:!root.playing;tapped=>{root.menu-open=false;UpdateUI.action("open");}}
+                    Action{height:39px;label:"服务器与账号";enabled:!root.playing;tapped=>{root.menu-open=false;root.manage("accounts",-1);}}
+                    Action{height:39px;label:"退出登录";enabled:!root.playing;tapped=>{root.menu-open=false;root.logout();}}
                 }
             }
         }

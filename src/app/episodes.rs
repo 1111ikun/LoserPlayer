@@ -12,6 +12,7 @@ pub(super) struct Episodes {
     offset: usize,
     images: [bool; PAGE],
     preferred: Option<usize>,
+    pub(super) source: Value,
 }
 
 impl Episodes {
@@ -25,6 +26,8 @@ pub(super) fn reset(ui: &WindowUI) {
         s.episodes.generation.fetch_add(1, Ordering::Relaxed);
         s.episodes = Episodes::default();
     });
+    ui.set_series_tracks(false);
+    ui.set_suggested_episode(-1);
     ui.set_episode_cards(ModelRc::default());
     ui.set_season_names(ModelRc::default());
     ui.set_season_idx(0);
@@ -86,6 +89,15 @@ pub(super) fn start(ui: &WindowUI, meta: &Value, series: &str) {
             let Some(i) = ep.rows.iter().position(|r| r["Id"] == meta["Id"]) else {
                 return false;
             };
+            ui.set_suggested_episode(i as i32);
+            let cols = ((ui.window().size().width as f32 / ui.window().scale_factor() * 0.92 + 16.)
+                / 230.)
+                .floor()
+                .clamp(2., 5.) as usize;
+            let first = ui.get_episode_pos().max(0) as usize;
+            if i < first || i >= first + cols {
+                ui.set_episode_pos(i.saturating_sub(1) as i32)
+            }
             ep.focus = meta.clone();
             ep.preferred = Some(i);
             true
@@ -157,16 +169,24 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
         ep.images = [false; PAGE];
         ep.rows.clear();
         ep.preferred = None;
+        ep.source = Value::Null;
         Some((ep.series.clone(), sid, ep.generation.clone()))
     }) else {
         return;
     };
     let ticket = gen.fetch_add(1, Ordering::Relaxed) + 1;
     ui.set_season_idx(idx as i32);
+    if ui.get_is_series() {
+        ui.set_series_tracks(false);
+        ui.set_quality("".into());
+        ui.set_summary("".into());
+        ui.set_episode_label("".into());
+    }
     ui.set_episode_pos(0);
     ui.set_episode_loading(true);
     ui.set_episode_error(false);
     ui.set_episode_note("正在加载剧集…".into());
+    ui.set_suggested_episode(-1);
     ui.set_episode_cards(ModelRc::default());
     ui.set_episode_label("".into());
     ui.set_earlier_page(offset > 0);
@@ -241,8 +261,15 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
             } else {
                 "播放"
             };
-            ui.set_suggested_episode(chosen as i32);
-            ui.set_episode_label(format!("{action} · 第 {} 集", number(chosen)).into());
+            let show_choice = ui.get_is_series() || rows[chosen]["Id"] == focus;
+            ui.set_suggested_episode(if show_choice { chosen as i32 } else { -1 });
+            let season_no = num(&rows[chosen], "ParentIndexNumber");
+            let short = if season_no > 0 {
+                format!("S{season_no} E{}", number(chosen))
+            } else {
+                format!("第 {} 集", number(chosen))
+            };
+            ui.set_episode_label(format!("{action}    {short}").into());
             let cards: Vec<_> = rows
                 .iter()
                 .enumerate()
@@ -256,10 +283,15 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
                     {
                         format!("第 {n} 集")
                     } else {
-                        format!("{n}.  {title}")
+                        format!("第 {n} 集    {title}")
                     }
                     .into();
                     c.info = episode_info(it).into();
+                    c.badge = if it["UserData"]["Played"] == true {
+                        "✓".into()
+                    } else {
+                        "".into()
+                    };
                     c
                 })
                 .collect();
@@ -273,6 +305,56 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
             let cols =
                 (ui.window().size().width as f32 / ui.window().scale_factor() / 238.) as usize;
             load_images(&ui, first, cols.max(2));
+            if ui.get_is_series() {
+                load_selected_source(&ui, chosen)
+            }
+        });
+    });
+}
+
+// Keep series artwork and metadata on screen while loading source choices
+// for the suggested episode. A season change invalidates the request.
+fn load_selected_source(ui: &WindowUI, chosen: usize) {
+    let Some((episode, login, gen)) = state(|s| {
+        let ep = &s.episodes;
+        Some((
+            text(ep.rows.get(chosen)?, "Id"),
+            s.login,
+            ep.generation.clone(),
+        ))
+    }) else {
+        return;
+    };
+    let ticket = gen.load(Ordering::Relaxed);
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let Ok(detail) = net::request(json!({"op":"detail","id":episode,"loginID":login})) else {
+            return;
+        };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if gen.load(Ordering::Relaxed) != ticket
+                || !ui.get_is_series()
+                || !ui.get_drawer()
+                || ui.get_detail_preview()
+                || detail["Id"] != episode
+                || detail["Type"] != "Episode"
+                || !state(|s| {
+                    s.login == login
+                        && s.detail["Id"] == s.episodes.series
+                        && s.episodes.preferred == Some(chosen)
+                })
+            {
+                return;
+            }
+            let Some(srcs) = detail["MediaSources"].as_array().filter(|v| !v.is_empty()) else {
+                return;
+            };
+            ui.set_versions(strings(source_names(srcs)));
+            let index = preferred_source(&detail).unwrap_or_default() as i32;
+            ui.set_version_idx(index);
+            state(|s| s.episodes.source = detail);
+            set_tracks(&ui, index);
+            ui.set_series_tracks(true);
         });
     });
 }
@@ -387,7 +469,10 @@ pub(super) fn init(ui: &WindowUI) {
     let w = ui.as_weak();
     ui.on_open_episode(move |idx, play_now| {
         let ui = w.unwrap();
-        if ui.get_busy() || ui.get_playing() || ui.get_episode_loading() {
+        // A pending episode preview can be superseded. dispatch() already
+        // rejects late metadata, and header() independently guards artwork.
+        let preview = ui.get_detail_preview() && ui.get_switching_episode();
+        if (ui.get_busy() && !preview) || ui.get_playing() || ui.get_episode_loading() {
             return;
         }
         let item = state(|s| {
@@ -396,7 +481,34 @@ pub(super) fn init(ui: &WindowUI) {
             ep.rows.get(index).cloned()
         });
         if let Some(it) = item {
-            if state(|s| s.detail["Id"] == it["Id"]) {
+            let previous = ui.get_suggested_episode();
+            if idx >= 0 {
+                ui.set_suggested_episode(idx);
+            }
+            if ui.get_is_series()
+                && (idx < 0 || idx == previous)
+                && ui.get_series_tracks()
+                && play_now
+            {
+                let episode = state(|s| s.episodes.source.clone());
+                if episode["Id"] == it["Id"] {
+                    let (version, audio, sub) =
+                        (ui.get_version_idx(), ui.get_audio_idx(), ui.get_sub_idx());
+                    remember_detail(&ui);
+                    let resume = position(&episode) > 0;
+                    let local = num(&episode, "LocalPositionTicks");
+                    render_detail(&ui, episode, it, false, false);
+                    ui.set_version_idx(version);
+                    set_tracks(&ui, version);
+                    ui.set_audio_idx(audio);
+                    ui.set_sub_idx(sub);
+                    if local <= 0 {
+                        launch(&ui, idx != -2 && resume)
+                    }
+                    return;
+                }
+            }
+            if !preview && state(|s| s.detail["Id"] == it["Id"]) {
                 if play_now {
                     launch(&ui, true);
                 } else {

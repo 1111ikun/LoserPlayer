@@ -34,7 +34,8 @@ struct DetailPage:View {
                     Button("重试") { retry += 1 }.padding(.horizontal)
                 } else if detail.isEmpty { ProgressView().frame(maxWidth:.infinity) }
                 if !detail.isEmpty {
-                    Artwork(item:detail,mode:2).aspectRatio(16/9,contentMode:.fit)
+                    let cover = detail.text("Type") == "Series" ? (anchor ?? detail) : detail
+                    Artwork(item:cover,mode:2).id(cover.id).aspectRatio(16/9,contentMode:.fit)
                         .overlay(LinearGradient(colors:[.clear,.ink],startPoint:.center,endPoint:.bottom))
                     VStack(alignment:.leading,spacing:14) {
                         HStack {
@@ -61,7 +62,7 @@ struct DetailPage:View {
                                     }
                                 }
                             }
-                            if seasonsReady { Episodes(series:id,season:season,anchor:anchor).id(season) }
+                            if seasonsReady { Episodes(series:id,season:season,anchor:$anchor).id(season) }
                         } else {
                             SourcePanel(item:detail) { request = $0 }.id(detail.id)
                             if detail.text("Type")=="Episode" && !detail.text("SeriesId").isEmpty {
@@ -134,7 +135,7 @@ struct DetailPage:View {
 struct Episodes:View {
     let series:String
     let season:String
-    let anchor:Record?
+    @Binding var anchor:Record?
     @EnvironmentObject var account:Account
     @State private var items:[Record] = []
     @State private var busy = false
@@ -148,6 +149,7 @@ struct Episodes:View {
                     ForEach(items.indices,id:\.self) { i in
                         MediaCard(item:items[i],wide:true).frame(width:172)
                             .overlay(RoundedRectangle(cornerRadius:13).stroke(items[i].id==anchor?.id ? Color.lime : .clear,lineWidth:2))
+                            .simultaneousGesture(TapGesture().onEnded { anchor = items[i] })
                             .id(items[i].id)
                             .onAppear { if i>=items.count-3 && !done { Task { await load() } } }
                     }

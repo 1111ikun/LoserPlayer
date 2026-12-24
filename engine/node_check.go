@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -45,7 +46,10 @@ func checkNode(parent context.Context, panel *url.URL, node proxyNode) nodeResul
 	req.Header.Set("Accept", "application/json")
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		var cert nodeCertError
+		if errors.As(err, &cert) {
+			row.Status = cert.Error()
+		} else if ctx.Err() != nil {
 			row.Status = "超时"
 		}
 		return row
@@ -85,7 +89,7 @@ func checkNodes(parent context.Context, panel *url.URL, src proxySource, only st
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var report nodeReport
-	at, ok := 0, 0
+	at, ok, certs := 0, 0, 0
 	for range min(5, len(nodes)) {
 		wg.Go(func() {
 			for ctx.Err() == nil {
@@ -103,6 +107,8 @@ func checkNodes(parent context.Context, panel *url.URL, src proxySource, only st
 					report.Checks = append(report.Checks, row)
 					if row.OK {
 						ok++
+					} else if strings.HasPrefix(row.Status, "证书") {
+						certs++
 					}
 					notify.status(fmt.Sprintf("正在测试节点 %d / %d · 可用 %d", len(report.Checks), len(nodes), ok))
 				}
@@ -119,6 +125,9 @@ func checkNodes(parent context.Context, panel *url.URL, src proxySource, only st
 		return a.MS < b.MS
 	})
 	report.Notice = fmt.Sprintf("已测试 %d / %d · 可用 %d · %s", len(report.Checks), len(nodes), ok, panel.Host)
+	if certs > 0 {
+		report.Notice = fmt.Sprintf("已测试 %d / %d · 可用 %d · %d 个证书错误，请在节点列表查看", len(report.Checks), len(nodes), ok, certs)
+	}
 	if ctx.Err() != nil {
 		report.Notice = "已停止 · " + report.Notice
 	}

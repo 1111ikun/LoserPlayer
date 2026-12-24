@@ -61,12 +61,52 @@ local function scrim(top,depth)
             floor(34+221*fade*fade))
     end
 end
-local function playicon(x,y,paused)
-    if paused then
-        a:new_event(); a:an(7); a:pos(0,0); a:append(ink(bg)); a:draw_start()
-        a:move_to(x-5,y-9); a:line_to(x+9,y); a:line_to(x-5,y+9); a:draw_stop()
-    else
-        for _,dx in ipairs({-6,2}) do box(x+dx,y-8,4,16,bg,1) end
+-- Vector glyphs use the OSD coordinate space so all DPI settings share
+-- the same hit areas. No symbol font is needed on the playback window.
+local function shape(x,y,c,points)
+    a:new_event();a:an(7);a:pos(0,0);a:append(ink(c));a:draw_start()
+    a:move_to(x+points[1],y+points[2])
+    for i=3,#points,2 do a:line_to(x+points[i],y+points[i+1]) end
+    a:draw_stop()
+end
+local function glyph(name,x,y,c)
+    local function rect(dx,dy,w,h,r) box(x+dx,y+dy,w,h,c,r or 0) end
+    if name=="back" then
+        shape(x,y,c,{-11,0,-2,-9,0,-7,-6,-1,11,-1,11,1,-6,1,0,7,-2,9})
+    elseif name=="play" or name=="next" then
+        shape(x,y,c,{-7,-10,8,0,-7,10})
+        if name=="next" then rect(8,-9,3,18,1) end
+    elseif name=="pause" then
+        rect(-7,-10,5,20,1);rect(2,-10,5,20,1)
+    elseif name=="pin" then
+        shape(x,y,c,{-7,-9,7,-9,7,-7,5,-7,5,0,9,4,9,5,1,5,0,12,-1,5,-9,5,-9,4,-5,0,-5,-7,-7,-7})
+    elseif name=="pip" or name=="sub" then
+        rect(-11,-8,22,2,1);rect(-11,-8,2,16,1);rect(9,-8,2,16,1);rect(-11,6,22,2,1)
+        if name=="pip" then rect(-2,-2,9,6,1)
+        else rect(-7,0,6,2);rect(1,0,6,2);rect(-5,3,10,1) end
+    elseif name=="full" or name=="restore" then
+        for _,i in ipairs({-1,1}) do for _,j in ipairs({-1,1}) do
+            local d=name=="full" and 9 or 4
+            rect(i*d-1,j*6-4,2,8);rect(i*6-4,j*d-1,8,2)
+        end end
+    elseif name=="audio" then
+        for i,h in ipairs({6,14,22,12,7}) do rect((i-3)*4-1,-h/2,2,h,1) end
+    elseif name=="chapters" then
+        for i=-1,1 do rect(-10,i*6-1,3,2,1);rect(-4,i*6-1,15,2,1) end
+    elseif name=="settings" then
+        for i=0,7 do
+            local angle=i*math.pi/4
+            rect(9*math.cos(angle)-2,9*math.sin(angle)-2,4,4,1)
+        end
+        rect(-9,-9,18,18,9);box(x-5,y-5,10,10,bg,5)
+    elseif name=="mute" or name=="volume" then
+        shape(x,y,c,{-11,-4,-6,-4,0,-10,0,10,-6,4,-11,4})
+        if name=="mute" then
+            shape(x,y,c,{3,-3,4,-5,8,-1,11,-5,13,-3,10,0,13,3,11,5,8,1,4,5,3,3,6,0})
+        else
+            shape(x,y,c,{3,-5,5,-6,8,-1,8,1,5,6,3,5,6,1,6,-1})
+            shape(x,y,c,{7,-8,9,-9,13,-2,13,2,9,9,7,8,11,2,11,-2})
+        end
     end
 end
 local function hit(x,y,w,h,fn,info)
@@ -78,6 +118,14 @@ local function button(cx,cy,w,str,fn,on,info)
     local over=hit(cx-w/2,cy-18,w,36,fn,info)
     if on or over then box(cx-w/2,cy-18,w,36,on and "303B23" or "35373D",16) end
     label(cx,cy,str,18,(on or over) and green or white,5)
+end
+local function iconbutton(x,y,name,fn,tip,active,text)
+    local w=text and 82 or 44
+    local over=hit(x-w/2,y-21,w,42,fn,tip)
+    local c=(active or over) and green or white
+    if over then box(x-w/2,y-20,w,40,"313438",12,50) end
+    glyph(name,x-(text and 22 or 0),y,c)
+    if text then label(x+9,y,text,17,c,5) end
 end
 local function toggle(which)
     if menu==which then menu=nil else menu=which end
@@ -491,6 +539,9 @@ local function panel()
             end}
         end
     elseif menu=="画面" then
+        add("播放信息与流量",false,function() toggle("信息") end)
+        add("后退 "..step().." 秒",false,function() jump(-step());menu=nil end)
+        add("前进 "..step().." 秒",false,function() jump(step());menu=nil end)
         add("画中画",pip~=nil,small_window)
         local ratio=num("video-aspect-override",-1)
         for _,kv in ipairs({{"原始比例",-1},{"宽屏   16 : 9",16/9},{"经典   4 : 3",4/3},{"影院   2.35 : 1",2.35}}) do
@@ -658,63 +709,94 @@ local function update()
         if drag=="seek" then seek_target=ratio()*dur end
         local progress=clamp((seek_target or pos)/max(.001,dur),0,1)
         local cached=clamp((pos+buffer)/max(.001,dur),0,1)
-        scrim(true,116)
-        box(39,33,4,19,green,2)
-        label(57,42,clean(data.title or "原画播放",floor((W-520)/21)),21)
-        button(W-398,42,76,"章节",open_chapters,menu=="章节")
-        button(W-310,42,76,"线路",function() toggle("线路") end,menu=="线路")
-        if data.series then
-            button(W-227,42,78,"选集",function() toggle("选集") end,menu=="选集")
-        else label(W-190,42,"原画直放",16,green,6) end
-        button(W-141,42,68,"信息",function() toggle("信息") end,menu=="信息")
-        button(W-66,42,74,"结束",function() mp.commandv("stop") end,false,"结束播放")
+        scrim(true,132)
+        iconbutton(46,42,"back",function() mp.commandv("stop") end,"结束播放并返回")
+        local title=clean(data.title or "原画播放",floor((W-550)/24))
+        label(78,42,title,22)
+        local width,height=num("width",0),num("height",0)
+        if height>0 then
+            local n=0
+            for char in title:gmatch("[%z\1-\127\194-\244][\128-\191]*") do n=n+(#char>1 and 1 or .58) end
+            local badge=width>=3800 and "4K" or height.."p"
+            local curve=prop("video-params/gamma","")
+            if curve=="pq" or curve=="hlg" then badge=badge.." HDR" end
+            local bx=93+n*20
+            local bw=20+#badge*8
+            if bx+bw<W-365 then
+                box(bx,30,bw,24,"B0B4BD",5,72);box(bx+1,31,bw-2,22,bg,4,25)
+                label(bx+bw/2,42,badge,14,white,5)
+            end
+        end
+        glyph("audio",W-328,42,green)
+        label(W-308,42,("%.1f MB/s"):format((stats.Rate or 0)/1000000),16)
+        button(W-186,42,65,"线路",function() toggle("线路") end,menu=="线路","播放线路")
+        if data.series then button(W-118,42,62,"选集",function() toggle("选集") end,menu=="选集") end
+        local pinned=mp.get_property_bool("ontop")
+        iconbutton(W-51,42,"pin",function() mp.commandv("cycle","ontop") end,pinned and "取消置顶" or "窗口置顶",pinned)
+        hit(W-349,22,128,40,function() toggle("信息") end,"播放信息与流量")
         scrim(false,176)
         hit(18,H-112,W-36,98,function() end)
         local over=hit(x0-3,sy-14,x1-x0+6,27,"seek")
         local knob=x0+(x1-x0)*progress
-        local thick=(over or drag=="seek") and 7 or 5
+        local thick=(over or drag=="seek") and 7 or 4
         box(x0,sy-thick/2,x1-x0,thick,"3B464F",4)
         box(x0,sy-thick/2,(x1-x0)*cached,thick,"73818E",4)
         box(x0,sy-thick/2,knob-x0,thick,green,4)
-        box(knob-11,sy-11,22,22,green,11,186)
+        local chapters=chapter_list(dur)
+        if dur>0 and #chapters<=150 then
+            for _,chapter in ipairs(chapters) do
+                local px=x0+(x1-x0)*chapter.at/dur
+                if px>x0+1 and px<x1-1 then box(px-1,sy-thick/2,2,thick,"090a0c") end
+            end
+        end
+        if over or drag=="seek" then box(knob-11,sy-11,22,22,green,11,186) end
         box(knob-6,sy-6,12,12,green,6)
         if over or drag=="seek" then
-            local cx=clamp(mx,x0+35,x1-35)
-            box(cx-47,sy-65,94,35,bg,8)
-            label(cx,sy-48,clock(dur*ratio()),18,white,5)
-            if not menu then show_preview(cx,dur*ratio(),now) end
+            local pad=max(126,108/scale)
+            local cx=clamp(mx,pad,W-pad)
+            local at=dur*ratio()
+            if not menu then show_preview(cx,at,now) end
+            local active=chapters[active_chapter(chapters,at)]
+            local name=active and clean(active.name,10) or ""
+            local pw=max(name~="" and 244 or 118,202/scale)
+            local ph=overlay and 116/scale or 0
+            box(cx-pw/2,sy-72-ph,pw,49+ph,bg,10,14)
+            label(cx,sy-46,(name~="" and name.."   " or "")..clock(at),16,white,5)
         else hide_preview() end
-        local phover=hit(35,cy-23,46,46,pause,paused and "继续播放" or "暂停")
-        box(37,cy-21,42,42,phover and white or green,21)
-        playicon(58,cy,paused)
-        button(120,cy,61,"-"..step().."秒",function() jump(-step()) end,false,"后退 "..step().." 秒")
-        button(187,cy,61,"+"..step().."秒",function() jump(step()) end,false,"前进 "..step().." 秒")
-        label(238,cy,clock(seek_target or pos).."  /  "..clock(dur),18)
-        local vx=420
+        iconbutton(48,cy,paused and "play" or "pause",pause,paused and "继续播放" or "暂停")
+        local next=playlist.next or 0
+        if data.series and next>0 and next~=playlist.current then
+            iconbutton(96,cy,"next",function() select_episode(next) end,"播放下一集")
+        else
+            button(100,cy,54,"+"..step(),function() jump(step()) end,false,"前进 "..step().." 秒")
+        end
         local muted=mp.get_property_bool("mute",false)
-        button(vx,cy,54,muted and "静音" or "音量",function() mp.commandv("cycle","mute") end,muted,"静音 / 取消静音")
-        local vl=vx+33
-        local vr=vl+clamp(W-870,46,114)
-        hit(vl-4,cy-15,vr-vl+8,30,"volume")
+        iconbutton(151,cy,muted and "mute" or "volume",function() mp.commandv("cycle","mute") end,muted and "取消静音" or "静音")
+        local vl,vr=179,clamp(W-860,250,288)
+        label(vr+33,cy,clock(seek_target or pos).."  /  "..clock(dur),18)
+        hit(vl-4,cy-15,vr-vl+8,30,"volume",("音量 %d%%"):format(floor(num("volume",100))))
         if drag=="volume" then
             mp.set_property_native("mute",false)
             mp.set_property_number("volume",floor(clamp((mx-vl)/(vr-vl),0,1)*100+.5))
         end
         local level=clamp(num("volume",100),0,100)
-        box(vl,cy-2,vr-vl,4,"52616B",2)
-        box(vl,cy-2,(vr-vl)*level/100,4,muted and dim or green,2)
+        box(vl,cy-2,vr-vl,4,"73747A",2)
+        box(vl,cy-2,(vr-vl)*level/100,4,muted and dim or white,2)
         box(vl+(vr-vl)*level/100-5,cy-5,10,10,white,5)
-        label(vr+12,cy,floor(level).."%",16,dim)
-        button(W-344,cy,102,("%g 倍速"):format(num("speed",1)),function() toggle("倍速") end,menu=="倍速")
-        for i,v in ipairs({"音轨","字幕","画面"}) do
-            button(W-316+i*65-16,cy,60,v,function() toggle(v) end,menu==v)
-        end
-        button(W-73,cy,83,mp.get_property_bool("fullscreen") and "退出全屏" or "全屏",fullscreen)
+        button(W-470,cy,77,("%g×"):format(num("speed",1)),function() toggle("倍速") end,menu=="倍速","播放速度")
+        iconbutton(W-381,cy,"chapters",open_chapters,"章节列表",menu=="章节","章节")
+        iconbutton(W-285,cy,"audio",function() toggle("音轨") end,"音轨与同步",menu=="音轨","音轨")
+        iconbutton(W-190,cy,"sub",function() toggle("字幕") end,"字幕与样式",menu=="字幕","字幕")
+        iconbutton(W-121,cy,"settings",function() toggle("画面") end,"画面设置",menu=="画面")
+        iconbutton(W-76,cy,"pip",small_window,"画中画")
+        local full=mp.get_property_bool("fullscreen")
+        iconbutton(W-31,cy,full and "restore" or "full",fullscreen,full and "退出全屏" or "全屏")
         panel()
         if hovered and not drag and not menu then
             local ax=clamp(mx,105,W-105)
-            box(ax-82,sy-65,164,34,bg,8)
-            label(ax,sy-48,hovered,16,white,5)
+            local ty=my<77 and 91 or sy-48
+            box(ax-88,ty-17,176,34,bg,8)
+            label(ax,ty,hovered,16,white,5)
         end
     end
     if show_action then

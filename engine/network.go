@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ const networkLimit = 12 * mib
 // Treat published snapshots as immutable. Never hold networkMu across I/O
 // to a subscription, edge or proxy server.
 type networkDB struct {
+	TMDB    map[string]string `json:",omitempty"`
 	Version int
 	Servers map[string]routeRules
 	Sources []proxySource
@@ -98,7 +100,7 @@ func (db *networkDB) index(id string) int {
 	return slices.IndexFunc(db.Sources, func(s proxySource) bool { return s.ID == id })
 }
 func (db *networkDB) clone() *networkDB {
-	next := &networkDB{Version: 1, Servers: make(map[string]routeRules, len(db.Servers)), Sources: slices.Clone(db.Sources)}
+	next := &networkDB{Version: 1, TMDB: maps.Clone(db.TMDB), Servers: make(map[string]routeRules, len(db.Servers)), Sources: slices.Clone(db.Sources)}
 	for k, v := range db.Servers {
 		next.Servers[k] = v
 	}
@@ -125,7 +127,7 @@ func (db *networkDB) view(u *url.URL, note, focus string) any {
 			last = *h
 		}
 	}
-	return map[string]any{"Server": u.String(), "Origin": origin(u), "Rules": db.Servers[serverKey(u)], "Sources": list, "Notice": note, "Focus": focus, "Last": last}
+	return map[string]any{"TMDBEnabled": db.TMDB[serverKey(u)] != "", "Server": u.String(), "Origin": origin(u), "Rules": db.Servers[serverKey(u)], "Sources": list, "Notice": note, "Focus": focus, "Last": last}
 }
 
 func prepareSource(ctx context.Context, q command, db *networkDB, r routeRules, usedIP *string) (proxySource, error) {
@@ -258,6 +260,11 @@ func networkCommand(q command) (any, error) {
 	var source proxySource
 	var note, focus, usedIP string
 	switch q.Kind {
+	case "tmdb", "tmdb-clear":
+		q.Password = strings.TrimSpace(q.Password)
+		if q.Kind == "tmdb" && (len(q.Password) > 2048 || !tmdbCredential.MatchString(q.Password)) {
+			return nil, errors.New("请输入 TMDB API Read Access Token 或 32 位 API Key")
+		}
 	case "get":
 		return db.view(u, "", ""), nil
 	case "feed", "node", "refresh":
@@ -322,6 +329,17 @@ func networkCommand(q command) (any, error) {
 	}
 	next := db.clone()
 	switch q.Kind {
+	case "tmdb", "tmdb-clear":
+		if q.Kind == "tmdb-clear" {
+			delete(next.TMDB, key)
+			note = "已关闭 TMDB，首页将使用服务器原图"
+		} else {
+			if next.TMDB == nil {
+				next.TMDB = map[string]string{}
+			}
+			next.TMDB[key] = q.Password
+			note = "已保存，重新进入首页时优先加载 TMDB 横图"
+		}
 	case "apply":
 
 		if r == (routeRules{}) {
@@ -383,6 +401,16 @@ func networkCommand(q command) (any, error) {
 			pair.close()
 		}
 		return nil, err
+	}
+	if (q.Kind == "tmdb" || q.Kind == "tmdb-clear") && active != nil && serverKey(active.root) == key {
+		active.tmdbAfter.Store(0)
+		active.art.Lock()
+		for path, entry := range active.art.entries {
+			if strings.HasPrefix(path, "tmdb-v1/") && entry.el != nil && entry.err != nil {
+				active.art.remove(entry)
+			}
+		}
+		active.art.Unlock()
 	}
 	if pair != nil {
 		active.network.install(pair)

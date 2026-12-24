@@ -31,7 +31,6 @@ import kotlinx.coroutines.*
 @Composable internal fun SettingsIndex(r:Router,signOut:()->Unit){
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(13.dp)){
         Identity(Api.server)
-        AppearancePicker()
         for ((kind,title) in listOf("history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
             Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network")Api.server else ""))}.padding(horizontal=17.dp,vertical=15.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
@@ -129,7 +128,6 @@ import kotlinx.coroutines.*
     }
     Column(Modifier.fillMaxSize().padding(horizontal=Inset)){
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){
-            AppearancePicker()
             Heading("播放内核")
             Strip{listOf("mpv" to "兼容 mpv","auto" to "自动","exo" to "系统 Exo").forEach{(id,title)->Pill(title,core==id){core=id}}}
             Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")

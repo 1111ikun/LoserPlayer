@@ -132,29 +132,55 @@ enum Engine {
         let parent = (item["ParentBackdropImageTags"] as? [String])?.first
         let folder = ["UserView","CollectionFolder","Folder"].contains(item.text("Type"))
         var choices = [(String,String,String)]()
-        if mode > 0 && !folder && (item.text("Type") != "Episode" || mode == 2) {
-            if let tag = backdrop { choices.append((item.id,"Backdrop",tag)) }
-            else if let tag = parent { choices.append((item.text("ParentBackdropItemId"),"Backdrop",tag)) }
+        let episode = mode == 2 && item.text("Type") == "Episode"
+        let landscape = episode || mode == 7
+        if mode == 7 {
+            let child = ["Episode","Season"].contains(item.text("Type"))
+            let owner = child ? item.text("SeriesId") : item.id
+            guard !owner.isEmpty else { return nil }
+            let kind = child || item.text("Type") == "Series" ? "TMDBSeries" : "TMDBMovie"
+            let provider = child ? "" : item.object("ProviderIds").text("Tmdb")
+            let tag = child ? (item.text("ParentBackdropItemId") == owner ? parent : nil) : backdrop
+            choices.append((owner,kind,provider))
+            choices.append((owner,"Backdrop",tag ?? ""))
+            choices.append((owner,"BackdropSized",tag ?? ""))
+            choices.append((owner,"Thumb",child ? "" : tags.text("Thumb")))
+        } else if episode {
+            if let tag = backdrop, !tag.isEmpty { choices.append((item.id,"Backdrop",tag)) }
             if !tags.text("Thumb").isEmpty { choices.append((item.id,"Thumb",tags.text("Thumb"))) }
-        }
-        let primary = item.text("PrimaryImageItemId")
-        choices.append((primary.isEmpty ? item.id : primary,"Primary",
-                        tags.text("Primary").isEmpty ? item.text("PrimaryImageTag") : tags.text("Primary")))
-        if folder { choices.append((item.id,"Thumb",tags.text("Thumb"))) }
-        if !item.text("SeriesPrimaryImageTag").isEmpty {
-            choices.append((item.text("SeriesId"),"Primary",item.text("SeriesPrimaryImageTag")))
+            let owner = item.text("PrimaryImageItemId")
+            let tag = tags.text("Primary").isEmpty ? item.text("PrimaryImageTag") : tags.text("Primary")
+            if !tag.isEmpty && (owner.isEmpty || owner == item.id) { choices.append((item.id,"Primary",tag)) }
+        } else {
+            if mode > 0 && !folder && (item.text("Type") != "Episode" || mode == 2) {
+                if let tag = backdrop { choices.append((item.id,"Backdrop",tag)) }
+                else if let tag = parent { choices.append((item.text("ParentBackdropItemId"),"Backdrop",tag)) }
+                if !tags.text("Thumb").isEmpty { choices.append((item.id,"Thumb",tags.text("Thumb"))) }
+            }
+            let primary = item.text("PrimaryImageItemId")
+            choices.append((primary.isEmpty ? item.id : primary,"Primary",
+                            tags.text("Primary").isEmpty ? item.text("PrimaryImageTag") : tags.text("Primary")))
+            if folder { choices.append((item.id,"Thumb",tags.text("Thumb"))) }
+            if !item.text("SeriesPrimaryImageTag").isEmpty {
+                choices.append((item.text("SeriesId"),"Primary",item.text("SeriesPrimaryImageTag")))
+            }
         }
         for (id,kind,tag) in choices where !id.isEmpty {
             if Task.isCancelled { return nil }
             let key = "\(login)/\(id)/\(kind)/\(tag)/\(mode)" as NSString
-            if let hit = images.object(forKey:key) { return hit }
+            if let hit = images.object(forKey:key) {
+                if !landscape || hit.size.width > hit.size.height { return hit }
+                continue
+            }
+            let imageKind = kind == "BackdropSized" ? "Backdrop" : kind
+            let sizeMode = kind == "BackdropSized" || (mode == 7 && kind == "Thumb") ? 2 : mode
             let picture: UIImage? = await withCheckedContinuation { continuation in
                 decodes.async {
                     imageSlots.wait()
                     defer { imageSlots.signal() }
                     if let hit = images.object(forKey:key) { continuation.resume(returning:hit); return }
                     var size: Int32 = 0
-                    guard let query = try? encode(["LoginID":login,"ID":id,"Kind":kind,"Text":tag,"Offset":mode]),
+                    guard let query = try? encode(["LoginID":login,"ID":id,"Kind":imageKind,"Text":tag,"Offset":sizeMode]),
                           let raw = lp_image(query,&size) else { continuation.resume(returning:nil); return }
                     defer { lp_release(raw) }
                     let bitmap = UIImage(data:Data(bytes:raw,count:Int(size)))?.preparingForDisplay()
@@ -164,7 +190,7 @@ enum Engine {
                     continuation.resume(returning:bitmap)
                 }
             }
-            if let image = picture { return image }
+            if let image = picture, !landscape || image.size.width > image.size.height { return image }
         }
         return nil
     }

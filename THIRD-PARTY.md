@@ -32,3 +32,13 @@
 ## iPhone 播放组件
 
 通过 Swift Package Manager 使用 [MPVKit 1.1.1](https://github.com/mpvkit/MPVKit/tree/1.1.1) 的 MPVKit 产品。libmpv、FFmpeg、libass、MoltenVK 及相关依赖的来源和校验值见 [Package.swift](https://github.com/mpvkit/MPVKit/blob/1.1.1/Package.swift)。详细构建信息见 [iPhone 版说明](https://github.com/1111ikun/LoserPlayer/blob/main/ios/README.md)。
+
+## TMDB
+
+![TMDB](ui/tmdb.png)
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+首页可使用用户配置的 [TMDB API](https://developer.themoviedb.org/docs/image-basics) 获取横图。TMDB 标识取自[官方标识与署名页面](https://www.themoviedb.org/about/logos-attribution)。图片和标识的权利归各自权利人所有。
+
+代理节点证书链补全使用 [Let's Encrypt 公开签发证书](https://letsencrypt.org/certificates/) 中的 YE1、YE2 及对应交叉签发证书。它们只用于构建证书链。

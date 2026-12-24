@@ -2,6 +2,7 @@ package main
 
 import (
 	"container/list"
+	"context"
 	"errors"
 	"net/url"
 	"strconv"
@@ -33,6 +34,18 @@ func (a *artworkCache) remove(e *artEntry) {
 }
 func (c *client) artwork(q command) ([]byte, error) {
 	width, limit := 480, 2*mib
+	remote := q.Kind == "TMDBMovie" || q.Kind == "TMDBSeries"
+	var token string
+	if remote {
+		networkMu.Lock()
+		if db, e := loadNetwork(); e == nil {
+			token = db.TMDB[serverKey(c.root)]
+		}
+		networkMu.Unlock()
+		if token == "" {
+			return nil, errBanner
+		}
+	}
 	if q.Offset == 1 {
 		width = 704
 	}
@@ -46,6 +59,8 @@ func (c *client) artwork(q command) ([]byte, error) {
 		width = 256
 	}
 	switch q.Kind {
+	case "TMDBMovie", "TMDBSeries":
+		limit = 10 * mib
 	case "Primary", "Thumb", "Backdrop":
 	case "Logo":
 		// Only ask for logos advertised by this library. Preserve the alpha
@@ -67,6 +82,11 @@ func (c *client) artwork(q command) ([]byte, error) {
 		return nil, errors.New("无效图片 ID")
 	}
 	params := url.Values{"MaxWidth": {strconv.Itoa(width)}, "Format": {"jpg"}, "Quality": {"90"}}
+	if q.Kind == "Backdrop" && q.Offset == 7 {
+		// Request the library original without a resize or JPEG transcode.
+		params = url.Values{}
+		limit = 10 * mib
+	}
 	if q.Kind == "Logo" {
 		params.Set("Format", "png")
 	}
@@ -74,6 +94,9 @@ func (c *client) artwork(q command) ([]byte, error) {
 		params.Set("Tag", q.Text)
 	}
 	path := "/emby/Items/" + url.PathEscape(q.ID) + "/Images/" + q.Kind + "?" + params.Encode()
+	if remote {
+		path = "tmdb-v1/" + q.Kind + "/" + url.PathEscape(q.ID) + "/" + q.Text
+	}
 	a := &c.art
 	a.Lock()
 	if a.entries == nil {
@@ -111,7 +134,20 @@ func (c *client) artwork(q command) ([]byte, error) {
 	data := record.data
 	var err error
 	if data == nil || record.validator != "" {
-		data, err = c.fetchAsset(c.ctx, path, int64(limit), &record)
+		if remote {
+			data, err = c.tmdbBanner(q, token, int64(limit), &record)
+		} else {
+			ctx := c.ctx
+			if q.Kind == "Backdrop" && q.Offset == 7 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+			}
+			data, err = c.fetchAsset(ctx, path, int64(limit), &record)
+			if q.Offset == 7 && q.Kind == "Backdrop" && err == nil && !validBackdrop(data) {
+				data, err = nil, errBanner
+			}
+		}
 	}
 	a.Lock()
 	e.data, e.err = data, err
@@ -121,6 +157,9 @@ func (c *client) artwork(q command) ([]byte, error) {
 	}
 	if err != nil {
 		e.expires = time.Now().Add(15 * time.Second)
+		if remote {
+			e.expires = time.Now().Add(3 * time.Minute)
+		}
 	}
 	e.el = a.order.PushFront(e)
 	a.bytes += len(data)

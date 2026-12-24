@@ -123,6 +123,72 @@ impl Decoded {
 
 fn sources(it: &Value, mode: i32) -> Vec<Value> {
     let id = text(it, "Id");
+    if mode == 7 || mode == 8 {
+        let episode = matches!(text(it, "Type").as_str(), "Episode" | "Season");
+        let owner = if episode { text(it, "SeriesId") } else { id };
+        if owner.is_empty() {
+            return vec![];
+        }
+        let tmdb = if episode {
+            String::new()
+        } else {
+            text(&it["ProviderIds"], "Tmdb")
+        };
+        let tag = if episode {
+            if it["ParentBackdropItemId"] == owner {
+                it["ParentBackdropImageTags"][0].as_str()
+            } else {
+                None
+            }
+        } else {
+            it["BackdropImageTags"][0].as_str()
+        }
+        .unwrap_or_default();
+        let mut rows = Vec::new();
+        if mode == 7 {
+            let kind = if episode || it["Type"] == "Series" {
+                "TMDBSeries"
+            } else {
+                "TMDBMovie"
+            };
+            rows.push(json!({"id":owner,"kind":kind,"text":tmdb,"offset":7}));
+            rows.push(json!({"id":owner,"kind":"Backdrop","text":tag,"offset":7}));
+        }
+        rows.push(json!({"id":owner,"kind":"Backdrop","text":tag,"offset":if mode==8 {1}else{2}}));
+        if mode == 7 {
+            let thumb = if episode {
+                ""
+            } else {
+                it["ImageTags"]["Thumb"].as_str().unwrap_or_default()
+            };
+            rows.push(json!({"id":owner,"kind":"Thumb","text":thumb,"offset":2}));
+        }
+        return rows;
+    }
+    if mode == 6 {
+        // Episode headers must never borrow series or season artwork.
+        if id.is_empty() {
+            return vec![];
+        }
+        let mut primary = text(&it["ImageTags"], "Primary");
+        if primary.is_empty() {
+            primary = text(it, "PrimaryImageTag")
+        }
+        let owner = text(it, "PrimaryImageItemId");
+        if !owner.is_empty() && owner != id {
+            primary.clear()
+        }
+        let back = it["BackdropImageTags"][0].as_str().unwrap_or("").to_owned();
+        return [
+            ("Backdrop", back),
+            ("Thumb", text(&it["ImageTags"], "Thumb")),
+            ("Primary", primary),
+        ]
+        .into_iter()
+        .filter(|(_, tag)| !tag.is_empty())
+        .map(|(kind, tag)| json!({"id":id,"kind":kind,"text":tag,"offset":2}))
+        .collect();
+    }
     if mode == 5 {
         let tag = text(&it["ImageTags"], "Logo");
         let (id, tag) = if tag.is_empty() {
@@ -191,6 +257,9 @@ fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
     limits.max_alloc = Some(64 * 1024 * 1024);
     r.limits(limits);
     let img = r.decode().ok()?;
+    if matches!(mode, 6..=8) && img.width() <= img.height() {
+        return None;
+    }
     if img.width() < 8 || img.height() < 8 {
         return None;
     }
@@ -209,8 +278,9 @@ fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
     }
     let (width, height) = match mode {
         4 => (256, 384),
-        2 => (2048, 1280),
-        1 | 3 => (704, 480),
+        2 | 6 => (2048, 1280),
+        7 => (3840, 2160),
+        1 | 3 | 8 => (704, 480),
         _ => (480, 720),
     };
 
@@ -241,7 +311,11 @@ pub(super) fn request(
         apply(ui, None);
         return;
     };
-    let key = first.to_string();
+    let key = if mode == 6 || mode == 7 {
+        format!("{mode}:{choices:?}")
+    } else {
+        first.to_string()
+    };
     if let Some(img) = state(|s| s.decoded.get(&key)) {
         if valid() {
             apply(ui, Some(img))
@@ -349,7 +423,7 @@ pub(super) fn prepare_slides(ui: &WindowUI) {
         request(
             ui,
             it,
-            1,
+            8,
             2,
             move || guard.load(Ordering::Relaxed) == generation,
             move |ui, img| {
@@ -403,7 +477,7 @@ fn prefetch(ui: &WindowUI, epoch: Arc<AtomicUsize>, ticket: usize, mut indices: 
     request(
         ui,
         &it,
-        2,
+        7,
         if (ui.get_slide() - i as i32).abs() == 1 || i == 4 {
             1
         } else {
@@ -436,25 +510,17 @@ pub(super) fn slide(w: &WindowUI, index: i32) {
     request(w, &item, 5, 1, valid.clone(), |ui, img| {
         ui.set_title_art(img.unwrap_or_default())
     });
-    // A history tile may already contain the same backdrop at 704px.
-    // Show it while waiting for the large asset on a cold manual selection.
-    let key = sources(&item, 2).into_iter().next();
-    let preview = key.filter(|q| q["kind"] == "Backdrop").and_then(|mut q| {
-        let full = q.to_string();
-        q["offset"] = json!(1);
-        state(|s| {
-            if s.decoded.get(&full).is_none() {
-                s.decoded.get(&q.to_string())
-            } else {
-                None
+    // Never keep the previous title's artwork on a failed or slow request.
+    // The small carousel thumbnail can paint while the original loads.
+    w.set_hero_ready(false);
+    let preview_guard = valid.clone();
+    request(w, &item, 8, 1, preview_guard, |ui, img| {
+        if !ui.get_hero_ready() {
+            if let Some(img) = img {
+                display(ui, img)
             }
-        })
+        }
     });
-    if let Some(img) = preview {
-        display(w, img)
-    } else {
-        w.set_hero_ready(false)
-    }
     let weak = w.as_weak();
     let current = valid.clone();
     let id = text(&item, "Id");
@@ -468,7 +534,7 @@ pub(super) fn slide(w: &WindowUI, index: i32) {
             }
         }
     });
-    request(w, &item, 2, 0, valid, move |ui, img| {
+    request(w, &item, 7, 0, valid, move |ui, img| {
         let Some(image) = img else { return };
         display(ui, image);
     });
@@ -487,6 +553,42 @@ fn display(ui: &WindowUI, image: Image) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_never_uses_the_episode_image_or_provider_id() {
+        let ep = json!({"Id":"e","Type":"Episode","SeriesId":"s","ProviderIds":{"Tmdb":"22"},"ImageTags":{"Primary":"frame","Thumb":"frame"},"BackdropImageTags":["still"]});
+        for mode in [7, 8] {
+            assert!(sources(&ep, mode)
+                .iter()
+                .all(|q| q["id"] == "s" && q["text"] == ""));
+        }
+        assert_eq!(sources(&ep, 7)[0]["kind"], "TMDBSeries");
+        assert!(sources(&json!({"Id":"orphan","Type":"Episode"}), 7).is_empty());
+        let movie = json!({"Id":"m","Type":"Movie","ProviderIds":{"Tmdb":"123"}});
+        assert_eq!(
+            sources(&movie, 7)[0],
+            json!({"id":"m","kind":"TMDBMovie","text":"123","offset":7})
+        );
+    }
+
+    #[test]
+    fn episode_artwork_never_falls_back_to_the_series() {
+        let mut row = json!({"Id":"e2","Type":"Episode","SeriesId":"s","ParentBackdropItemId":"s","ParentBackdropImageTags":["bg"],"ParentThumbItemId":"s","SeriesPrimaryImageTag":"poster"});
+        assert!(sources(&row, 6).is_empty());
+        row["ImageTags"] = json!({"Thumb":"land","Primary":"frame"});
+        row["PrimaryImageItemId"] = json!("s");
+        assert_eq!(
+            sources(&row, 6),
+            vec![json!({"id":"e2","kind":"Thumb","text":"land","offset":2})]
+        );
+        row["BackdropImageTags"] = json!(["wide"]);
+        assert_eq!(sources(&row, 6)[0]["kind"], "Backdrop");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(13, 20)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        assert!(decode(png.into_inner(), 6).is_none())
+    }
 
     #[test]
     fn only_declared_logos_are_fetched() {

@@ -34,8 +34,9 @@ func init() { mhlog.SetLevel(mhlog.SILENT) }
 // Only labels and opaque IDs cross back to Slint. Subscription URLs and
 // passwords are kept out of errors, media requests and profile exports.
 type proxyNode struct {
-	ID, Name, Type string
-	Data           json.RawMessage
+	ID, Name, Type    string
+	Data              json.RawMessage
+	RequireValidDates bool `json:",omitempty"`
 }
 type proxySource struct {
 	ID, Name, Link string
@@ -227,6 +228,9 @@ func parseNodes(source string, data []byte) ([]proxyNode, error) {
 	var out []proxyNode
 	seen := map[string]int{}
 	for _, m := range rows {
+		// An explicit strict policy takes precedence. Legacy profiles did
+		// not persist this field. Never send a blanket skip to the adapter.
+		allowExpired, parseErr := strconv.ParseBool(fmt.Sprint(m["skip-cert-verify"]))
 		if !normalizeProxy(m) {
 			continue
 		}
@@ -246,7 +250,7 @@ func parseNodes(source string, data []byte) ([]proxyNode, error) {
 		if err != nil || len(raw) > 64<<10 {
 			continue
 		}
-		out = append(out, proxyNode{digest(source + "\x00" + kind + "\x00" + name), name, kind, raw})
+		out = append(out, proxyNode{ID: digest(source + "\x00" + kind + "\x00" + name), Name: name, Type: kind, Data: raw, RequireValidDates: parseErr == nil && !allowExpired && tlsPeer(m) != ""})
 	}
 	if len(out) == 0 {
 		return nil, errFeed
@@ -262,7 +266,9 @@ func (nodeDialer) ListenPacket(ctx context.Context, network, address string, _ n
 	return (&net.ListenConfig{}).ListenPacket(ctx, network, address)
 }
 
-func (n proxyNode) adapter() (p C.Proxy, err error) {
+func (n proxyNode) adapter() (C.Proxy, error) { return n.newAdapter("") }
+
+func (n proxyNode) newAdapter(pin string) (p C.Proxy, err error) {
 	defer func() {
 		if recover() != nil {
 			p = nil
@@ -273,9 +279,19 @@ func (n proxyNode) adapter() (p C.Proxy, err error) {
 	if json.Unmarshal(n.Data, &m) != nil || !normalizeProxy(m) || m["type"] != n.Type {
 		return nil, errNode
 	}
+	host := tlsPeer(m)
+	if pin != "" {
+		if host == "" {
+			return nil, errNode
+		}
+		m["fingerprint"] = pin
+	}
 	p, err = adapter.ParseProxy(m, adapter.WithDialerForAPI(&nodeDialer{net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}}))
 	if err != nil {
 		return nil, errNode
+	}
+	if host != "" && pin == "" {
+		return &chainProxy{Proxy: p, node: n, host: host}, nil
 	}
 	return p, nil
 }
@@ -299,7 +315,7 @@ func viaNode(p C.Proxy) func(context.Context, string, string) (net.Conn, error) 
 		defer cancel()
 		c, e := p.DialContext(ctx, dst)
 		if e != nil {
-			return nil, errors.New("代理节点连接失败，请检查节点或更换线路")
+			return nil, proxyFailure(e)
 		}
 		return c, nil
 	}

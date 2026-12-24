@@ -20,8 +20,6 @@ fn dv_profile(track: &Value) -> u8 {
 
 #[derive(Clone)]
 pub enum Control {
-    #[cfg(windows)]
-    Frame,
     Toggle,
     Jump(i32),
     Stop,
@@ -458,11 +456,6 @@ pub fn run(
         }
         for ctl in pending.take().into_iter().chain(controls.try_iter()) {
             let result = match ctl {
-                #[cfg(windows)]
-                Control::Frame => {
-                    p.sync_frame();
-                    Ok(())
-                }
                 Control::Stop => break 'player,
                 Control::Toggle => p.command(&["cycle", "pause"]),
                 Control::Jump(delta) => p.command(&["seek", &delta.to_string(), "relative+exact"]),

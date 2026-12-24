@@ -95,7 +95,7 @@ at(1);assert(#commands==0);check("跳过片头",false);at(1424);check("下一集
 start({resumed=true,auto_intro=true},false,0,41);at(2);assert(#commands==0);check("跳过片头",false)
 -- Exercise the same OSD buttons as a mouse. No estimates in the menu.
 local function show_chapters(count)
-    click(602,42);at(cur);check("章节  "..count,true)
+    click(619,551);at(cur);check("章节  "..count,true)
 end
 start({},false,0)
 at(0);show_chapters(0);check("章节 1",false);check("片头",false);check("片尾",false)
@@ -120,7 +120,7 @@ print("PASS: OSD chapter menu, empty/reset, wheel, sorted exact seeks, markers, 
 -- Reversing the visible rows must send the original playlist index.
 start({},true,2)
 msg["lp-list"]({rows={"E1","E2","E3","E4"},current=1,next=2,reverse=false})
-at(90);click(773,42);at(90);check("倒序",true)
+at(90);click(882,42);at(90);check("倒序",true)
 assert(drawn:find("E1")<drawn:find("E4"))
 click(750,296);at(90);check("正序",true)
 assert(drawn:find("E4")<drawn:find("E1"))

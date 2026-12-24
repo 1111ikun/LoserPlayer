@@ -4,6 +4,7 @@
         <item name="android:statusBarColor">@color/launch_surface</item>
         <item name="android:navigationBarColor">@color/launch_surface</item>
         <item name="android:colorAccent">#C1F86A</item>
+        <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowNoTitle">true</item>
     </style>
 </resources>

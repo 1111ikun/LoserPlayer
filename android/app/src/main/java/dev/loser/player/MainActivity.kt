@@ -146,7 +146,7 @@ internal val Shape=RoundedCornerShape(13.dp)
     Row(modifier.horizontalScroll(rememberScrollState()),Arrangement.spacedBy(9.dp),Alignment.CenterVertically,content)
 }
 
-internal data class Page(val kind:String,val name:String="",val id:String="",val series:String="",val nonce:Long=System.nanoTime(),val desc:Boolean=false,val anchor:Json?=null,val preview:Json?=null){
+internal data class Page(val kind:String,val name:String="",val id:String="",val series:String="",val nonce:Long=System.nanoTime(),val desc:Boolean=false,val anchor:Json?=null,val preview:Json?=null,val chosen:Json?=null){
     val heading get()=if(kind=="person")"$name · 参演作品" else name
     fun browseText(term:String)=when(kind){
         "search"->term
@@ -187,6 +187,19 @@ internal class Router{
     fun go(p:Page){history.add(p)}
     fun back(){if(history.isNotEmpty())history.removeAt(history.lastIndex)}
     fun open(it:Json){it.destination(page.series)?.let(::go)}
+    // Preserve the selection on both the grid and its matching series.
+    // Keep page nonces so returning from detail restores the scroll position.
+    fun chooseEpisode(ep:Json?){
+        val last=history.lastIndex
+        val owner=page
+        if(owner.kind!="season" && owner.kind!="series")return
+        if(ep!=null && (ep.s("Id").isBlank() || (ep.s("SeriesId").isNotEmpty() && ep.s("SeriesId")!=owner.series)))return
+        history[last]=owner.copy(chosen=ep)
+        if(owner.kind=="season" && last>0){
+            val parent=history[last-1]
+            if(parent.kind=="series" && parent.id==owner.series)history[last-1]=parent.copy(chosen=ep)
+        }
+    }
     fun signed(view:Json,server:String){
         Api.restoreAttempted=true
         if(Api.login!=view.n("LoginID"))Api.clearSession()
@@ -813,7 +826,7 @@ class MainActivity:ComponentActivity(){
     val isSeries=p.kind=="series"
     var seasonsReady by remember{mutableStateOf(!isSeries)}
     var savedAnchor by rememberSaveable(p.id){mutableStateOf(p.anchor?.toString())}
-    var anchor by remember(p.id){mutableStateOf(savedAnchor?.let{Json(it)})}
+    var anchor by remember(p.id){mutableStateOf(p.chosen?:savedAnchor?.let{Json(it)})}
     var seasonId by rememberSaveable{mutableStateOf("")}
     var selectedId by rememberSaveable{mutableStateOf("")}
     var favorite by remember{mutableStateOf(false)}
@@ -865,7 +878,7 @@ class MainActivity:ComponentActivity(){
     if(item==null || (d==null && err.isNotBlank())){Column(Modifier.padding(Inset)){if(err.isNotBlank()){Notice(err);Pill("重试"){r.refresh++}}else CircularProgressIndicator()};return}
     val feed=if(isSeries && seasonsReady)rememberFeed(p.id,seasonId,anchor=anchor) else null
     val season=seasons.firstOrNull{it.s("Id")==seasonId}
-    val selected=if(isSeries) selectedId.ifBlank {
+    val selected=if(isSeries) p.chosen?.s("Id")?:selectedId.ifBlank {
         val rows=feed?.rows.orEmpty()
         (rows.firstOrNull{it.progress()>0 && !it.obj("UserData").b("Played")}
             ?:rows.firstOrNull{!it.obj("UserData").b("Played")}?:rows.firstOrNull())?.s("Id").orEmpty()
@@ -932,8 +945,15 @@ class MainActivity:ComponentActivity(){
     }
     @Composable fun DetailArt(){
         val portrait=!tv && !split && layout==PadLayout.Compact
-        Box(Modifier.fillMaxWidth().heightIn(min=when{portrait->270.dp;split->330.dp;else->235.dp})){
-            Backdrop(item,portrait || split,Modifier.matchParentSize())
+        Box(Modifier.fillMaxWidth().heightIn(min=when{portrait->270.dp;split->330.dp;tv->282.dp;else->235.dp})){
+            val row=if(isSeries)feed?.rows?.firstOrNull{it.s("Id")==selected} else p.preview
+            val photo=when{
+                isSeries && (p.chosen!=null || selectedId.isNotBlank())->selectedEpisode?.takeIf{it.s("Id")==selected}
+                    ?:row?:anchor?.takeIf{it.s("Id")==selected}?:json("Id" to selected)
+                !isSeries && (item.s("Type")=="Episode" || p.preview?.s("Type")=="Episode")->item
+                else->null
+            }
+            Backdrop(item,portrait || split,Modifier.matchParentSize(),photo,row)
             Box(Modifier.padding(start=Inset,top=12.dp)){
                 if(tv)Pill("返回"){r.back()} else OverlayIcon(Icons.AutoMirrored.Filled.ArrowBack,"返回"){r.back()}
             }
@@ -964,6 +984,7 @@ class MainActivity:ComponentActivity(){
                 LazyRow(state=seasonScroll,contentPadding=PaddingValues(horizontal=Inset),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(seasons){s->Pill(s.s("Name"),s.s("Id")==seasonId){
                         if(seasonId!=s.s("Id")){
+                            r.chooseEpisode(null)
                             selectedId=""
                             anchor=null
                             savedAnchor=null
@@ -977,7 +998,7 @@ class MainActivity:ComponentActivity(){
             if(feed!=null)item(key="episodes"){
                 EpisodeShelf(r,feed,selected,season?.s("Name")?:p.name){ep->
                     if(selected==ep.s("Id"))r.open(ep)
-                    else {selectedId=ep.s("Id");savedAnchor=ep.toString();err=""}
+                    else {r.chooseEpisode(ep);selectedId=ep.s("Id");savedAnchor=ep.toString();err=""}
                 }
             }
             if(cast.isNotEmpty())item(key="cast"){Shelf(r,"演职人员",cast)}

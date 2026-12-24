@@ -24,6 +24,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
     val scope=rememberCoroutineScope()
     var model by remember{mutableStateOf(json())}
     var rules by remember{mutableStateOf(json())}
+    var tmdb by remember{mutableStateOf("")}
     var link by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf("")}
     var mode by remember{mutableStateOf("Page")}
@@ -48,7 +49,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
         if(busy.isNotEmpty())return
         val task=System.nanoTime()
         val owner=Api.login
-        val credential=if(kind=="feed" || kind=="node")link.trim() else ""
+        val credential=when(kind){"feed","node"->link.trim();"tmdb"->tmdb.trim();else->""}
         val target=if(video)"video" else "page"
         val before=rules
         val edited=if(video && draft.trim()!=rules.s("VideoOrigin") && kind in listOf("edges","probe"))
@@ -81,6 +82,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     "probe"->Unit
                     "test-nodes"->checks=checks+out.list("Checks").associateBy{it.s("ID")}
                     else->{
+                        if(kind=="tmdb" || kind=="tmdb-clear"){tmdb="";Api.clearImages()}
                         model=out
                         rules=out.obj("Rules")
                         if(kind=="get" || draft==edited.s("VideoOrigin"))draft=rules.s("VideoOrigin")
@@ -192,6 +194,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                 Pill("线路",section==0){tab(0)}
                 Pill("订阅与节点",section==1){tab(1)}
                 Pill("CF 优选",section==2){tab(2)}
+                Pill("首页横图",section==3){tab(3)}
             }
         }
         LazyColumn(Modifier.weight(1f),state=listState,contentPadding=PaddingValues(horizontal=Inset,vertical=12.dp),
@@ -224,7 +227,22 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     }
                 }
             }
-            if(section==2){
+            if(section==3){
+                item{
+                    Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+                        Heading("高清轮播横图")
+                        Hint(if(model.b("TMDBEnabled"))"已启用 TMDB，无法获取时自动使用媒体服务器横图。" else "当前使用媒体服务器原图。配置后优先从 TMDB 获取电影或整部剧的横图。")
+                        Field("TMDB API Read Access Token 或 API Key",tmdb,secret=true){if(busy.isEmpty())tmdb=it}
+                        Strip{
+                            Pill("保存并启用",true){request("tmdb")}
+                            if(model.b("TMDBEnabled"))Pill("移除并关闭"){request("tmdb-clear")}
+                        }
+                        Hint("凭据仅在本机加密保存，按服务器独立设置。启用后将向 TMDB 请求影片或剧集 ID 对应的图片。")
+                        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.tmdb),"TMDB",Modifier.width(88.dp))
+                        Hint("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                    }
+                }
+            }else if(section==2){
                 item{
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                         if(video){

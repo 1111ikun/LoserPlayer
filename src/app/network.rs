@@ -122,6 +122,7 @@ fn populate(n: &NetworkUI, data: &Value, first: bool) {
     n.set_server(text(data, "Server").into());
     n.set_origin(text(data, "Origin").into());
     n.set_last_url(text(data, "Last").into());
+    n.set_tmdb_enabled(data["TMDBEnabled"] == true);
     if first {
         let r = &data["Rules"];
         n.set_page_id(text(r, "Page").into());
@@ -245,6 +246,7 @@ fn follow_edges(ui: &WindowUI, ticket: usize) {
 
 fn finish(ui: &WindowUI) {
     let n = ui.global::<NetworkUI>();
+    n.set_tmdb("".into());
     n.set_link("".into());
     n.set_test_file("".into());
     n.set_alias("".into());
@@ -334,7 +336,7 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             kind = "get";
         }
         "tab" => {
-            n.set_tab(index);
+            n.set_tab(if index == 3 { 4 } else { index });
             n.set_confirm(false);
             if index == 2 {
                 n.set_video_mode(false);
@@ -463,7 +465,7 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             video = n.get_video_mode();
             reset_edges(&n);
         }
-        "apply" | "get" | "probe" => {}
+        "apply" | "get" | "probe" | "tmdb" | "tmdb-clear" => {}
         _ => return,
     }
     let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -484,6 +486,9 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
     }
     if matches!(kind, "test-nodes" | "feed" | "refresh") {
         follow_edges(ui, ticket);
+    }
+    if action == "tmdb" {
+        q["password"] = json!(n.get_tmdb().trim());
     }
     if action == "import" {
         q["password"] = json!(n.get_link().as_str());
@@ -556,6 +561,14 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
                     n.set_video_mode(false);
                     filter(&n);
                     n.set_tab(3);
+                }
+                "tmdb" | "tmdb-clear" => {
+                    n.set_tmdb("".into());
+                    n.set_tmdb_enabled(data["TMDBEnabled"] == true);
+                    state(|s| s.decoded = Default::default());
+                    if ui.get_tab() == "latest" && ui.get_logged() {
+                        super::art::slide(&ui, ui.get_slide());
+                    }
                 }
                 "probe" => {}
                 "apply" => {

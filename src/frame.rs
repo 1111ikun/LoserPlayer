@@ -1,9 +1,14 @@
 // Keep the OS title bar, snap layouts, hit testing and restore behavior on
 // both HWNDs. Older Windows versions ignore unsupported DWM attributes.
-use std::sync::atomic::{AtomicBool, Ordering};
-static NIGHT: AtomicBool = AtomicBool::new(false);
-pub fn set_dark(value: bool) {
-    NIGHT.store(value, Ordering::Relaxed);
+pub fn attach(ui: &crate::WindowUI) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use slint::ComponentHandle;
+    let handle = ui.window().window_handle();
+    if let Ok(window) = handle.window_handle() {
+        if let RawWindowHandle::Win32(win) = window.as_raw() {
+            apply(win.hwnd.get());
+        }
+    }
 }
 
 pub fn apply(hwnd: isize) {
@@ -11,13 +16,12 @@ pub fn apply(hwnd: isize) {
     extern "system" {
         fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const u32, size: u32) -> i32;
     }
-    let dark = NIGHT.load(Ordering::Relaxed);
     let set = |key, value: u32| unsafe { DwmSetWindowAttribute(hwnd, key, &value, 4) };
-    if set(20, dark as u32) < 0 {
-        set(19, dark as u32);
+    if set(20, 1) < 0 {
+        set(19, 1);
     }
     // DWMWA_BORDER_COLOR, CAPTION_COLOR and TEXT_COLOR use COLORREF (BGR).
-    set(34, if dark { 0x292723 } else { 0xe4e1df });
-    set(35, if dark { 0x110e0d } else { 0xf9f7f6 });
-    set(36, if dark { 0xfaf9f8 } else { 0x1b1715 });
+    set(34, 0x292723);
+    set(35, 0x110e0d);
+    set(36, 0xfaf9f8);
 }

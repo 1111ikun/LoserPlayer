@@ -242,7 +242,6 @@ fn card(it: &Value) -> Card {
     c
 }
 mod accounts;
-mod appearance;
 mod art;
 mod detail;
 mod episodes;
@@ -708,6 +707,17 @@ fn navigate(w: &WindowUI, kind: &str) {
         w.set_busy(false);
         w.set_status("".into());
     }
+    if w.get_drawer() && matches!(kind, "latest" | "views" | "favorites" | "resume" | "search") {
+        if kind == "search" && w.get_query().trim().is_empty() {
+            w.set_status("请输入搜索内容".into());
+            return;
+        }
+        if w.get_detail_preview() {
+            w.invoke_close_detail();
+        }
+        w.set_drawer(false);
+        state(|s| s.parents.clear());
+    }
     let mut p = Page {
         kind: kind.into(),
         ..Default::default()
@@ -741,9 +751,65 @@ fn navigate(w: &WindowUI, kind: &str) {
     load(w, p, "reset");
 }
 
+fn source_quality(source: &Value) -> String {
+    let streams = source["MediaStreams"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut labels = Vec::new();
+    if let Some(v) = streams.iter().find(|s| s["Type"] == "Video") {
+        let w = num(v, "Width");
+        let h = num(v, "Height");
+        if w >= 3800 || h >= 2160 {
+            labels.push("4K".to_owned())
+        } else if h > 0 {
+            labels.push(format!("{h}p"))
+        }
+        let range = text(v, "VideoRangeType");
+        let range = if range.is_empty() {
+            text(v, "VideoRange")
+        } else {
+            range
+        };
+        if !range.is_empty() && range != "SDR" && range != "Unknown" {
+            labels.push(range)
+        }
+    }
+    if let Some(a) = streams.iter().find(|s| s["Type"] == "Audio") {
+        match num(a, "Channels") {
+            6 => labels.push("5.1".into()),
+            8 => labels.push("7.1".into()),
+            _ => {}
+        }
+    }
+    labels.join("   ")
+}
+
+fn source_names(srcs: &[Value]) -> Vec<String> {
+    srcs.iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let name = text(v, "Name");
+            if !name.is_empty() {
+                name
+            } else if num(v, "Size") > 0 {
+                format!("版本 {} · {}", i + 1, size(num(v, "Size")))
+            } else {
+                format!("版本 {}", i + 1)
+            }
+        })
+        .collect()
+}
+
 fn set_tracks(ui: &WindowUI, index: i32) {
     state(|s| {
-        let v = &s.detail["MediaSources"][index.max(0) as usize];
+        let selected = if ui.get_is_series() {
+            &s.episodes.source
+        } else {
+            &s.detail
+        };
+        let v = &selected["MediaSources"][index.max(0) as usize];
+        ui.set_quality(source_quality(v).into());
         let mut names = vec!["自动".into()];
         let mut titles = vec!["自动".into(), "关闭".into()];
         let mut ai = 0;
@@ -787,7 +853,7 @@ fn set_tracks(ui: &WindowUI, index: i32) {
         ui.set_subtitles(strings(titles));
         ui.set_audio_idx(ai);
         ui.set_sub_idx(si);
-        let duration = num(v, "RunTimeTicks").max(num(&s.detail, "RunTimeTicks"));
+        let duration = num(v, "RunTimeTicks").max(num(selected, "RunTimeTicks"));
         ui.set_summary(
             format!(
                 "{}  ·  {}  ·  {}",
@@ -916,7 +982,10 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         }
     }
     w.set_is_series(detail["Type"] == "Series");
+    w.set_quality("".into());
+    w.set_series_tracks(false);
     if w.get_is_series() {
+        w.set_local_resume("".into());
         w.set_selection(text(&detail, "Name").into());
         w.set_resume("".into());
         w.set_summary("".into());
@@ -933,18 +1002,7 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
     };
     let preferred = preferred_source(&detail);
     let automatic = srcs.len() == 1 || preferred.is_some();
-    let names = srcs
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let name = text(v, "Name");
-            if name.is_empty() {
-                format!("版本 {} · {}", i + 1, size(num(v, "Size")))
-            } else {
-                name
-            }
-        })
-        .collect();
+    let names = source_names(srcs);
     let local = num(&detail, "LocalPositionTicks");
     w.set_local_resume(
         if local > 0 {
@@ -1300,7 +1358,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let _ = net::api();
         mpv::warm()
     });
-    appearance::init(&ui);
     detail::init(&ui);
     episodes::init(&ui);
     settings::init(&ui);
@@ -1394,11 +1451,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     ui.show()?;
     // winit creates the native window when the event loop resumes. At show()
-    // there may be no HWND yet, even when the saved theme is already active.
+    // there may be no HWND yet.
     #[cfg(windows)]
     let _ = ui
         .as_weak()
-        .upgrade_in_event_loop(|ui| appearance::refresh(&ui));
+        .upgrade_in_event_loop(|ui| crate::frame::attach(&ui));
     slint::run_event_loop()
 }
 thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}

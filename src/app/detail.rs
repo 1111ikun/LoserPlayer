@@ -361,6 +361,9 @@ pub(super) fn preview(ui: &WindowUI, it: &Value, autoplay: bool) {
     if ui.get_dialog() == "synopsis" {
         ui.set_dialog("".into());
     }
+    ui.set_switching_episode(
+        it["Type"] == "Episode" && state(|s| s.episodes.contains(&text(it, "Id"))),
+    );
     ui.set_detail_preview(true);
     ui.set_queued_play(autoplay);
     state(|s| s.queued_at = autoplay.then(std::time::Instant::now));
@@ -369,6 +372,8 @@ pub(super) fn preview(ui: &WindowUI, it: &Value, autoplay: bool) {
     ui.set_selection(card(it).title);
     ui.set_summary("".into());
     ui.set_credits("".into());
+    ui.set_quality("".into());
+    ui.set_series_tracks(false);
     ui.set_can_play(true);
     ui.set_detail_scroll(0.);
     ui.set_backdrop(Image::default());
@@ -412,7 +417,9 @@ fn header(ui: &WindowUI, meta: &Value) -> (Arc<AtomicUsize>, usize) {
     });
     let ticket = gen.fetch_add(1, Ordering::Relaxed) + 1;
     ui.set_detail_logo(Image::default());
-    for mode in [2, 5] {
+    let photo = if meta["Type"] == "Episode" { 6 } else { 2 };
+    ui.set_backdrop(Image::default());
+    for mode in [photo, 5] {
         let guard = gen.clone();
         art::request(
             ui,
@@ -464,6 +471,10 @@ pub(super) fn show(ui: &WindowUI, v: &Value, old: &Value) {
     let mut meta = v.clone();
     for k in [
         "ImageTags",
+        "ParentLogoItemId",
+        "ParentLogoImageTag",
+        "PrimaryImageTag",
+        "PrimaryImageItemId",
         "BackdropImageTags",
         "ParentBackdropImageTags",
         "SeriesId",
@@ -477,6 +488,17 @@ pub(super) fn show(ui: &WindowUI, v: &Value, old: &Value) {
     ] {
         if meta[k].is_null() || meta[k] == "" || meta[k] == 0 {
             meta[k] = old[k].clone();
+        }
+    }
+    if meta["Type"] == "Episode" && old["Id"] == meta["Id"] {
+        for key in ["Primary", "Thumb", "Logo"] {
+            if text(&meta["ImageTags"], key).is_empty() && !text(&old["ImageTags"], key).is_empty()
+            {
+                meta["ImageTags"][key] = old["ImageTags"][key].clone();
+            }
+        }
+        if meta["BackdropImageTags"][0].is_null() {
+            meta["BackdropImageTags"] = old["BackdropImageTags"].clone();
         }
     }
     let (gen, ticket) = header(ui, &meta);

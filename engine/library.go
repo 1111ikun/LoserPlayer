@@ -58,16 +58,17 @@ type info struct {
 type credit struct{ Id, Name, Role, Type, PrimaryImageTag string }
 
 type item struct {
-	PreferredSourceId                                     string    `json:",omitempty"`
-	LocalPositionTicks                                    int64     `json:",omitempty"`
-	PrimaryImageItemId, ParentThumbImageTag               string    `json:",omitempty"`
-	ChildCount                                            int       `json:",omitempty"`
-	Chapters                                              []chapter `json:",omitempty"`
-	IsMissing, IsVirtualItem                              bool      `json:",omitempty"`
-	LocationType                                          string    `json:",omitempty"`
-	People                                                []credit  `json:",omitempty"`
-	SeasonId, OfficialRating, OriginalTitle, PremiereDate string    `json:",omitempty"`
-	Role, PrimaryImageTag, CollectionType                 string    `json:",omitempty"`
+	ProviderIds                                           providerIDs `json:",omitempty"`
+	PreferredSourceId                                     string      `json:",omitempty"`
+	LocalPositionTicks                                    int64       `json:",omitempty"`
+	PrimaryImageItemId, ParentThumbImageTag               string      `json:",omitempty"`
+	ChildCount                                            int         `json:",omitempty"`
+	Chapters                                              []chapter   `json:",omitempty"`
+	IsMissing, IsVirtualItem                              bool        `json:",omitempty"`
+	LocationType                                          string      `json:",omitempty"`
+	People                                                []credit    `json:",omitempty"`
+	SeasonId, OfficialRating, OriginalTitle, PremiereDate string      `json:",omitempty"`
+	Role, PrimaryImageTag, CollectionType                 string      `json:",omitempty"`
 	Id, Name, Type                                        string
 	SeriesName, Overview                                  string            `json:",omitempty"`
 	SeriesId, SeriesPrimaryImageTag                       string            `json:",omitempty"`
@@ -143,6 +144,7 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 		} else {
 			args.Set("Fields", "SeriesName,SeriesId,ProductionYear,RunTimeTicks,UserData")
 		}
+		args.Set("Fields", args.Get("Fields")+",ProviderIds")
 		args.Set("GroupItems", "true")
 	case "series", "detail-seasons":
 		path = "/Shows/" + url.PathEscape(q.ID) + "/Seasons"

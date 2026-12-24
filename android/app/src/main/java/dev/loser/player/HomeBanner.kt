@@ -1,6 +1,10 @@
 package dev.loser.player
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -21,7 +25,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -62,16 +65,45 @@ internal fun Json.metadata():String=listOfNotNull(
         maxLines=if(logo==null)2 else 1,overflow=TextOverflow.Ellipsis)
 }
 
-@Composable internal fun Backdrop(item:Json,portrait:Boolean,modifier:Modifier,fade:Color=Bg){
-    Box(modifier.background(Color(0xff191c21))){
-        Poster(item,true,true,Modifier.matchParentSize())
+// A short fully opaque tail masks subpixel differences between the scaled
+// artwork and the lazy list item on TV, including during focus scrolling.
+internal fun backdropFade(portrait:Boolean) = listOf(
+    0f to Color(0x99090a0c), .25f to Color(0x000d0e11),
+    (if(portrait).43f else .52f) to Color(0x120d0e11),
+    (if(portrait).60f else .69f) to Color(if(portrait)0x9b0d0e11 else 0x420d0e11),
+    (if(portrait).70f else .81f) to Color(if(portrait)0xd90d0e11 else 0x9c0d0e11),
+    .90f to Color(0xe60d0e11), .95f to Color(0xf90d0e11), .98f to Color(0xff0d0e11), 1f to Color(0xff0d0e11)
+)
+
+@Composable internal fun Backdrop(item:Json,portrait:Boolean,modifier:Modifier,episode:Json?=null,preview:Json?=null,home:Boolean=false){
+    val fade=remember(portrait){Brush.verticalGradient(*backdropFade(portrait).toTypedArray())}
+    val canvas=Bg
+    Box(modifier.background(canvas).clipToBounds().drawWithContent{
+        drawContent()
+        // On some TV GPUs the last scanline of a gradient samples the art.
+        // Paint across the clip boundary, not just up to its last texel.
+        drawRect(canvas,androidx.compose.ui.geometry.Offset(0f,size.height-2f),androidx.compose.ui.geometry.Size(size.width,4f))
+    }){
+        if(!home && episode==null) Poster(item,true,true,Modifier.matchParentSize())
+        else {
+            val sources=remember(home,item,episode,preview,Api.login){
+                if(home)Api.bannerArt(item) else Api.episodeArt(requireNotNull(episode),preview)
+            }
+            key(sources){
+                val image by produceState<android.graphics.Bitmap?>(null,sources){
+                    // A slow provider should never prevent an initial library preview.
+                    val small=if(home && sources.size>1)launch {
+                        delay(170)
+                        Api.landscape(listOf(sources[1].copy(offset=1)))?.let{if(value==null)value=it}
+                    } else null
+                    Api.landscape(sources)?.let{value=it;small?.cancel()}
+                }
+                image?.let{Image(it.asImageBitmap(),null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)}
+            }
+        }
         if(!portrait)Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
             0f to Color(0xef07090b),.32f to Color(0xb3090a0d),.8f to Color.Transparent)))
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-            0f to Color(0x99090a0c),.24f to Color.Transparent,
-            (if(portrait).45f else .55f) to Color(0x16000000),
-            (if(portrait).66f else .84f) to Color(if(portrait)0xde0d0e11 else 0x880d0e11),
-            .90f to Color(0xf00d0e11),1f to fade)))
+        Box(Modifier.matchParentSize().background(fade))
     }
 }
 
@@ -128,7 +160,7 @@ private val glass=Color(0x55000000)
         if(items.size<2)return@LaunchedEffect
         delay(if(Api.tier<=2)650 else 260)
         val pos=bannerIndex(current,1,items.size)
-        runCatching{Api.poster(items[pos],true,true)}
+        Api.landscape(Api.bannerArt(items[pos]))
     }
     LaunchedEffect(items,current,held,manual){
         if((!held || !manual) && items.size>1){delay(6500);index=bannerIndex(current,1,items.size)}
@@ -182,9 +214,9 @@ private val glass=Color(0x55000000)
     val label=if(!canPlay)"查看详情" else if(resumeTicks(slide)>0)"继续播放" else "立即播放"
     fun play(){if(!canPlay)r.open(slide) else startPlayback(context,slide,ticks=resumeTicks(slide),quick=true)}
     Box(Modifier.fillMaxWidth().heightIn(min=height).then(gestures)){
-        if(tv)Backdrop(slide,false,Modifier.matchParentSize())
+        if(tv)Backdrop(slide,false,Modifier.matchParentSize(),home=true)
         else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(320),label="backdrop"){
-            Backdrop(it,phone,Modifier.fillMaxSize())
+            Backdrop(it,phone,Modifier.fillMaxSize(),home=true)
         }
         if(!tv)HomeTools(r)
         Column(Modifier.align(if(phone)Alignment.BottomCenter else Alignment.BottomStart)

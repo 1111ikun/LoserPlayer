@@ -300,7 +300,7 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
                         val on=ep.s("Id")==selected
                         Row(Modifier.fillMaxWidth().action(on,color=Color.Transparent){select(ep)}.padding(6.dp),
                             horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
-                            Box(Modifier.fillMaxWidth(.42f).aspectRatio(16/9f).clip(Shape)){
+                            Box(Modifier.fillMaxWidth(.42f).aspectRatio(16/9f).clip(Shape).then(if(on)Modifier.border(2.dp,Lime,Shape) else Modifier)){
                                 Poster(ep,true,modifier=Modifier.matchParentSize())
                                 val ticks=ep.n("RunTimeTicks")
                                 if(ticks>0 && ep.progress()>0)Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/ticks).coerceIn(0f,1f)).height(3.dp).background(Neon))
@@ -328,7 +328,7 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
 }
 
 @Composable internal fun SeasonGrid(r:Router,p:Page){
-    val feed=rememberFeed(p.series,p.id,p.desc,p.anchor)
+    val feed=rememberFeed(p.series,p.id,p.desc,remember(p.nonce){p.chosen?:p.anchor})
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){Hint(if(feed.total>0)"共 "+feed.total+" 集" else "选集")}
@@ -348,8 +348,8 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
                 verticalArrangement=Arrangement.spacedBy(7.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 if(feed.before>0)item(span={GridItemSpan(maxLineSpan)}){EarlierEpisodes(feed)}
                 items(feed.rows,key={it.s("Id")}){ep->
-                    val on=ep.s("Id")==p.anchor?.s("Id")
-                    EpisodeCard(ep,on,if(on)Modifier.fillMaxWidth().focusRequester(current) else Modifier.fillMaxWidth()){r.open(ep)}
+                    val on=ep.s("Id")==(p.chosen?:p.anchor)?.s("Id")
+                    EpisodeCard(ep,on,if(on)Modifier.fillMaxWidth().focusRequester(current) else Modifier.fillMaxWidth()){r.chooseEpisode(ep);r.open(ep)}
                 }
                 if(!feed.finished)item(span={GridItemSpan(maxLineSpan)}){EpisodeEnd(feed)}
             }

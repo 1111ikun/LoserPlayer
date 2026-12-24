@@ -6,11 +6,13 @@ struct Artwork: View {
     @State private var image:UIImage?
     @EnvironmentObject var account:Account
     var body:some View {
-        Rectangle().fill(Color.panel).overlay {
+        let episode = mode == 2 && item.text("Type") == "Episode"
+        Rectangle().fill(episode ? Color.ink : Color.panel).overlay {
             if let image { Image(uiImage:image).resizable().scaledToFill() }
-            else { Image(systemName:"play.fill").foregroundColor(Color.white.opacity(0.28)) }
+            else if !episode && mode != 7 { Image(systemName:"play.fill").foregroundColor(Color.white.opacity(0.28)) }
         }.clipped().clipShape(RoundedRectangle(cornerRadius:13))
         .task(id:"\(account.login)|\(item.id)|\(mode)") {
+            image = nil
             let picture = await Engine.poster(item,mode,account.login)
             if !Task.isCancelled { image = picture }
         }
@@ -128,7 +130,7 @@ struct HomePage:View {
                         ForEach(0..<min(6,latest.count),id:\.self) { i in
                             let item = latest[i]
                             MediaLink(item:item) {
-                                Artwork(item:item,mode:2)
+                                Artwork(item:item,mode:7)
                                     .overlay(LinearGradient(colors:[.clear,.black.opacity(0.9)],startPoint:.center,endPoint:.bottom))
                                     .overlay(alignment:.bottomLeading) {
                                         Text(item.title).font(.title2.bold()).lineLimit(2).padding(16).padding(.bottom,22)

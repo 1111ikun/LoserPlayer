@@ -1,20 +1,15 @@
-import { Palette } from "std-widgets.slint";
-
 export global Look {
-    // Fluent resolves ColorScheme.unknown against the live OS preference.
-    private property <color> system-surface: Palette.background;
-    out property <bool> night: system-surface.red < 128;
-    out property <color> canvas: night ? #0d0e11 : #f6f7f9;
-    out property <color> panel: night ? #191a1e : #ffffff;
-    out property <color> inset: night ? #111216 : #f0f2f5;
-    out property <color> button: night ? #25262b : #e7e9ed;
-    out property <color> hover: night ? #33353b : #dce0e6;
-    out property <color> edge: night ? #383a41 : #d4d8df;
-    out property <color> text: night ? #f8f9fa : #15171b;
-    out property <color> muted: night ? #b4b7be : #555b66;
-    out property <color> accent: night ? #c1f86a : #416509;
-    out property <color> selected: night ? #2a351f : #dff5bd;
-    out property <color> warning: night ? #ffc598 : #963b0a;
+    out property <color> canvas: #0d0e11;
+    out property <color> panel: #191a1e;
+    out property <color> inset: #111216;
+    out property <color> button: #25262b;
+    out property <color> hover: #33353b;
+    out property <color> edge: #383a41;
+    out property <color> text: #f8f9fa;
+    out property <color> muted: #b4b7be;
+    out property <color> accent: #c1f86a;
+    out property <color> selected: #2a351f;
+    out property <color> warning: #ffc598;
     out property <color> neon: #c1f86a;
     out property <color> carbon: #101309;
 }
@@ -62,12 +57,24 @@ export component Field inherits Rectangle {
 }
 export component Round inherits Rectangle {
     in property<image> icon;
+    in property<string> hint;
+    in property<color> ink:root.on-art ? white : Look.text;
+    out property<bool> hovered:area.has-hover;
+    accessible-role:button;
+    accessible-label:hint;
+    accessible-action-default => { if root.enabled {root.hit();} }
     in property<bool> enabled:true;
     in property<bool> on-art;
     callback hit();
     height:34px;width:34px;border-radius:self.width/2;
     background:on-art ? (area.has-hover ? #ffffff44 : #0e10168c) : area.has-hover ? Look.hover : Look.button;
     opacity:root.enabled ? 1 : 0.37;
-    Image {source:root.icon;width:18px;height:18px;colorize:root.on-art ? white : Look.text;}
-    area:=TouchArea{enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.hit();}}
+    Image {source:root.icon;width:18px;height:18px;colorize:root.ink;}
+    area:=TouchArea{mouse-cursor:root.enabled?MouseCursor.pointer:MouseCursor.default;clicked=>{if root.enabled {root.hit();}}}
+    if root.hint!="" && root.hovered: Rectangle {
+        y:parent.height+7px;x:min(parent.width/2 - self.width/2, root.width+27px - self.width);
+        background:#22242bfa;border-color:#ffffff2d;border-width:1px;border-radius:8px;
+        height:31px;width:caption.preferred-width+24px;
+        caption:=Text{color:white;font-size:13px;text:root.hint;}
+    }
 }

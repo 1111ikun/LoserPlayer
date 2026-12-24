@@ -33,6 +33,7 @@ type apiStatus int
 func (e apiStatus) Error() string { return fmt.Sprintf("面板接口返回 HTTP %d", int(e)) }
 
 type client struct {
+	tmdbAfter           atomic.Int64
 	next                nextSlot
 	upcoming            nextPlayback
 	episode             episodeDownload

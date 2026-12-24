@@ -144,6 +144,10 @@ func probeRoute(ctx context.Context, pair *networkPair, root *url.URL, video boo
 	start := time.Now()
 	resp, e := pair.selectLane(&target, video).transport(&target).RoundTrip(req)
 	if e != nil {
+		var cert nodeCertError
+		if errors.As(e, &cert) {
+			return "", errors.New("节点" + cert.Error() + "，请联系服务商检查证书和证书链")
+		}
 		return "", errors.New("连接失败，请检查节点、证书或域名配置")
 	}
 	resp.Body.Close()

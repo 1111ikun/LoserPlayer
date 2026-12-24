@@ -289,7 +289,7 @@ internal object Api {
     }
     data class ArtRequest(val loginId:Long,val id:String,val kind:String,val tag:String,val offset:Int,
         val alternative:Triple<String,String,String>?,val card:Boolean=false){
-        val cacheKey="$loginId/$id/$tag/$kind/$offset/$card"
+        val cacheKey="$loginId/$id/$tag/$kind/$offset/$card/$alternative"
     }
     fun logoRequest(item:Json):ArtRequest? {
         val own=item.obj("ImageTags").s("Logo")
@@ -297,6 +297,50 @@ internal object Api {
         val id=if(own.isBlank())item.s("ParentLogoItemId") else item.s("Id")
         if(id.isBlank() || tag.isBlank())return null
         return ArtRequest(login,id,"Logo",tag,5,null)
+    }
+    // Home banners belong to movies or series. An episode provider ID and
+    // still belong only to its detail page and must not enter this list.
+    fun bannerArt(item:Json):List<ArtRequest>{
+        val child=item.s("Type") in listOf("Episode","Season")
+        val id=item.s(if(child)"SeriesId" else "Id")
+        if(id.isBlank())return emptyList()
+        val kind=if(child || item.s("Type")=="Series")"TMDBSeries" else "TMDBMovie"
+        val tmdb=if(child)"" else item.obj("ProviderIds").s("Tmdb")
+        val tag=when{
+            !child->item.optJSONArray("BackdropImageTags")?.optString(0).orEmpty()
+            item.s("ParentBackdropItemId")==id->item.optJSONArray("ParentBackdropImageTags")?.optString(0).orEmpty()
+            else->""
+        }
+        return listOf(ArtRequest(login,id,kind,tmdb,7,null),
+            ArtRequest(login,id,"Backdrop",tag,7,null),ArtRequest(login,id,"Backdrop",tag,2,null),
+            ArtRequest(login,id,"Thumb",if(child)"" else item.obj("ImageTags").s("Thumb"),2,null))
+    }
+    suspend fun landscape(requests:List<ArtRequest>):Bitmap? {
+        for(request in requests){
+            currentCoroutineContext().ensureActive()
+            val image=try{poster(request)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+            if(image!=null && image.width>image.height)return image
+        }
+        return null
+    }
+    fun episodeArt(episode:Json,preview:Json?=null):List<ArtRequest>{
+        val id=episode.s("Id")
+        if(id.isBlank())return emptyList()
+        val entries=listOfNotNull(episode,preview?.takeIf{it.s("Id")==id})
+        return buildList{
+            for(kind in listOf("Backdrop","Thumb","Primary")){
+                for(row in entries){
+                    val owner=row.s("PrimaryImageItemId")
+                    if(kind=="Primary" && owner.isNotBlank() && owner!=id)continue
+                    val tag=when(kind){
+                        "Backdrop"->row.optJSONArray("BackdropImageTags")?.optString(0).orEmpty()
+                        "Primary"->row.obj("ImageTags").s(kind).ifBlank{row.s("PrimaryImageTag")}
+                        else->row.obj("ImageTags").s(kind)
+                    }
+                    if(tag.isNotBlank() && tag!="null"){add(ArtRequest(login,id,kind,tag,2,null));break}
+                }
+            }
+        }
     }
     fun imageRequest(item:Json,wide:Boolean,hero:Boolean):ArtRequest? {
         val loginId=login
@@ -350,10 +394,15 @@ internal object Api {
                 currentCoroutineContext().ensureActive()
                 val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                 BitmapFactory.decodeByteArray(raw,0,raw.size,opts)
-                val limit=when{offset==5->800;offset==2->if(tier>2)2048 else 1440;offset==1->640;BuildConfig.TV->480;else->640}
+                val limit=when{offset==7->if(tier<=2)1920 else if(tier==3)2560 else 3840;offset==5->800;offset==2->if(tier>2)2048 else 1440;offset==1->640;BuildConfig.TV->480;else->640}
+                if(opts.outWidth<=0 || opts.outHeight<=0 || opts.outWidth.toLong()*opts.outHeight>48_000_000L)return@withContext null
                 opts.inJustDecodeBounds=false
                 opts.inSampleSize=1
                 while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>limit*1.25) opts.inSampleSize*=2
+                if(offset==7){
+                    val pixels=if(tier<=2)2_100_000L else if(tier==3)3_800_000L else 8_400_000L
+                    while(opts.outWidth.toLong()*opts.outHeight/opts.inSampleSize/opts.inSampleSize>pixels)opts.inSampleSize*=2
+                }
                 BitmapFactory.decodeByteArray(raw,0,raw.size,opts)?.let{
                     if(request.card)tvThumbnail(it,tvDensity) else it
                 }?.also{
