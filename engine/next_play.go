@@ -163,6 +163,7 @@ func (c *client) takeNext(q command, prefs settings) *playback {
 	s.preparing = false
 	s.log = newPlayLog(c, q, j.source)
 	s.session.Preloaded = true
+	s.session.mirrorID = q.MirrorID
 	s.stats.Preloaded = true
 	// Closing the adopted stream also releases the temporary parent context.
 	oldCancel := s.cancel

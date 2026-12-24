@@ -172,10 +172,11 @@ internal object Api {
     fun metered(context:Context)=context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
     suspend fun authorize(context:Context,owner:Long,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?,autoAdvance:Boolean=false):Json {
         val sources=item.list("MediaSources")
-        val version=sources.firstOrNull{src.isNotEmpty() && it.s("Id")==src}?:item.preferredSource()?:json()
+        val version=if(src.isNotBlank())sources.firstOrNull{it.s("Id")==src}?:error("原版本已不可用，请重新选择")
+            else item.preferredSource()?:json()
         val constrained=metered(context)
         val limited=context.preferences.getBoolean("short",true) && constrained
-        return call("play","DiskNext" to true,"LoginID" to owner,"ID" to item.s("Id"),"Source" to version.s("Id"),
+        return call("play","DiskNext" to true,"MirrorID" to item.s("MirrorID"),"LoginID" to owner,"ID" to item.s("Id"),"Source" to version.s("Id"),
             "Position" to ticks,"Title" to item.display(),"Audio" to audio,"Subtitle" to sub,
             "Duration" to item.n("RunTimeTicks"),"Series" to item.s("SeriesId"),
             "Constrained" to constrained,"AutoAdvance" to autoAdvance,
@@ -387,10 +388,12 @@ internal object Api {
                 currentCoroutineContext().ensureActive()
                 val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                 BitmapFactory.decodeByteArray(raw,0,raw.size,opts)
-                val limit=when{offset==7->if(tier<=2)1920 else if(tier==3)2560 else 3840;offset==5->800;offset==2->if(tier>2)2048 else 1440;offset==1->640;BuildConfig.TV->480;else->640}
+                val limit=when{offset==7->if(tier<=2)1920 else if(tier==3)2560 else 3840;offset==5->800;offset==2->if(tier>2)2048 else 1440;offset==1->if(tier<=2)760 else 1024;offset==4->384;else->if(tier<=2)768 else 1024}
                 if(opts.outWidth<=0 || opts.outHeight<=0 || opts.outWidth.toLong()*opts.outHeight>48_000_000L)return@withContext null
                 opts.inJustDecodeBounds=false
                 opts.inSampleSize=1
+                // Compare the sampled size after halving too. A height of 960
+                // on a 640-wide portrait should not cost half its resolution.
                 while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>limit*1.25) opts.inSampleSize*=2
                 if(offset==7){
                     val pixels=if(tier<=2)2_100_000L else if(tier==3)3_800_000L else 8_400_000L

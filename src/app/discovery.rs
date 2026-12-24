@@ -58,7 +58,7 @@ pub(super) fn init(ui: &WindowUI) {
        }
        "all"=>{
            if ui.get_query().trim().is_empty(){ui.set_notice("请先输入片名".into());return}
-           cmd=json!({"op":"find-all","text":ui.get_query().trim()});
+           library::search(&ui);return
        }
        "pick"|"up"|"down"=>{
            if row.is_null(){return}
@@ -72,21 +72,9 @@ pub(super) fn init(ui: &WindowUI) {
                  else if action=="down" && n+1<rows.len(){rows.swap(n,n+1)}
                  choices(&ui,rows);
               }
-              "all" if !row["Id"].is_null()=>{
-                  if row["Profile"]==""{ui.set_dialog("".into());open_item(&ui,row,page);}
-                  else{
-                      ui.set_notice(text(&row,"Caption").into());
-                      choices(&ui,vec![row]);ui.set_dialog("cross".into());
-                  }
-              }
               _=>{}
            }
            return
-       }
-       "switch" if !ui.get_playing() && row["Profile"].is_string()=>{
-           state(|s|s.cross_open=Some(row.clone()));
-           accounts::account_action(&ui,json!({"op":"switch","id":row["Profile"]}),"switch");
-           return;
        }
        _=>return
     }
@@ -123,22 +111,6 @@ pub(super) fn init(ui: &WindowUI) {
                   ui.set_notice("点击分区名称切换显示。关闭搜索记录会清空记录。".into());
               }
               "recent"=>choices(&ui,v["Recent"].as_array().cloned().unwrap_or_default()),
-              "all"=>{
-                  let mut rows=vec![];
-                  for g in v["Groups"].as_array().into_iter().flatten(){
-                      let name=text(g,"Name");
-                      if g["Items"].as_array().is_none_or(|a|a.is_empty()){
-                         let status=if g["Failed"]==true{"需要重新登录或暂时不可用"}else{"无匹配影片"};
-                         rows.push(json!({"Caption":format!("{name}　·　{status}")}));
-                      }
-                      for item in g["Items"].as_array().into_iter().flatten(){
-                          let mut row=item.clone();
-                          row["Caption"]=json!(format!("{}　·　{}　{}",name,text(item,"Name"),num(item,"ProductionYear")));
-                          row["Profile"]=g["Profile"].clone();rows.push(row)
-                      }
-                  }
-                  choices(&ui,rows);
-              }
               _=>{}
            }
            ui.set_dialog(dest.into());

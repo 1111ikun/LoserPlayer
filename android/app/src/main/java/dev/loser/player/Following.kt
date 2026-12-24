@@ -1,0 +1,282 @@
+package dev.loser.player
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.*
+
+internal val ProtectEpisodes=compositionLocalOf{false}
+internal val RevealedEpisode=compositionLocalOf{""}
+@Composable internal fun maskEpisode(ep:Json)=ProtectEpisodes.current && !ep.obj("UserData").b("Played") && RevealedEpisode.current!=ep.s("Id")
+@Composable internal fun HiddenEpisode(){
+    Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xff292e34),Color(0xff1c2027)))),contentAlignment=Alignment.Center){
+        Text("防剧透",color=Gray,fontSize=13.sp)
+    }
+}
+private fun Json.show()=obj("Show")
+private fun Json.episode()=obj("Next")
+internal fun Router.followed(series:String)=following.list("Items").find{it.show().s("Id")==series}
+internal fun Router.showsForHome(resume:List<Json>):List<Json>{
+    val uncompleted=resume.map{it.s("SeriesId")}.toSet()
+    return following.list("Items").filter{!it.b("Caught")&&it.episode().progress()==0L&&it.show().s("Id") !in uncompleted}.take(10)
+}
+internal suspend fun Router.track(op:String,id:String="",offset:Int=0,force:Boolean=false,series:String="",confirmed:Boolean=false):Json{
+    val owner=login
+    val stamp=++followStamp
+    val result=Api.call("follow","Kind" to op,"ID" to id,"LoginID" to owner,"Offset" to offset,"Refresh" to force,"Series" to series,"Save" to confirmed)
+    currentCoroutineContext().ensureActive()
+    if(owner==login && followStamp==stamp && !id.startsWith("lp~"))following=result
+    return result
+}
+@Composable private fun rememberTrack(r:Router):(String,String,Int)->Unit{
+    val scope=rememberCoroutineScope()
+    val context=LocalContext.current
+    return {op,id,offset->scope.launch{
+        try{
+            val v=r.track(op,id,offset,force=op=="refresh")
+            val msg=v.s("Warning").ifEmpty{when(op){"add"->"已加入我的追剧";"remove"->"已取消追剧，保留进度和收藏";"refresh"->"已刷新追剧";else->""}}
+            if(msg.isNotBlank())android.widget.Toast.makeText(context,msg,android.widget.Toast.LENGTH_SHORT).show()
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){android.widget.Toast.makeText(context,e.explain(),android.widget.Toast.LENGTH_LONG).show()}
+    }}
+}
+private fun Router.openSeries(card:Json,jump:Long?=null){
+    val show=card.show()
+    val anchor=card.episode().copy()
+    val kind=show.s("Id")
+    if(jump!=null)card.list("Strip").find{it.n("Number")==jump}?.let{
+        anchor.put("Id",it.s("ID")).put("IndexNumber",jump).put("Name","第 $jump 集")
+        anchor.put("UserData",json("Played" to it.b("Played"),"PlaybackPositionTicks" to it.n("Position")))
+    }
+    go(Page("series",show.s("Name"),kind,kind,anchor=anchor,preview=show))
+}
+internal fun matchesFollow(row:Json,filter:Int)=when(filter){
+    1->row.n("New")>0
+    2->!row.b("Caught")&&(row.n("Watched")>0||row.episode().progress()>0)
+    3->row.b("Caught")&&!row.b("Ended")
+    4->row.b("Ended")
+    else->true
+}
+@Composable private fun FollowDialog(r:Router,card:Json,close:()->Unit){
+    val choose=rememberTrack(r)
+    val id=card.show().s("Id")
+    var confirm by remember{mutableStateOf(false)}
+    AlertDialog(onDismissRequest=close,title={Heading(if(confirm)"取消追剧？" else card.show().s("Name"))},
+        text={if(confirm)Hint("仅从追剧列表移除，观看记录与收藏会保留。")else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Hint("已看 ${card.n("Watched")} / ${card.n("Total")} 集")
+            Pill("详情与选集"){close();r.openSeries(card)}
+            Pill(if(card.b("Pinned"))"取消置顶" else "置顶这部剧"){choose("pin",id,0);close()}
+            Pill(if(card.b("Muted"))"开启新集提醒" else "关闭新集提醒"){choose("mute",id,0);close()}
+            Pill("取消追剧"){confirm=true}
+        }},confirmButton={if(confirm)Pill("确认取消"){choose("remove",id,0);close()}else Pill("关闭"){close()}},
+        dismissButton={if(confirm)Pill("保留"){close()}})
+}
+@Composable internal fun TrackButton(r:Router,id:String){
+    if(id.isBlank()||id.startsWith("lp~"))return
+    val card=r.followed(id)
+    val choose=rememberTrack(r)
+    var manage by remember(id){mutableStateOf(false)}
+    if(manage&&card!=null)FollowDialog(r,card){manage=false}
+    Pill(if(card==null)"＋ 追剧" else "✓ 已追剧",card!=null){if(card!=null)manage=true else choose("add",id,0)}
+}
+@Composable internal fun SpoilerSwitch(r:Router){
+    val choose=rememberTrack(r)
+    val enabled=!r.following.b("ShowSpoilers")
+    Text("防剧透"+if(enabled)"  ✓" else "",Modifier.action(enabled){choose("shield","",0)}.padding(11.dp,8.dp),color=if(enabled)Lime else Gray,fontSize=13.sp)
+}
+@Composable internal fun ThroughButton(r:Router,item:Json,finish:()->Unit){
+    val scope=rememberCoroutineScope()
+    var confirm by remember{mutableStateOf(false)}
+    var note by remember{mutableStateOf("")}
+    var busy by remember{mutableStateOf(false)}
+    if(item.n("IndexNumber")<=0||item.n("ParentIndexNumber")<=0)return
+    Pill("看到这里"){confirm=true}
+    if(confirm)AlertDialog(onDismissRequest={if(!busy)confirm=false},title={Heading("标记看到这里？")},text={
+        Column{
+            Hint("将本季第 1 集至第 ${item.n("IndexNumber")} 集一起标记为已看。")
+            if(busy)LinearProgressIndicator() else Notice(note)
+        }
+    },confirmButton={Pill("确认标记"){if(!busy)scope.launch{
+        busy=true
+        try{r.track("through",item.s("Id"),series=item.s("SeriesId"),confirmed=true);confirm=false;finish()}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){note=e.explain()}
+        finally{busy=false}
+    }}},dismissButton={if(!busy)Pill("取消"){confirm=false}})
+}
+@Composable private fun NewEpisodes(r:Router,close:()->Unit){
+    val rows=r.following.list("Items").filter{it.n("New")>0}.sortedByDescending{it.n("Updated")}
+    val choose=rememberTrack(r)
+    AlertDialog(onDismissRequest=close,title={Heading("新集提醒")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+            if(rows.isEmpty())Hint("暂时没有新集")
+            LazyColumn(Modifier.heightIn(max=320.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                items(rows){x->
+                    Row(Modifier.fillMaxWidth().action{
+                        choose("read",x.show().s("Id"),0)
+                        close();r.openSeries(x)
+                    }.padding(9.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        Poster(x.show(),true,modifier=Modifier.width(92.dp).aspectRatio(1.6f).clip(Shape))
+                        Column(Modifier.weight(1f)){
+                            Text(x.show().s("Name"),maxLines=1,fontWeight=FontWeight.SemiBold,overflow=TextOverflow.Ellipsis)
+                            Text("新到 ${x.n("New")} 集　待看 ${x.n("Total")-x.n("Watched")} 集",color=if(x.b("Read")||x.b("Muted"))Gray else Lime,fontSize=13.sp)
+                        }
+                    }
+                }
+            }
+            Pill(if(r.following.b("Quiet"))"开启应用内提醒" else "关闭应用内提醒"){choose("quiet","",0)}
+        }
+    },confirmButton={Pill("关闭"){close()}},dismissButton={Pill("全部已读"){choose("read-all","",0)}})
+}
+@Composable private fun FollowHero(r:Router,x:Json){
+    val ctx=LocalContext.current
+    val ep=x.episode()
+    val show=x.show()
+    val focus=remember{FocusRequester()}
+    var entered by rememberSaveable{mutableStateOf(false)}
+    LaunchedEffect(Unit){if(tv&&!entered){withFrameNanos{};entered=runCatching{focus.requestFocus()}.getOrDefault(false)}}
+    BoxWithConstraints(Modifier.fillMaxWidth()){
+        val wide=maxWidth>=760.dp
+        val part=ep.progress()>0
+        val num=ep.n("IndexNumber")
+        Box(Modifier.fillMaxWidth().height(if(tv)260.dp else if(wide)326.dp else 320.dp)){
+            Backdrop(show,!wide,Modifier.matchParentSize())
+            Column(Modifier.align(if(wide)Alignment.BottomStart else Alignment.BottomCenter)
+                .fillMaxWidth(if(wide).53f else 1f).padding(horizontal=Inset,vertical=17.dp),
+                horizontalAlignment=if(wide)Alignment.Start else Alignment.CenterHorizontally){
+                TitleArt(show,center=!wide,large=wide)
+                Text("第 ${ep.n("ParentIndexNumber")} 季 第 $num 集    ·    "+if(part)"已看 "+duration(ep.progress()/10000)
+                    else if(ep.n("RunTimeTicks")>0)duration(ep.n("RunTimeTicks")/10000)else "待看",Modifier.padding(vertical=8.dp),color=Color.White,fontSize=14.sp)
+                Row(horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically){
+                    Lead((if(part)"续播" else "播放")+"第 $num 集",Modifier.focusRequester(focus)){
+                        startPlayback(ctx,ep,ticks=ep.progress(),quick=true)
+                    }
+                    Pill("详情选集"){r.openSeries(x)}
+                }
+            }
+            if(wide)Column(Modifier.align(Alignment.BottomEnd).padding(end=Inset,bottom=17.dp).fillMaxWidth(.43f)
+                .background(Color(0xbd14171b),Shape).border(1.dp,Color.White.copy(.14f),Shape).padding(13.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                    Text("第 ${ep.n("ParentIndexNumber")} 季",color=Color.White,fontSize=14.sp)
+                    Text("已看 ${x.n("SeasonWatched")} / ${x.n("SeasonTotal")} 集",color=Color.LightGray,fontSize=13.sp)
+                }
+                Strip{
+                    x.list("Strip").forEach{row->
+                        val n=row.n("Number")
+                        Text(n.toString(),Modifier.widthIn(min=32.dp).action(color=if(n==num)Neon else Color.White.copy(.10f)){r.openSeries(x,n)}
+                            .padding(vertical=9.dp,horizontal=8.dp),color=if(n==num)Carbon else if(row.b("Played"))Neon else Color.White,fontSize=14.sp,fontWeight=FontWeight.Bold,
+                            textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+            }
+        }
+    }
+}
+@Composable private fun FollowingTile(r:Router,x:Json,home:Boolean,modifier:Modifier=Modifier){
+    val ctx=LocalContext.current
+    val show=x.show()
+    val ep=x.episode()
+    var more by remember(show.s("Id")){mutableStateOf(false)}
+    if(more)FollowDialog(r,x){more=false}
+    val state=when{
+        x.n("New")>0->"新到 ${x.n("New")} 集"
+        x.b("Caught")->if(x.b("Ended"))"已完结" else "已追平"
+        x.b("Pinned")->"置顶"
+        else->""
+    }
+    Column(modifier){
+        Box(Modifier.fillMaxWidth().aspectRatio(16/9f).action(color=Color.Transparent){
+            if(home){r.rememberCard("following",show.s("Id"),0);startPlayback(ctx,ep,ticks=ep.progress(),quick=true)}else r.openSeries(x)
+        }){
+            Poster(show,true,modifier=Modifier.matchParentSize())
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color(0xbc000000)))))
+            if(state!="")Text(state,Modifier.padding(8.dp).background(if(x.n("New")>0)Neon else Color(0xbc111111),RoundedCornerShape(7.dp)).padding(7.dp,3.dp),
+                color=if(x.n("New")>0)Carbon else Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold)
+            if(!x.b("Caught")){
+                Text("${x.n("Watched")} / ${x.n("Total")}",Modifier.align(Alignment.BottomEnd).padding(end=10.dp,bottom=12.dp),fontSize=12.sp,color=Color.White)
+                Box(Modifier.align(Alignment.BottomStart).padding(9.dp).fillMaxWidth().height(3.dp).background(Color.White.copy(.35f),CircleShape)){
+                    Box(Modifier.fillMaxHeight().fillMaxWidth((x.n("Watched").toFloat()/x.n("Total").coerceAtLeast(1)).coerceIn(0f,1f)).background(Neon,CircleShape))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f).padding(top=7.dp)){
+                Text(show.s("Name"),fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=15.sp)
+                Text(when{ x.b("Caught")->"已看完 ${x.n("Total")} 集";else->(if(ep.progress()>0)"续播 " else "下集 ")+ep.episodeCode()},color=Gray,fontSize=12.sp,maxLines=1)
+            }
+            Box(Modifier.size(36.dp).action(color=Color.Transparent){more=true},contentAlignment=Alignment.Center){
+                Icon(Icons.Default.MoreVert,"管理追剧",tint=Gray,modifier=Modifier.size(19.dp))
+            }
+        }
+    }
+}
+@Composable internal fun FollowingShelf(r:Router,rows:List<Json>){
+    Column{
+        Row(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+            Heading("正在追剧")
+            Pill("我的追剧 ›"){r.go(Page("following","我的追剧"))}
+        }
+        LazyRow(contentPadding=PaddingValues(horizontal=Inset,vertical=9.dp),horizontalArrangement=Arrangement.spacedBy(15.dp)){
+            items(rows,key={it.show().s("Id")}){x->FollowingTile(r,x,true,Modifier.width(if(tv||pad)215.dp else 165.dp))}
+        }
+    }
+}
+@Composable internal fun FollowingPage(r:Router){
+    val state=r.following
+    val rows=state.list("Items")
+    val choose=rememberTrack(r)
+    var filter by rememberSaveable{mutableIntStateOf(0)}
+    var dialog by remember{mutableStateOf("")}
+    val current=rows.filter{matchesFollow(it,filter)}
+    val h=rows.filter{!it.b("Caught")&&it.n("Total")>0}.maxByOrNull{maxOf(it.n("LastWatch"),it.n("Added"))}
+    val order=listOf("最近观看","最近更新","最近加入","剧名排序")
+    if(dialog=="news")NewEpisodes(r){dialog=""}
+    if(dialog=="sort")AlertDialog(onDismissRequest={dialog=""},title={Heading("排序")},text={
+        Column{order.forEachIndexed{i,s->Pill(s,state.n("Sort").toInt()==i){choose("sort","",i);dialog=""}}}
+    },confirmButton={Pill("关闭"){dialog=""}})
+    val g=rememberLazyGridState()
+    LaunchedEffect(filter){if(g.firstVisibleItemIndex>0&&filter!=0)g.scrollToItem(0)}
+    val columns=if(tv)GridCells.Adaptive(180.dp)else if(currentPad!=PadLayout.Compact)GridCells.Adaptive(199.dp) else GridCells.Fixed(2)
+    LazyVerticalGrid(columns,state=g,verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=32.dp)){
+        if(h!=null&&filter==0)item(span={GridItemSpan(maxLineSpan)},key="hero"){FollowHero(r,h)}
+        item(span={GridItemSpan(maxLineSpan)},key="head"){
+            Column(Modifier.fillMaxWidth().padding(horizontal=Inset-5.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                    Text("我的追剧",Modifier.weight(1f),fontWeight=FontWeight.Bold,fontSize=if(tv)23.sp else 19.sp,maxLines=1)
+                    SpoilerSwitch(r)
+                    Text(if(state.n("Unread")>0)"提醒 ${state.n("Unread")}" else "提醒",Modifier.action{dialog="news"}.padding(9.dp),color=if(state.n("Unread")>0)Lime else Gray,fontSize=13.sp)
+                    IconButton({dialog="sort"},Modifier.size(34.dp)){Icon(Icons.AutoMirrored.Filled.List,"排序")}
+                    IconButton({choose("refresh","",0)},Modifier.size(34.dp)){Icon(Icons.Default.Refresh,"刷新追剧")}
+                }
+                Strip{listOf("全部","有更新","正在看","已追平","已完结").forEachIndexed{i,t->
+                    val count=if(i==0)rows.size else rows.count{matchesFollow(it,i)}
+                    Text(t+(if(i<2)" $count" else ""),Modifier.action(filter==i){filter=i}.padding(11.dp,8.dp),fontWeight=FontWeight.Medium,fontSize=13.sp,color=if(filter==i)Lime else Gray)
+                }}
+                Notice(state.s("Warning"))
+            }
+        }
+        if(current.isEmpty())item(span={GridItemSpan(maxLineSpan)}){
+            Column(Modifier.padding(Inset),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                Hint(if(rows.isEmpty())"在电视剧详情页点「＋ 追剧」，就可以在这里接着看。" else "这个分类暂时没有剧集")
+                if(rows.isEmpty())Pill("去搜索"){r.go(Page("search","搜索"))}else Pill("查看全部"){filter=0}
+            }
+        }
+        items(current,key={it.show().s("Id")}){x->FollowingTile(r,x,false,Modifier.padding(horizontal=5.dp))}
+    }
+}

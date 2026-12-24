@@ -42,6 +42,10 @@ func LPImage(raw *C.char, length *C.int) *C.char {
 	if c == nil || c.loginID != q.LoginID {
 		return nil
 	}
+	c, err := c.route(&q)
+	if err != nil {
+		return nil
+	}
 	data, err := c.artwork(q)
 	if err != nil || len(data) == 0 {
 		return nil

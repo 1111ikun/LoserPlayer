@@ -2,6 +2,7 @@ use super::*;
 use crate::Profile;
 
 fn clear(ui: &WindowUI) {
+    library::clear(ui);
     detail::reset(ui);
     history::clear(ui);
     state(|s| {
@@ -49,7 +50,6 @@ pub(super) fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
             let v = match result {
                 Ok(v) => v,
                 Err(e) => {
-                    state(|s| s.cross_open = None);
                     if op == "auto" {
                         // Leave the known server and username in the login form.
                         // A temporary outage must not erase the saved session.
@@ -93,7 +93,6 @@ pub(super) fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
                 }
                 "init" if ui.get_profiles().row_count() > 0 => ui.set_dialog("accounts".into()),
                 "switch" | "auto" | "login" => {
-                    let open = state(|s| s.cross_open.take());
                     clear(&ui);
                     ui.set_dialog("".into());
                     ui.set_account(user);
@@ -101,9 +100,6 @@ pub(super) fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
                     state(|s| s.login = num(&v, "LoginID"));
                     ui.set_logged(true);
                     navigate(&ui, "latest");
-                    if let Some(row) = open {
-                        open_item(&ui, row, Page::default());
-                    }
                     if !notice.is_empty() {
                         ui.set_dialog("accounts".into());
                     }

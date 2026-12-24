@@ -207,16 +207,18 @@ private class TvSection(library:Json){
             .collect{onOverlay(it)}
     }
     val cards=((LocalConfiguration.current.screenWidthDp-72)/151+1).coerceIn(3,10)
-    val first=(if(resumeError.isNotEmpty())1 else 0)+(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
+    val tracked=r.showsForHome(resume)
+    val first=(if(tracked.isEmpty())0 else 1)+(if(resumeError.isNotEmpty())1 else 0)+(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
         (if(latest.isEmpty())0 else 1)+(if(libs.isEmpty())0 else 1)+
         (if(error.isEmpty())0 else 1)+(if(loading && latest.isEmpty())1 else 0)
-    LaunchedEffect(loading,sections,resume.isEmpty(),latest.isEmpty()){
+    LaunchedEffect(loading,sections,resume.isEmpty(),latest.isEmpty(),tracked.isEmpty()){
         if(loading || restoreKey.isEmpty())return@LaunchedEffect
         val keys=buildList{
             if(error.isNotBlank())add("error")
             if(banners.isNotEmpty())add("hero")
             if(resumeError.isNotBlank())add("resumeError")
             if(resume.isNotEmpty())add("resume")
+            if(tracked.isNotEmpty())add("following")
             if(latest.isNotEmpty())add("latest")
             if(libs.isNotEmpty())add("libraries")
             sections.forEach{add("lib-"+it.id)}
@@ -278,6 +280,7 @@ private class TvSection(library:Json){
         if(banners.isNotEmpty())item("hero","hero"){HomeBanner(r,banners,resumeError.isNotEmpty(),state)}
         if(resumeError.isNotEmpty())item("resumeError","error"){ResumeError(resumeError,retry,if(resume.isEmpty())Modifier.focusRequester(r.resumeFirst) else Modifier)}
         if(resume.isNotEmpty())item("resume","resume"){Shelf(r,"继续观看",resume,true,"resume")}
+        if(tracked.isNotEmpty())item("following","following"){FollowingShelf(r,tracked)}
         if(latest.isNotEmpty())item("latest","shelf"){Shelf(r,"最近添加",latest,section="latest")}
         if(libs.isNotEmpty())item("libraries","libraries"){TvRow(libs,212.dp,true,r,"libraries"){it,m->LibraryTile(r,it,m)}}
         items(sections,key={"lib-"+it.id},contentType={"shelf"}){section->

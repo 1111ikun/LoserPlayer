@@ -222,12 +222,12 @@ private val glass=Color(0x55000000)
         if(previous!=slide.s("Id")){
             previous=slide.s("Id")
             motion.snapTo(direction.toFloat())
-            motion.animateTo(0f,tween(if(tv)260 else 330,easing=androidx.compose.animation.core.LinearOutSlowInEasing))
+            motion.animateTo(0f,tween(if(tv)420 else 480,easing=androidx.compose.animation.core.FastOutSlowInEasing))
         }
     }
     fun Modifier.glide(center:Boolean)=graphicsLayer{
-        translationX=size.width*motion.value*(if(center).115f else .23f)
-        scaleX=1f-kotlin.math.abs(motion.value)*.055f
+        translationX=size.width*motion.value*(if(center).066f else .126f)
+        scaleX=1f-kotlin.math.abs(motion.value)*.024f
         scaleY=scaleX
     }
     fun move(delta:Int){direction=if(delta<0)-1 else 1;selected=items[bannerIndex(current,delta,items.size)].s("Id")}
@@ -328,7 +328,7 @@ private val glass=Color(0x55000000)
                 Box(Modifier.size(wide,high).glide(true).clip(shape).then(inputCard)
                     .border(if(tv && held)3.dp else 1.dp,if(tv && held)Color.White else Color.White.copy(.27f),shape)){
                     if(tv)Backdrop(slide,false,Modifier.matchParentSize(),home=true,onMissing=::missing)
-                    else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(250),label="feature"){
+                    else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(350),label="feature"){
                         Backdrop(it,phone,Modifier.fillMaxSize(),home=true,onMissing=::missing,
                             onShape={key,isPoster->portraitCovers[key]=isPoster})
                     }

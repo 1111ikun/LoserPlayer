@@ -276,6 +276,7 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
                     let mut c = card(it);
                     let title = text(it, "Name");
                     let n = number(i);
+                    c.number = n as i32;
                     c.title = if title.is_empty()
                         || title == format!("第{n}集")
                         || title == format!("第 {n} 集")
@@ -348,6 +349,7 @@ fn load_selected_source(ui: &WindowUI, chosen: usize) {
             let Some(srcs) = detail["MediaSources"].as_array().filter(|v| !v.is_empty()) else {
                 return;
             };
+            library::detail(&ui, &detail);
             watch_state(&ui, &detail);
             ui.set_versions(strings(source_names(srcs)));
             let index = preferred_source(&detail).unwrap_or_default() as i32;
@@ -432,6 +434,15 @@ pub(super) fn refresh_progress(ui: &WindowUI) {
     }
 }
 
+pub(super) fn refresh_page(ui: &WindowUI) {
+    let offset = state(|s| s.episodes.offset);
+    if !ui.get_is_series() {
+        let it = state(|s| s.detail.clone());
+        open_item(ui, it, Page::default());
+    } else {
+        load_page(ui, ui.get_season_idx().max(0) as usize, offset);
+    }
+}
 pub(super) fn init(ui: &WindowUI) {
     let w = ui.as_weak();
     ui.on_episode_visible(move |start, cols| {

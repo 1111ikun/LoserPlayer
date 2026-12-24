@@ -94,8 +94,8 @@ struct ReturnPage {
 }
 #[derive(Default)]
 struct App {
+    library: library::Library,
     screen_data: Vec<Value>,
-    cross_open: Option<Value>,
     snapshot: Value,
     motion: Option<slint::Timer>,
     login: i64,
@@ -253,6 +253,7 @@ mod discovery;
 mod editions;
 mod episodes;
 mod history;
+mod library;
 mod network;
 mod settings;
 mod updates;
@@ -312,6 +313,7 @@ fn load_continue(ui: &WindowUI) {
             }
             art::posters(&w, &items, 1);
             state(|s| s.continuing = items);
+            library::dedup(&w);
         });
     });
 }
@@ -329,6 +331,7 @@ fn home(ui: &WindowUI, p: Page, mode: &str) {
     ui.set_shelves(ModelRc::default());
     ui.set_cards(ModelRc::default());
     ui.set_tab("latest".into());
+    library::sync(ui, true);
     ui.set_heading(p.title.clone().into());
     ui.set_status("".into());
     ui.set_has_back(false);
@@ -797,6 +800,11 @@ fn navigate(w: &WindowUI, kind: &str) {
         w.set_drawer(false);
         state(|s| s.parents.clear());
     }
+    if kind == "search" && w.global::<crate::LibraryUI>().get_across() {
+        library::search(w);
+        return;
+    }
+    library::leave(w);
     let mut p = Page {
         kind: kind.into(),
         ..Default::default()
@@ -1070,6 +1078,7 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         }
     }
     w.set_is_series(detail["Type"] == "Series");
+    library::detail(w, &detail);
     watch_state(w, &detail);
     w.set_editions(ModelRc::default());
     w.set_series_tracks(false);
@@ -1293,6 +1302,7 @@ fn store_progress(ui: &WindowUI, last: Option<&Sample>) {
     });
     if last.is_some_and(|s| s.ready_ms.is_some()) {
         episodes::refresh_progress(ui);
+        library::sync(ui, false);
         if ui.get_tab() == "latest" {
             load_continue(ui);
         }
@@ -1366,7 +1376,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
         } else {
             String::new()
         };
-        json!({"op":"play","sources":d["MediaSources"],"versionMenu":edition_menu(d),"loginID":s.login,"series":series,"series_name":d["SeriesName"],"reverse":ui.get_episode_reverse(),"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
+        json!({"op":"play","MirrorID":d["MirrorID"],"sources":d["MediaSources"],"versionMenu":edition_menu(d),"loginID":s.login,"series":series,"series_name":d["SeriesName"],"reverse":ui.get_episode_reverse(),"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
             "title":ui.get_selection().to_string(),"audio":audio,"subtitle":sub,"duration":num(d,"RunTimeTicks")})
     });
     ui.set_playing(true);
@@ -1525,6 +1535,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let _ = net::api();
         mpv::warm()
     });
+    library::init(&ui);
     detail::init(&ui);
     episodes::init(&ui);
     settings::init(&ui);
@@ -1627,6 +1638,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     .into(),
                 );
             }
+            library::sync(ui, false);
             load_continue(ui)
         });
     });

@@ -15,6 +15,8 @@ import (
 )
 
 type command struct {
+	Job                                                               int64
+	Profile, MirrorID                                                 string
 	Previous                                                          *source
 	DiskNext                                                          bool
 	NextID                                                            string
@@ -42,6 +44,7 @@ type command struct {
 	Save, Metered                                                     bool
 }
 type playback struct {
+	mirrorID                                     string
 	localNode                                    bool
 	nextSeries                                   string
 	QuickStart, PreloadNext, Preloaded           bool
@@ -157,6 +160,13 @@ func dispatch(q command) (any, error) {
 		if s == nil {
 			return nil, errors.New("播放已结束")
 		}
+		// Commands keyed to a playing peer still carry UI-scoped playlist IDs.
+		if s.c != nil && s.c.parent != nil && (q.Op == "prepare-next" || q.Op == "stats" && q.NextID != "") {
+			peer, e := s.c.parent.route(&q)
+			if e != nil || peer != s.c {
+				return nil, errScope
+			}
+		}
 		switch q.Op {
 		case "prepare-next":
 			return s.prepareNext(q), nil
@@ -190,7 +200,23 @@ func dispatch(q command) (any, error) {
 	if c == nil || q.LoginID != 0 && c.loginID != q.LoginID {
 		return nil, errors.New("请先登录")
 	}
+	if q.Op == "explore" {
+		return c.explore(q)
+	}
 	switch q.Op {
+	case "detail", "poster", "browse", "source-info", "playlist", "warm-episode", "warm-detail", "coverage", "play", "favorite", "mark-played", "mark-unplayed", "hide-resume", "show-resume", "follow":
+		routed, err := c.route(&q)
+		if err != nil {
+			return nil, err
+		}
+		return routed.presentResult(routed.invoke(q))
+	}
+	return c.invoke(q)
+}
+func (c *client) invoke(q command) (any, error) {
+	switch q.Op {
+	case "follow":
+		return c.follow(q)
 	case "emby-receiver":
 		return c.receiverCommand(q)
 	case "emby-remote":
@@ -245,15 +271,22 @@ func dispatch(q command) (any, error) {
 			return nil, err
 		}
 		return matchedTracks(q, selected), nil
-	case "hide-resume", "mark-played":
+	case "hide-resume", "show-resume", "mark-played", "mark-unplayed":
 		if q.ID == "" {
 			return false, errors.New("缺少影片 ID")
 		}
 		path := "/Items/" + url.PathEscape(q.ID) + "/HideFromResume?Hide=true"
-		if q.Op == "mark-played" {
+		method := "POST"
+		if q.Op == "show-resume" {
+			path = "/Items/" + url.PathEscape(q.ID) + "/HideFromResume?Hide=false"
+		}
+		if q.Op == "mark-unplayed" {
+			method = "DELETE"
+		}
+		if q.Op == "mark-played" || q.Op == "mark-unplayed" {
 			path = "/PlayedItems/" + url.PathEscape(q.ID)
 		}
-		err := c.request(c.ctx, c.path()+path, nil, nil, "POST")
+		err := c.request(c.ctx, c.path()+path, nil, nil, method)
 		if err == nil {
 			c.pages.Lock()
 			if q.Op == "hide-resume" {
@@ -267,7 +300,10 @@ func dispatch(q command) (any, error) {
 			c.pages.Unlock()
 			c.pages.reset()
 		}
-		if err == nil && q.Op == "mark-played" {
+		if err == nil {
+			c.updateFollowing(q.ID, q.Op, 0)
+		}
+		if err == nil && (q.Op == "mark-played" || q.Op == "mark-unplayed") {
 			c.clearPending(q.ID)
 		}
 		return err == nil, err
@@ -306,6 +342,9 @@ func dispatch(q command) (any, error) {
 }
 
 func (c *client) play(q command) (any, error) {
+	if q.MirrorID != "" && !c.allowMirror(q.ID, q.MirrorID, false) {
+		return nil, errors.New("原剧集匹配已失效，请重新选择版本")
+	}
 	prefs, err := readSettings()
 	if err != nil {
 		return nil, err
@@ -438,7 +477,7 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	s := &stream{cacheKey: key, log: newPlayLog(c, q, src.Id), ctx: ctx, cancel: cancel, cache: d, prefs: prefs, bitrate: src.Bitrate, sizeHint: src.Size, c: c, start: time.Now(), original: grant.target, resume: q.Position > 0, stats: metrics{InfoMs: ms}}
 	s.preparing, s.constrained = preparing, q.Metered || q.Constrained
 	s.largeHeader = !s.constrained && c.largeHeaders.contains(key)
-	p := playback{AutoNext: prefs.AutoNext, Intro: prefs.Intro, Credits: prefs.Credits, dir: dir, Speed: prefs.Speed, Jump: prefs.Jump, Software: prefs.Software, Fullscreen: prefs.Fullscreen, Key: seq.Add(1), item: q.ID, source: src.Id, session: grant.session, Container: src.Container, Duration: src.RunTimeTicks, subs: map[int]track{}, mu: &sync.Mutex{}}
+	p := playback{mirrorID: q.MirrorID, AutoNext: prefs.AutoNext, Intro: prefs.Intro, Credits: prefs.Credits, dir: dir, Speed: prefs.Speed, Jump: prefs.Jump, Software: prefs.Software, Fullscreen: prefs.Fullscreen, Key: seq.Add(1), item: q.ID, source: src.Id, session: grant.session, Container: src.Container, Duration: src.RunTimeTicks, subs: map[int]track{}, mu: &sync.Mutex{}}
 	if p.Duration == 0 {
 		p.Duration = q.Duration
 	}
@@ -646,6 +685,22 @@ func (s *stream) report(q command) error {
 	defer cancel()
 	saved := s.saveHistory(q)
 	err := s.c.call(ctx, path, body, nil)
+	if q.Event == "Stopped" && (q.Completed || q.Position > 0) {
+		op := "progress"
+		if q.Completed {
+			op = "mark-played"
+		}
+		s.c.updateFollowing(p.item, op, q.Position)
+		if p.mirrorID != "" && s.c.allowMirror(p.item, p.mirrorID, false) && s.c.parent.ctx.Err() == nil {
+			if q.Completed {
+				if _, e := s.c.parent.invoke(command{Op: "mark-played", ID: p.mirrorID}); e != nil && err == nil {
+					return errors.New("播放记录已保存，原账号同步失败")
+				}
+			} else {
+				s.c.parent.updateFollowing(p.mirrorID, op, q.Position)
+			}
+		}
+	}
 	if err == nil && (q.Event == "Start" || q.Event == "Stopped") {
 		s.c.pages.Lock()
 		delete(s.c.pages.hidden, p.item)

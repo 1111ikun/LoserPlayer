@@ -89,54 +89,6 @@ internal fun filterLabels(raw:String):List<String>{
     }
 }
 
-@Composable internal fun AcrossServers(r:Router,term:String,close:()->Unit){
-    var groups by remember(term){mutableStateOf(emptyList<Json>())}
-    var note by remember{mutableStateOf("正在搜索已登录的服务器…")}
-    val scope=rememberCoroutineScope()
-    var busy by remember{mutableStateOf(false)}
-    var target by remember{mutableStateOf<Pair<Json,Json>?>(null)}
-    LaunchedEffect(term){
-        try{groups=Api.call("find-all","Text" to term).list("Groups");note=""}
-        catch(e:Exception){note=e.explain()}
-    }
-    AlertDialog(onDismissRequest=close,title={Heading("跨服搜索 · "+term)},confirmButton={Pill("关闭"){if(!busy)close()}},text={
-        Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-            Hint(note)
-            val pick=target
-            if(pick!=null){
-                Heading(pick.second.s("Name"))
-                Hint("切换到 "+pick.first.s("Name")+" 并打开详情？")
-                Strip{
-                    Lead("切换并打开"){
-                        if(!busy){
-                            busy=true
-                            scope.launch{
-                                try{
-                                    val login=Api.call("switch","ID" to pick.first.s("Profile"))
-                                    r.signed(login,pick.first.s("Server"))
-                                    r.open(pick.second)
-                                }catch(e:Exception){note=e.explain();busy=false}
-                            }
-                        }
-                    }
-                    Pill("取消"){if(!busy)target=null}
-                }
-            }else LazyColumn(verticalArrangement=Arrangement.spacedBy(7.dp)){
-                groups.forEach{g->
-                    val rows=g.list("Items")
-                    item{Heading(g.s("Name"))}
-                    if(rows.isEmpty())item{Hint(if(g.b("Failed"))"服务器不可用或需要重新登录" else "无匹配影片")}
-                    items(rows){row->
-                        Text(row.s("Name")+"   "+row.n("ProductionYear").takeIf{it>0}.let{it?:""},Modifier.fillMaxWidth().action{
-                            if(g.s("Profile").isEmpty()){close();r.open(row)}else target=g to row
-                        }.padding(14.dp))
-                    }
-                }
-            }
-        }
-    })
-}
-
 @Composable internal fun Coverage(info:Json){
     val segments=info.optJSONArray("Runs")?:return
     val accent=Lime

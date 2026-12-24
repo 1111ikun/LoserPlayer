@@ -265,7 +265,7 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
         val corner=RoundedCornerShape(10.dp)
         Box(Modifier.fillMaxWidth().aspectRatio(16/9f).clip(corner)
             .then(if(selected)Modifier.border(2.dp,Lime,corner) else Modifier)){
-            Poster(ep,true,modifier=Modifier.matchParentSize())
+            if(maskEpisode(ep))HiddenEpisode() else Poster(ep,true,modifier=Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xbb000000)))))
             Text("第 "+ep.n("IndexNumber")+" 集",Modifier.align(Alignment.BottomStart).padding(9.dp),
                 color=if(selected)Neon else Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
@@ -274,7 +274,7 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
             if(ep.obj("UserData").b("Played"))Text("已看",Modifier.align(Alignment.TopEnd).padding(7.dp).background(Bg.copy(.72f),Shape).padding(4.dp),fontSize=11.sp)
             if(ep.progress()>0 && d>0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/d).coerceIn(.01f,1f)).height(3.dp).background(Neon))
         }
-        val title=ep.episodeTitle()
+        val title=if(maskEpisode(ep))"" else ep.episodeTitle()
         if(title.isNotBlank())Text(title,Modifier.padding(5.dp),fontSize=13.sp, maxLines=1,overflow=TextOverflow.Ellipsis,color=if(selected)Lime else Gray)
     }
 }
@@ -301,13 +301,13 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
                         Row(Modifier.fillMaxWidth().action(on,color=Color.Transparent){select(ep)}.padding(6.dp),
                             horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.fillMaxWidth(.42f).aspectRatio(16/9f).clip(Shape).then(if(on)Modifier.border(2.dp,Lime,Shape) else Modifier)){
-                                Poster(ep,true,modifier=Modifier.matchParentSize())
+                                if(maskEpisode(ep))HiddenEpisode() else Poster(ep,true,modifier=Modifier.matchParentSize())
                                 val ticks=ep.n("RunTimeTicks")
                                 if(ticks>0 && ep.progress()>0)Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/ticks).coerceIn(0f,1f)).height(3.dp).background(Neon))
                             }
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
                                 Text("第 "+ep.n("IndexNumber")+" 集",color=if(on)Lime else TextInk,fontSize=15.sp,fontWeight=FontWeight.Bold)
-                                Text(ep.episodeTitle(),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
+                                Text(if(maskEpisode(ep))"未观看" else ep.episodeTitle(),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
                                 val ticks=ep.n("RunTimeTicks")
                                 if(ticks>0)Text((if(ep.obj("UserData").b("Played"))"已看  ·  " else "")+duration(ticks/10000),color=Gray,fontSize=12.sp)
                             }

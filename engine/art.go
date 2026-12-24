@@ -33,7 +33,12 @@ func (a *artworkCache) remove(e *artEntry) {
 	a.bytes -= len(e.data)
 }
 func (c *client) artwork(q command) ([]byte, error) {
-	width, limit := 480, 2*mib
+	width, limit := 640, 3*mib
+	// Keep the encoded and decoded tiers aligned. A 640x960 portrait
+	// supplies a 320dp poster at 2x without requesting an original.
+	if cacheDevice.encoded <= 12 {
+		width = 480
+	}
 	remote := q.Kind == "TMDBMovie" || q.Kind == "TMDBSeries"
 	var token string
 	if remote {
@@ -47,7 +52,10 @@ func (c *client) artwork(q command) ([]byte, error) {
 		}
 	}
 	if q.Offset == 1 {
-		width = 704
+		width = 960
+		if cacheDevice.encoded <= 12 {
+			width = 704
+		}
 	}
 	if q.Offset == 2 {
 		width, limit = 2048, 6*mib
@@ -81,7 +89,7 @@ func (c *client) artwork(q command) ([]byte, error) {
 	if q.ID == "" {
 		return nil, errors.New("无效图片 ID")
 	}
-	params := url.Values{"MaxWidth": {strconv.Itoa(width)}, "Format": {"jpg"}, "Quality": {"90"}}
+	params := url.Values{"MaxWidth": {strconv.Itoa(width)}, "Format": {"jpg"}, "Quality": {"95"}}
 	if q.Kind == "Backdrop" && q.Offset == 7 {
 		// Request the library original without a resize or JPEG transcode.
 		params = url.Values{}

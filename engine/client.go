@@ -19,7 +19,7 @@ import (
 
 var deviceLabel = "Windows"
 
-const version = "1.0.9"
+const version = "1.0.10"
 
 func platformAgent(label string) string {
 	return "LoserPlayer/" + version + " (" + label + ")"
@@ -33,6 +33,9 @@ type apiStatus int
 func (e apiStatus) Error() string { return fmt.Sprintf("面板接口返回 HTTP %d", int(e)) }
 
 type client struct {
+	links               linkedLibrary
+	parent              *client
+	scope               string
 	receiver            atomic.Pointer[embyReceiver]
 	tmdbAfter           atomic.Int64
 	next                nextSlot

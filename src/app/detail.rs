@@ -378,6 +378,7 @@ pub(super) fn preview(ui: &WindowUI, it: &Value, autoplay: bool) {
     ui.set_detail_scroll(0.);
     ui.set_backdrop(Image::default());
     state(|s| s.detail = it.clone());
+    library::detail(ui, it);
     header(ui, it);
     ui.set_drawer(true);
 }

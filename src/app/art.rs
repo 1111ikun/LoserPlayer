@@ -291,8 +291,8 @@ fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
         4 => (256, 384),
         2 | 6 => (2048, 1280),
         7 => (3840, 2160),
-        1 | 3 | 8 => (704, 480),
-        _ => (480, 720),
+        1 | 3 | 8 => (960, 640),
+        _ => (640, 960),
     };
 
     let rgb = if img.width() > width || img.height() > height {
@@ -558,13 +558,26 @@ pub(super) fn slide(w: &WindowUI, index: i32) {
     // Index, text and click target are committed before starting any I/O.
     let old = w.get_slide();
     let count = w.get_cards().row_count().min(5) as i32;
+    state(|s| s.motion.take());
+    w.set_transition_progress(1.);
+    w.set_slide_shift(0.);
     if old != index && count > 1 {
+        w.set_outgoing(if !w.get_hero_ready() {
+            Image::default()
+        } else if w.get_swap() {
+            w.get_frame_a()
+        } else {
+            w.get_frame_b()
+        });
         let forward = (index - old).rem_euclid(count);
         let direction = if forward * 2 < count || forward * 2 == count && index > old {
             1.0
         } else {
             -1.0
         };
+        w.set_slide_direction(direction);
+        w.set_transition_progress(0.);
+        w.set_slide_shift(direction * 0.075);
         let start = std::time::Instant::now();
         let timer = slint::Timer::default();
         let guard = valid.clone();
@@ -574,14 +587,15 @@ pub(super) fn slide(w: &WindowUI, index: i32) {
             std::time::Duration::from_millis(16),
             move || {
                 let Some(ui) = weak.upgrade() else { return };
-                let t = (start.elapsed().as_secs_f32() / 0.32).min(1.);
-                let tail = (1. - t).powi(3);
-                ui.set_slide_shift(direction * 0.115 * tail);
-                ui.set_slide_scale(1. - 0.055 * tail);
+                let t = (start.elapsed().as_secs_f32() / 0.56).min(1.);
+                let eased = t * t * (3. - 2. * t);
+                ui.set_transition_progress(eased);
+                ui.set_slide_shift(direction * 0.075 * (1. - eased));
                 if t >= 1. || !guard() {
                     state(|s| s.motion.take());
                     ui.set_slide_shift(0.);
-                    ui.set_slide_scale(1.);
+                    ui.set_transition_progress(1.);
+                    ui.set_outgoing(Image::default());
                 }
             },
         );

@@ -320,12 +320,16 @@ func accounts(q command) (any, error) {
 	a := v.Accounts[i]
 	switch q.Op {
 	case "forget":
+		if c := current.Load(); c != nil {
+			c.invalidatePeer(q.ID)
+		}
 		if c := current.Load(); c != nil && profileKey(c.root.String(), c.user) == q.ID {
 			c.saved.Store(false)
 		}
 		discardHome(q.ID)
 		if u, err := serverURL(a.Server); err == nil {
 			_ = os.Remove(displayPath(&client{root: u, user: a.UID}))
+			dropFollowing(&client{root: u, user: a.UID})
 		}
 		v.Accounts = slices.Delete(v.Accounts, i, i+1)
 		if v.Active == a.ID {
