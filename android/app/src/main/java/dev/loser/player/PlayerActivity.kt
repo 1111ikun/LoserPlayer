@@ -168,7 +168,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         aspect=AspectRatioFrameLayout(this).apply{addView(view,FrameLayout.LayoutParams(-1,-1))}
         caption=SubtitleView(this)
         val layer=FrameLayout(this).apply{addView(aspect,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));addView(caption,FrameLayout.LayoutParams(-1,-1))}
-        setContent {Theme{ Screen(layer) }}
+        setContent {Theme{ RemoteFocusHost(this@PlayerActivity){ Screen(layer) } }}
         val extras=savedInstanceState?:intent.extras
         fun choice(name:String)=extras?.takeIf{it.containsKey(name)}?.getInt(name)
         load(savedInstanceState?.getString("item")?:intent.getStringExtra("id").orEmpty(),

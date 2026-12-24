@@ -6,9 +6,9 @@
 
 | 设备 | 安装文件 | 平台 |
 | --- | --- | --- |
-| 手机 | `LoserPlayer-1.0.10-android-mobile.apk` | Android 7.0 起，ARM64 |
-| 平板 | `LoserPlayer-1.0.10-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
-| Android TV、电视盒子 | `LoserPlayer-1.0.10-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
+| 手机 | `LoserPlayer-1.0.11-android-mobile.apk` | Android 7.0 起，ARM64 |
+| 平板 | `LoserPlayer-1.0.11-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
+| Android TV、电视盒子 | `LoserPlayer-1.0.11-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
 
 三个应用的包名分别是 `dev.loser.player.mobile`、`dev.loser.player.pad` 和 `dev.loser.player.tv`，可以共存，各自保存配置和进度统计。包内没有预置服务器或账户。首次登录请填写原版 Emby 或 MG 的服务地址、用户名和密码。推荐使用 HTTPS。如果填写 HTTP，登录页会要求确认明文传输的风险。
 
@@ -22,7 +22,7 @@
 
 ## 手机登录电视与遥控
 
-打开“我的 → 电视配对与遥控”。MG 支持手机扫码登录电视，也可输入电视上的 10 位配对码。遥控需在电视登录后单独授权。原版 Emby 用户先在电视上用账号登录，在同一页面开启“原版 Emby 遥控”，然后从手机查找设备。详见[电视配对与遥控指南](../docs/TV-Control.md)。
+手机和电视登录相同的服务器及账号，打开「我的 → 电视配对与遥控」。同一局域网下可在手机选择附近电视或扫码，两端核对六位码后在电视上允许遥控。通过服务器时，MG 和原版 Emby 都在电视上开启「Emby 遥控」，手机查找设备并连接。MG 的首次扫码登录另用 10 位登录码。详见[电视配对与遥控指南](../docs/TV-Control.md)。
 
 ## 继续观看与本机记录
 

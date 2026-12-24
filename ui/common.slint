@@ -19,6 +19,7 @@ export component Label inherits Text {
 export component Action inherits Rectangle {
     in property <string> label;
     in property <bool> strong;
+    in property <bool> play-icon;
     in property <bool> active;
     in property <bool> enabled: true;
     in property <bool> on-art;
@@ -28,8 +29,9 @@ export component Action inherits Rectangle {
         on-art ? (tap.has-hover ? #ffffff48 : #ffffff28) : tap.has-hover ? Look.hover : Look.button;
     opacity: !enabled ? 0.48 : tap.pressed ? 0.8 : 1;
     animate background {duration:110ms;}
-    Text { text:root.label; font-weight:600; font-size:14px; horizontal-alignment:center; vertical-alignment:center;
-        width:parent.width - 8px; overflow:elide;
+    if root.play-icon: Image{x:max(9px,(parent.width - action-caption.preferred-width - 23px)/2);width:16px;height:16px;source:@image-url("play.svg");}
+    action-caption:=Text { text:root.label; font-weight:600; font-size:14px; horizontal-alignment:center; vertical-alignment:center;
+        x:root.play-icon ? 26px : 4px;width:parent.width - (root.play-icon ? 30px : 8px); overflow:elide;
         color:root.strong ? Look.carbon : root.active ? Look.accent : root.on-art ? white : Look.text; }
     tap := TouchArea { enabled:root.enabled; mouse-cursor:pointer; clicked => {root.tapped();} }
 }

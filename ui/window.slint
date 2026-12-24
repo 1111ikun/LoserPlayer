@@ -713,26 +713,26 @@ export component WindowUI inherits Window {
                         if !root.is-series && !root.detail-preview && root.has-run: Label{x:0;y:330px;height:21px;width:620px;text:root.timeline;color:Look.muted;font-size:13px;}
                         if !root.is-series && !root.detail-preview && root.progress>0:Rectangle{x:0;y:355px;width:min(root.width*0.42,525px);height:3px;background:#ffffff44;
                             Rectangle{x:0;width:parent.width*root.progress;height:100%;background:Look.neon;}}
-                        if !root.detail-preview: HorizontalLayout{x:0;y:215px;height:46px;spacing:12px;
-                            if !root.is-series && !root.playing && root.local-resume!="": Action{on-art:true;width:140px;label:"本机 "+root.local-resume;tapped=>{root.local-play();}}
-                            if !root.playing:Rectangle{width:root.is-series?209px:root.resume==""?158px:208px;height:46px;border-radius:23px;
+                        if !root.detail-preview: HorizontalLayout{x:0;y:215px;height:46px;spacing:root.width<1120px ? 6px : 12px;
+                            if !root.is-series && !root.playing && root.local-resume!="": Action{height:46px;on-art:true;width:root.width<1120px?121px:140px;label:"本机 "+root.local-resume;tapped=>{root.local-play();}}
+                            if !root.playing:Rectangle{width:root.is-series?209px:root.resume==""?158px:root.width<1120px && root.local-resume!=""?192px:212px;height:46px;border-radius:23px;
                                 property<bool> ready:!root.busy && (!root.is-series || root.episode-label!="");
                                 background:go.has-hover?#d7ff93:Look.neon;opacity:ready?1:0.62;
                                 Image{x:21px;width:18px;height:18px;source:@image-url("play.svg");}
                                 Label{x:45px;width:parent.width - 58px;color:Look.carbon;font-size:15px;font-weight:750;horizontal-alignment:center;
-                                    text:root.is-series ? (root.episode-loading?"加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label) : root.resume==""?"立即播放":(root.local-resume==""?"继续播放    ":"服务器    ")+root.resume;}
+                                    text:root.is-series ? (root.episode-loading?"加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label) : root.resume==""?"立即播放":(root.local-resume==""?"继续播放  ":"服务器  ")+root.resume;}
                                 go:=TouchArea{enabled:parent.ready;mouse-cursor:pointer;clicked=>{if root.is-series{root.open-episode(-1,true);}else{root.play(root.resume!="");}}}
                             }
-                            if !root.playing && (!root.is-series || root.series-tracks): Action{width:100px;on-art:true;enabled:!root.busy;label:root.watched?"标为未看":"标记已看";tapped=>{if root.watched{LibraryUI.act("unwatch",0);}else{root.change-resume(-1,true);}}}
-                            if !root.playing && root.removable && (!root.is-series || root.series-tracks): Action{width:122px;on-art:true;enabled:!root.busy;label:"移除继续播放";tapped=>{root.change-resume(-1,false);}}
-                            if !root.playing && (root.is-series || root.resume!=""):Round{width:46px;height:46px;icon:@image-url("restart.svg");hint:"从头播放";enabled:!root.busy && (!root.is-series || root.series-tracks);hit=>{if root.is-series {root.open-episode(-2,true);}else{root.play(false);}}}
-                            if root.playing: Action{on-art:true;width:94px;label:"后退 "+root.jump-seconds+" 秒";tapped=>{root.control("rew");}}
-                            if root.playing: Action{on-art:true;width:96px;label:root.paused?"继续":"暂停";strong:true;tapped=>{root.control("pause");}}
-                            if root.playing: Action{on-art:true;width:94px;label:"前进 "+root.jump-seconds+" 秒";tapped=>{root.control("fwd");}}
-                            if root.playing: Action{on-art:true;width:70px;label:"结束";tapped=>{root.control("stop");}}
-                            if !root.playing && LibraryUI.trackable:Action{width:93px;on-art:true;active:LibraryUI.following;enabled:!LibraryUI.working;label:LibraryUI.following?"✓ 已追剧":"＋ 追剧";tapped=>{LibraryUI.act("track",0);}}
-                            Round{width:46px;height:46px;icon:@image-url("heart.svg");hint:root.favorite?"取消收藏":"收藏";ink:root.favorite?Look.neon:white;enabled:!root.busy && !root.favorite-pending;hit=>{root.toggle-fav();}}
-                            Round{width:46px;height:46px;icon:@image-url("options.svg");hint:"完整简介";enabled:root.description!="" && (!LibraryUI.masked || LibraryUI.reveal || root.is-series);hit=>{root.dialog="synopsis";}}
+                            if !root.playing && (root.is-series || root.resume!=""):Action{height:46px;width:root.width<1120px?86px:94px;on-art:true;label:"从头播放";enabled:!root.busy && (!root.is-series || root.series-tracks);tapped=>{if root.is-series {root.open-episode(-2,true);}else{root.play(false);}}}
+                            if !root.playing && (!root.is-series || root.series-tracks): Action{height:46px;width:root.width<1120px?88px:100px;on-art:true;enabled:!root.busy;label:root.watched?"标为未看":"标记已看";tapped=>{if root.watched{LibraryUI.act("unwatch",0);}else{root.change-resume(-1,true);}}}
+                            if !root.playing && root.removable && (!root.is-series || root.series-tracks): Action{height:46px;width:root.width<1120px?112px:122px;on-art:true;enabled:!root.busy;label:"移除继续播放";tapped=>{root.change-resume(-1,false);}}
+                            if root.playing: Action{height:46px;on-art:true;width:94px;label:"后退 "+root.jump-seconds+" 秒";tapped=>{root.control("rew");}}
+                            if root.playing: Action{height:46px;on-art:true;width:96px;label:root.paused?"继续":"暂停";strong:true;tapped=>{root.control("pause");}}
+                            if root.playing: Action{height:46px;on-art:true;width:94px;label:"前进 "+root.jump-seconds+" 秒";tapped=>{root.control("fwd");}}
+                            if root.playing: Action{height:46px;on-art:true;width:70px;label:"结束";tapped=>{root.control("stop");}}
+                            if !root.playing && LibraryUI.trackable:Action{height:46px;width:root.width<1120px?82px:93px;on-art:true;active:LibraryUI.following;enabled:!LibraryUI.working;label:LibraryUI.following?"✓ 已追剧":"＋ 追剧";tapped=>{LibraryUI.act("track",0);}}
+                            Action{height:46px;width:root.width<1120px?80px:84px;on-art:true;active:root.favorite;label:root.favorite?"取消收藏":"收藏";enabled:!root.busy && !root.favorite-pending;tapped=>{root.toggle-fav();}}
+                            Action{height:46px;width:root.width<1120px?60px:76px;on-art:true;label:"简介";enabled:root.description!="" && (!LibraryUI.masked || LibraryUI.reveal || root.is-series);tapped=>{root.dialog="synopsis";}}
                         }
                     }
                 }

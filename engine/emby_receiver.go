@@ -19,7 +19,7 @@ type embyReceiver struct {
 	id     string
 	ctx    context.Context
 	cancel context.CancelFunc
-	events chan tvEvent
+	events chan timedTVEvent
 }
 type tvEvent struct {
 	Action, Value string
@@ -44,24 +44,14 @@ func (c *client) receiverCommand(q command) (any, error) {
 		r.cancel()
 		return true, nil
 	case "receive":
-		select {
-		case <-r.ctx.Done():
-			return nil, errTVClosed
-		case ev := <-r.events:
-			if r.ctx.Err() != nil {
-				return nil, errTVClosed
-			}
-			return ev, nil
-		case <-time.After(10 * time.Second):
-			return tvEvent{}, nil
-		}
+		return receiveTV(r.ctx, r.events)
 	}
 	return nil, errTVClosed
 }
 
 func (c *client) startReceiver() (any, error) {
 	ctx, cancel := context.WithTimeout(c.ctx, 2*time.Hour)
-	r := &embyReceiver{rand.Text(), ctx, cancel, make(chan tvEvent, 12)}
+	r := &embyReceiver{rand.Text(), ctx, cancel, make(chan timedTVEvent, 4)}
 	if !c.receiver.CompareAndSwap(nil, r) {
 		cancel()
 		return nil, errors.New("电视遥控连接中，请稍后重试")
@@ -84,14 +74,14 @@ func (c *client) startReceiver() (any, error) {
 		endpoint.Scheme = "ws"
 	}
 	dial, done := context.WithTimeout(ctx, 9*time.Second)
-	sock, _, err := websocket.Dial(dial, endpoint.String(), &websocket.DialOptions{HTTPClient: c.http})
+	sock, _, err := websocket.Dial(dial, endpoint.String(), &websocket.DialOptions{HTTPClient: remoteHTTP})
 	done()
 	if err != nil {
 		return nil, errors.New("电视连接失败，请确认服务器支持 Emby WebSocket")
 	}
 	sock.SetReadLimit(128 << 10)
 	caps := map[string]any{"PlayableMediaTypes": []string{"Video"}, "SupportsMediaControl": true, "SupportedCommands": []string{"MoveRight", "MoveLeft", "MoveUp", "MoveDown", "Select", "Back", "SendString"}}
-	if c.call(ctx, "/Sessions/Capabilities/Full", caps, nil) != nil || ctx.Err() != nil {
+	if c.remoteCall(ctx, "/Sessions/Capabilities/Full", caps, nil, "POST") != nil || ctx.Err() != nil {
 		sock.CloseNow()
 		return nil, errors.New("服务器不支持开启 Emby 遥控")
 	}
@@ -130,7 +120,7 @@ func (c *client) startReceiver() (any, error) {
 				continue
 			}
 			select {
-			case r.events <- ev:
+			case r.events <- timedTVEvent{ev, time.Now()}:
 			case <-ctx.Done():
 				return
 			default: // Bound a burst of repeated direction keys.
@@ -187,4 +177,29 @@ func decodeTVEvent(b []byte, owner string) tvEvent {
 		return tvEvent{Action: "play", Value: id, Position: max(0, d.StartPositionTicks)}
 	}
 	return tvEvent{}
+}
+
+type timedTVEvent struct {
+	ev tvEvent
+	at time.Time
+}
+
+func receiveTV(ctx context.Context, events <-chan timedTVEvent) (any, error) {
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, errTVClosed
+		case e := <-events:
+			if ctx.Err() != nil {
+				return nil, errTVClosed
+			}
+			if time.Since(e.at) < 600*time.Millisecond {
+				return e.ev, nil
+			}
+		case <-timer.C:
+			return tvEvent{}, nil
+		}
+	}
 }

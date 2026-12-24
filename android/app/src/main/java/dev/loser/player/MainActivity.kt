@@ -242,7 +242,7 @@ class MainActivity:ComponentActivity(){
             isAppearanceLightNavigationBars=false
             if(tv)hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
-        setContent { Theme { Browser(router) } }
+        setContent { Theme { RemoteFocusHost(this@MainActivity){ Browser(router) } } }
     }
 }
 

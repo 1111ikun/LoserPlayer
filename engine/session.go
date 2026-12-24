@@ -217,6 +217,8 @@ func (c *client) invoke(q command) (any, error) {
 	switch q.Op {
 	case "follow":
 		return c.follow(q)
+	case "lan-remote":
+		return c.lanCommand(q)
 	case "emby-receiver":
 		return c.receiverCommand(q)
 	case "emby-remote":

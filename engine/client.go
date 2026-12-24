@@ -19,7 +19,7 @@ import (
 
 var deviceLabel = "Windows"
 
-const version = "1.0.10"
+const version = "1.0.11"
 
 func platformAgent(label string) string {
 	return "LoserPlayer/" + version + " (" + label + ")"
@@ -33,6 +33,7 @@ type apiStatus int
 func (e apiStatus) Error() string { return fmt.Sprintf("面板接口返回 HTTP %d", int(e)) }
 
 type client struct {
+	lan                 atomic.Pointer[lanSession]
 	links               linkedLibrary
 	parent              *client
 	scope               string
@@ -156,6 +157,9 @@ func (c *client) call(ctx context.Context, path string, body, out any) error {
 	return c.request(ctx, path, body, out, "")
 }
 func (c *client) request(ctx context.Context, path string, body, out any, method string) error {
+	return c.requestUsing(ctx, c.http, path, body, out, method)
+}
+func (c *client) requestUsing(ctx context.Context, transport *http.Client, path string, body, out any, method string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if method == "" {
@@ -172,7 +176,7 @@ func (c *client) request(ctx context.Context, path string, body, out any, method
 	}
 	req.Header.Set("Content-Type", "application/json")
 	c.authorize(req)
-	resp, err := c.http.Do(req)
+	resp, err := transport.Do(req)
 	if err != nil {
 		return errors.New("连接失败，请检查服务器地址、网络和证书")
 	}

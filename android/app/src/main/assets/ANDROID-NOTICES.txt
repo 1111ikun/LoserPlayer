@@ -1,15 +1,19 @@
-Loser Player Android 1.0.10
+Loser Player Android 1.0.11
 
 ZXing core 3.5.3 · Apache License 2.0
 https://github.com/zxing/zxing
 
-AndroidX, Jetpack Compose, Compose for TV and AndroidX Media3
+AndroidX, Jetpack Compose, Compose for TV, CameraX and AndroidX Media3
 https://android.googlesource.com/platform/frameworks/support/
 https://github.com/androidx/media
 Kotlin and coroutines
 https://github.com/JetBrains/kotlin
 https://github.com/Kotlin/kotlinx.coroutines
 Apache License 2.0. See Apache-2.0.txt. Exact dependencies are in the source archive.
+
+Google Code Scanner for Android (mobile and tablet)
+https://developers.google.com/ml-kit/vision/barcode-scanning/code-scanner
+https://developers.google.com/ml-kit/terms
 
 libmpv, FFmpeg, libass and codec dependencies
 https://github.com/zzzwannasleep/LinPlayer/releases/tag/libmpv-android-4

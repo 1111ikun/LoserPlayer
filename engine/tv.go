@@ -1,13 +1,30 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// Remote control has its own transport and never inherits the media route
+// or HTTP_PROXY. It still uses normal certificate validation and auth headers.
+var remoteHTTP = &http.Client{
+	Transport: &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 6 * time.Second, IdleConnTimeout: 75 * time.Second, MaxIdleConnsPerHost: 4,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func (c *client) remoteCall(ctx context.Context, path string, body, out any, method string) error {
+	return c.requestUsing(ctx, remoteHTTP, path, body, out, method)
+}
 
 // QR authorization exchanges only the TV's single-use challenge. Emby tokens
 // never leave the native account store, including in error responses.
@@ -17,7 +34,10 @@ func tvCommand(q command) (any, error) {
 	switch q.Kind {
 	case "login", "redeem", "check", "cancel":
 		public = q.Server != ""
-	case "approve", "remote", "accept", "receive", "send", "leave", "status":
+	case "approve":
+		if q.Text != "login" {
+			return nil, errors.New("遥控请使用 Emby 设备列表或局域网直连")
+		}
 	default:
 		return nil, errors.New("无效的电视操作")
 	}
@@ -41,22 +61,20 @@ func tvCommand(q command) (any, error) {
 		}
 	}
 	if c.root.Scheme != "https" && !net.ParseIP(c.root.Hostname()).IsLoopback() {
-		return nil, errors.New("扫码与遥控需要 HTTPS 地址")
+		return nil, errors.New("扫码登录需要 HTTPS 地址")
 	}
 	if q.Kind == "approve" && q.Via != "" && q.Via != serverKey(c.root) {
 		return nil, errors.New("二维码与当前服务器不一致")
 	}
 	var data struct {
-		Code, Secret, Name, Mode, Action, Value string
-		Approved, Active, Closed, Queued        bool
-		Expires, Position                       int64
-		AccessToken                             string
-		User                                    viewUser
+		Code, Secret, Name, AccessToken string
+		Approved                        bool
+		User                            viewUser
 	}
-	err := c.call(c.ctx, "/LoserTV/"+q.Kind, map[string]any{"Code": q.ID, "Secret": q.Password, "Action": q.Event, "Position": q.Position, "Value": q.Text}, &data)
+	err := c.remoteCall(c.ctx, "/LoserTV/"+q.Kind, map[string]string{"Code": q.ID, "Secret": q.Password, "Value": q.Text}, &data, "POST")
 	switch err {
 	case apiStatus(404), apiStatus(405):
-		return nil, errors.New("此服务器未开启电视配对，请使用账号登录")
+		return nil, errors.New("此服务器不支持 MG 扫码登录，请用账号登录电视")
 	case apiStatus(410):
 		return nil, errors.New("配对已结束，请刷新二维码")
 	case apiStatus(403):
@@ -88,7 +106,7 @@ func tvCommand(q command) (any, error) {
 		}
 		return view, nil
 	}
-	return map[string]any{"Code": data.Code, "Secret": data.Secret, "Name": data.Name, "Mode": data.Mode, "Approved": data.Approved, "Active": data.Active, "Action": data.Action, "Value": data.Value, "Position": data.Position, "Server": serverKey(c.root)}, nil
+	return map[string]any{"Code": data.Code, "Secret": data.Secret, "Name": data.Name, "Approved": data.Approved, "Server": serverKey(c.root)}, nil
 }
 
 type embyTVSession struct {
@@ -105,17 +123,25 @@ type embyTVSession struct {
 // Recheck the device and owner on each action, including after sign-out.
 func (c *client) embyRemote(q command) (any, error) {
 	var sessions []embyTVSession
-	if err := c.call(c.ctx, "/Sessions?ControllableByUserId="+url.QueryEscape(c.user), nil, &sessions); err != nil {
+	ctx, cancel := context.WithTimeout(c.ctx, 6*time.Second)
+	defer cancel()
+	if err := c.remoteCall(ctx, "/Sessions?ControllableByUserId="+url.QueryEscape(c.user), nil, &sessions, "GET"); err != nil {
+		if err == apiStatus(404) {
+			return nil, errors.New("服务器未提供 Emby 设备列表，请改用局域网直连")
+		}
 		return nil, err
 	}
 	type device struct{ ID, Name string }
 	var devices []device
 	for _, s := range sessions {
-		if s.UserId != c.user || !s.SupportsRemoteControl || s.DeviceId == c.device || s.Id == "" || s.DeviceId == "" {
+		if s.UserId != c.user || !s.SupportsRemoteControl || s.DeviceId == c.device || s.Id == "" || s.Id == "." || s.Id == ".." || s.DeviceId == "" {
 			continue
 		}
 		id := digest(s.Id + "\x00" + s.DeviceId)
 		devices = append(devices, device{id, s.DeviceName + " · " + s.Client})
+		if q.Kind == "connect" && q.ID == id {
+			return devices[len(devices)-1], nil
+		}
 		if q.Kind != "send" || q.ID != id {
 			continue
 		}
@@ -157,9 +183,18 @@ func (c *client) embyRemote(q command) (any, error) {
 				path += "/Command/" + cmd
 			}
 		}
-		return true, c.request(c.ctx, path, body, nil, "POST")
+		err := c.remoteCall(ctx, path, body, nil, "POST")
+		// Only retry a missing route, never replay a timed out action.
+		if (err == apiStatus(404) || err == apiStatus(405)) && strings.Contains(path, "/Command/") {
+			base, cmd, _ := strings.Cut(path, "/Command/")
+			err = c.remoteCall(ctx, base+"/Command", map[string]any{"Name": cmd}, nil, "POST")
+		}
+		if err == apiStatus(404) {
+			return nil, errors.New("该设备离线或不支持这个指令，请重新查找设备")
+		}
+		return err == nil, err
 	}
-	if q.Kind == "send" {
+	if q.Kind == "send" || q.Kind == "connect" {
 		return nil, errors.New("连接已结束，目标设备不再可用")
 	}
 	return map[string]any{"Items": devices}, nil

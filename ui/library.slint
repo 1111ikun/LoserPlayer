@@ -121,7 +121,7 @@ component NextUp inherits Rectangle {
     if LibraryUI.logo.width==0:Heading{x:parent.width*0.041;y:117px;height:parent.height - 256px;width:parent.width*0.49;text:root.data.title;font-size:47px;}
     Heading{x:parent.width*0.041;y:parent.height - 134px;width:parent.width*0.51;height:32px;font-size:18px;text:root.data.title+"   ·   "+root.data.caption;}
     HorizontalLayout{x:parent.width*0.041;y:parent.height - 84px;height:46px;spacing:12px;
-        Action{width:155px;strong:true;label:"▶   "+root.data.badge;tapped=>{LibraryUI.act("hero-play",0);}}
+        Action{width:155px;strong:true;play-icon:true;label:root.data.badge;tapped=>{LibraryUI.act("hero-play",0);}}
         Action{width:133px;label:"详情选集";on-art:true;tapped=>{LibraryUI.act("hero-detail",0);}}
         Round{width:46px;height:46px;icon:@image-url("options.svg");hint:"管理追剧";hit=>{LibraryUI.act("hero-manage",0);}}
     }
@@ -272,7 +272,7 @@ component SourcePanel inherits Rectangle {
         Heading{x:0;y:parent.height - 65px;width:parent.width - 317px;height:25px;text:LibraryUI.selected;font-size:16px;}
         Label{x:0;y:parent.height - 39px;width:parent.width - 317px;height:22px;text:LibraryUI.format;font-size:13px;}
         if LibraryUI.position!="":Action{x:parent.width - 292px;y:parent.height - 60px;width:102px;height:44px;label:"从头播放";tapped=>{LibraryUI.act("launch",0);}}
-        Action{x:parent.width - 177px;y:parent.height - 60px;width:177px;height:44px;strong:true;enabled:LibraryUI.selected!="";label:LibraryUI.position!=""?"▶  继续播放  "+LibraryUI.position:"▶    立即播放";tapped=>{LibraryUI.act("launch",1);}}
+        Action{x:parent.width - 177px;y:parent.height - 60px;width:177px;height:44px;strong:true;enabled:LibraryUI.selected!="";play-icon:true;label:LibraryUI.position!=""?"继续播放  "+LibraryUI.position:"立即播放";tapped=>{LibraryUI.act("launch",1);}}
     }
 }
 export component LibraryDialog inherits Rectangle {
