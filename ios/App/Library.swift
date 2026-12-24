@@ -13,7 +13,10 @@ struct Artwork: View {
         }.clipped().clipShape(RoundedRectangle(cornerRadius:13))
         .task(id:"\(account.login)|\(item.id)|\(mode)") {
             image = nil
-            let picture = await Engine.poster(item,mode,account.login)
+            var picture = await Engine.poster(item,mode,account.login)
+            if picture == nil && mode == 7 && !Task.isCancelled {
+                picture = await Engine.poster(item,0,account.login)
+            }
             if !Task.isCancelled { image = picture }
         }
     }
@@ -126,18 +129,33 @@ struct HomePage:View {
                     Button("重试") { Task { await load() } }.padding(.horizontal)
                 }
                 if !latest.isEmpty {
+                    let count = min(6,latest.count)
                     TabView(selection:$slide) {
-                        ForEach(0..<min(6,latest.count),id:\.self) { i in
+                        ForEach(0..<count,id:\.self) { i in
                             let item = latest[i]
                             MediaLink(item:item) {
-                                Artwork(item:item,mode:7)
-                                    .overlay(LinearGradient(colors:[.clear,.black.opacity(0.9)],startPoint:.center,endPoint:.bottom))
-                                    .overlay(alignment:.bottomLeading) {
-                                        Text(item.title).font(.title2.bold()).lineLimit(2).padding(16).padding(.bottom,22)
-                                    }.clipShape(RoundedRectangle(cornerRadius:17))
+                                VStack(spacing:10) {
+                                    GeometryReader { area in
+                                        let width = area.size.width
+                                        ZStack {
+                                            if count > 2 {
+                                                Artwork(item:latest[(i+count-1)%count])
+                                                    .frame(width:115,height:145).opacity(0.62).offset(x:-width*0.56)
+                                            }
+                                            if count > 1 {
+                                                Artwork(item:latest[(i+1)%count])
+                                                    .frame(width:115,height:145).opacity(0.62).offset(x:width*0.56)
+                                            }
+                                            Artwork(item:item,mode:7)
+                                                .frame(width:width*0.79,height:area.size.height)
+                                                .overlay(RoundedRectangle(cornerRadius:13).stroke(.white.opacity(0.22)))
+                                        }.frame(width:width,height:area.size.height).clipped()
+                                    }
+                                    Text(item.title).font(.title3.bold()).lineLimit(1).padding(.horizontal,16)
+                                }.padding(.bottom,34)
                             }.tag(i)
                         }
-                    }.tabViewStyle(.page).frame(height:228).padding(.horizontal,16)
+                    }.tabViewStyle(.page).frame(height:257)
                     .task(id:slide) {
                         do { try await Task.sleep(nanoseconds:6_500_000_000) } catch { return }
                         if latest.count > 1 { withAnimation { slide = (slide+1)%min(6,latest.count) } }

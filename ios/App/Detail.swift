@@ -17,6 +17,7 @@ struct DetailPage:View {
     @State private var seasonsReady = false
     @EnvironmentObject var account:Account
     @State private var detail:Record = [:]
+    @State private var editions = EditionSelection()
     @State private var similar:[Record] = []
     @State private var seasons:[Record] = []
     @State private var season = ""
@@ -40,6 +41,7 @@ struct DetailPage:View {
                     VStack(alignment:.leading,spacing:14) {
                         HStack {
                             Text(detail.title).font(.title.bold())
+                            EditionBadge(source:editions.current(detail))
                             Spacer()
                             Button { Task { await toggleFavorite() } } label: {
                                 Image(systemName:favorite ? "heart.fill" : "heart").font(.title2)
@@ -64,7 +66,7 @@ struct DetailPage:View {
                             }
                             if seasonsReady { Episodes(series:id,season:season,anchor:$anchor).id(season) }
                         } else {
-                            SourcePanel(item:detail) { request = $0 }.id(detail.id)
+                            SourcePanel(item:detail,index:$editions.index,audio:$editions.audio,subtitle:$editions.subtitle,enriched:$editions.enriched) { request = $0 }.id(detail.id)
                             if detail.text("Type")=="Episode" && !detail.text("SeriesId").isEmpty {
                                 NavigationLink("全部剧集") {
                                     DetailPage(id:detail.text("SeriesId"),initialSeason:detail.text("SeasonId"),initialEpisode:detail)
@@ -84,6 +86,7 @@ struct DetailPage:View {
                         return p
                     })
                     Shelf(title:"更多类似",records:similar)
+                    EditionList(item:detail,selection:$editions)
                 }
             }
         }
@@ -98,6 +101,7 @@ struct DetailPage:View {
         do {
             let result = try await Engine.call("detail",["ID":id],login:account.login)
             if Task.isCancelled { return }
+            editions.load(result,previous:detail)
             detail = result
             favorite = result.object("UserData").flag("IsFavorite")
             if result.text("Type")=="Series" {
@@ -191,11 +195,11 @@ struct Episodes:View {
 
 struct SourcePanel:View {
     let item:Record
+    @Binding var index:Int
+    @Binding var audio:Int
+    @Binding var subtitle:Int
+    @Binding var enriched:Record
     let start:(PlayRequest)->Void
-    @State private var index = 0
-    @State private var audio = -2
-    @State private var subtitle = -2
-    @State private var enriched: Record = [:]
     @EnvironmentObject var account:Account
     var sources:[Record] { item.rows("MediaSources") }
     var current:Record { sources.indices.contains(index) ? sources[index] : [:] }
@@ -224,10 +228,6 @@ struct SourcePanel:View {
                             }
                         }.labelsHidden()
                     }
-                    let spec = [source.text("Container").uppercased(),
-                                source.int("Size") > 0 ? bytes(source.int("Size")) : "",
-                                source.int("Bitrate") > 0 ? String(format:"%.2f Mbps",source.number("Bitrate")/1e6) : ""]
-                    Text(spec.filter { !$0.isEmpty }.joined(separator:"   ·   ")).font(.caption).foregroundColor(.secondary)
                     tracks("音轨","Audio",$audio)
                     tracks("字幕","Subtitle",$subtitle)
                 }.padding(14).background(Color.panel,in:RoundedRectangle(cornerRadius:16))
@@ -235,11 +235,23 @@ struct SourcePanel:View {
         }.onChange(of:index) { _ in audio = -2; subtitle = -2; enriched = [:] }
         .task(id:current.id) {
             let sid = current.id
-            if !sid.isEmpty && current.rows("MediaStreams").allSatisfy({ $0.text("Type")=="Video" }),
+            if !sid.isEmpty && (EditionSelection.quality(current).isEmpty || current.rows("MediaStreams").allSatisfy({ $0.text("Type")=="Video" })),
                let data = try? await Engine.call("source-info",["ID":item.id,"Source":sid],login:account.login),
-               !Task.isCancelled {
+               !Task.isCancelled, data.id == sid, current.id == sid {
                 var copy = current
-                for field in ["MediaStreams","Size","Bitrate","Chapters"] where data[field] != nil { copy[field] = data[field] }
+                for key in ["Size","Bitrate","RunTimeTicks"] where data.int(key)>0 { copy[key] = data[key] }
+                if !data.text("Container").isEmpty { copy["Container"] = data["Container"] }
+                if !data.rows("Chapters").isEmpty { copy["Chapters"] = data["Chapters"] }
+                var streams = data.rows("MediaStreams")
+                for old in current.rows("MediaStreams") {
+                    if let i = streams.firstIndex(where:{ $0.text("Type") == old.text("Type") &&
+                        ($0.text("Type") == "Video" || $0.int("Index") == old.int("Index")) }) {
+                        for key in ["Width","Height","BitDepth"] where streams[i].int(key)==0 && old.int(key)>0 {
+                            streams[i][key] = old[key]
+                        }
+                    } else { streams.append(old) }
+                }
+                copy["MediaStreams"] = streams
                 enriched = copy
             }
         }

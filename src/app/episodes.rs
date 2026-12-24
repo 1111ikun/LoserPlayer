@@ -178,8 +178,7 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
     ui.set_season_idx(idx as i32);
     if ui.get_is_series() {
         ui.set_series_tracks(false);
-        ui.set_quality("".into());
-        ui.set_summary("".into());
+        ui.set_editions(ModelRc::default());
         ui.set_episode_label("".into());
     }
     ui.set_episode_pos(0);

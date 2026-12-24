@@ -96,6 +96,7 @@ struct ReturnPage {
 struct App {
     login: i64,
     decoded: art::Decoded,
+    source_rev: usize,
     loading: bool,
     favorite_revision: usize,
     pending_favorites: std::collections::HashMap<String, bool>,
@@ -244,11 +245,13 @@ fn card(it: &Value) -> Card {
 mod accounts;
 mod art;
 mod detail;
+mod editions;
 mod episodes;
 mod history;
 mod network;
 mod settings;
 mod updates;
+use editions::set_tracks;
 
 fn load_continue(ui: &WindowUI) {
     let weak = ui.as_weak();
@@ -533,6 +536,62 @@ fn restore_page(ui: &WindowUI, last: Option<ReturnPage>) {
         }
     }
 }
+fn grid_request(p: &Page) -> Value {
+    json!({"op":"browse","kind":p.kind,"id":p.id,"series":p.series,"offset":p.offset,"text":p.search})
+}
+
+// One adjacent page, only after navigation has settled. The page cache in
+// the engine joins a real page turn with an in-flight request. Never start
+// a further page from a speculative result or touch the playback endpoints.
+fn warm_next_page(ui: &WindowUI, p: &Page) {
+    if !ui.get_has_next()
+        || !matches!(
+            p.kind.as_str(),
+            "library" | "person" | "search" | "favorites" | "resume" | "season"
+        )
+    {
+        return;
+    }
+    let (epoch, login) = state(|s| (s.epoch.clone(), s.login));
+    let ticket = epoch.load(Ordering::Relaxed);
+    let mut next = p.clone();
+    next.offset += 24;
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(340), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if epoch.load(Ordering::Relaxed) != ticket
+            || ui.get_drawer()
+            || ui.get_busy()
+            || ui.get_playing()
+        {
+            return;
+        }
+        let mut q = grid_request(&next);
+        q["loginID"] = json!(login);
+        let wide = ui.get_wide();
+        let cols = ((ui.window().size().width as f32 / ui.window().scale_factor() * 0.92)
+            / if wide { 252. } else { 153. })
+        .floor() as usize;
+        thread::spawn(move || {
+            let Ok(mut data) = net::request(q) else {
+                return;
+            };
+            let mut rows = take_items(&mut data);
+            rows.truncate((cols * 2).clamp(4, 16));
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if epoch.load(Ordering::Relaxed) != ticket
+                    || ui.get_drawer()
+                    || ui.get_playing()
+                    || state(|s| s.login) != login
+                {
+                    return;
+                }
+                art::warm_grid(&ui, rows, if wide { 3 } else { 0 }, epoch, ticket);
+            });
+        });
+    });
+}
+
 fn load(w: &WindowUI, p: Page, mode: &'static str) {
     let returning = state(|s| {
         if mode == "pop" {
@@ -561,7 +620,7 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
         restore_page(w, returning);
         return;
     }
-    let q = json!({"op":"browse","kind":p.kind,"id":p.id,"series":p.series,"offset":p.offset,"text":p.search});
+    let q = grid_request(&p);
     dispatch(w, q, move |ui, mut v| {
         let rows = take_items(&mut v);
         let total = num(&v, "TotalRecordCount") as i32;
@@ -607,6 +666,7 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
         ui.set_scroll(0.);
         ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
         art::posters(ui, &rows, if ui.get_wide() { 3 } else { 0 });
+        warm_next_page(ui, &p);
         state(|s| {
             s.parents.clear();
             match mode {
@@ -751,40 +811,6 @@ fn navigate(w: &WindowUI, kind: &str) {
     load(w, p, "reset");
 }
 
-fn source_quality(source: &Value) -> String {
-    let streams = source["MediaStreams"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let mut labels = Vec::new();
-    if let Some(v) = streams.iter().find(|s| s["Type"] == "Video") {
-        let w = num(v, "Width");
-        let h = num(v, "Height");
-        if w >= 3800 || h >= 2160 {
-            labels.push("4K".to_owned())
-        } else if h > 0 {
-            labels.push(format!("{h}p"))
-        }
-        let range = text(v, "VideoRangeType");
-        let range = if range.is_empty() {
-            text(v, "VideoRange")
-        } else {
-            range
-        };
-        if !range.is_empty() && range != "SDR" && range != "Unknown" {
-            labels.push(range)
-        }
-    }
-    if let Some(a) = streams.iter().find(|s| s["Type"] == "Audio") {
-        match num(a, "Channels") {
-            6 => labels.push("5.1".into()),
-            8 => labels.push("7.1".into()),
-            _ => {}
-        }
-    }
-    labels.join("   ")
-}
-
 fn source_names(srcs: &[Value]) -> Vec<String> {
     srcs.iter()
         .enumerate()
@@ -801,7 +827,7 @@ fn source_names(srcs: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn set_tracks(ui: &WindowUI, index: i32) {
+fn set_track_options(ui: &WindowUI, index: i32) {
     state(|s| {
         let selected = if ui.get_is_series() {
             &s.episodes.source
@@ -809,7 +835,7 @@ fn set_tracks(ui: &WindowUI, index: i32) {
             &s.detail
         };
         let v = &selected["MediaSources"][index.max(0) as usize];
-        ui.set_quality(source_quality(v).into());
+
         let mut names = vec!["自动".into()];
         let mut titles = vec!["自动".into(), "关闭".into()];
         let mut ai = 0;
@@ -853,16 +879,6 @@ fn set_tracks(ui: &WindowUI, index: i32) {
         ui.set_subtitles(strings(titles));
         ui.set_audio_idx(ai);
         ui.set_sub_idx(si);
-        let duration = num(v, "RunTimeTicks").max(num(selected, "RunTimeTicks"));
-        ui.set_summary(
-            format!(
-                "{}  ·  {}  ·  {}",
-                text(v, "Container").to_uppercase(),
-                size(num(v, "Size")),
-                time(duration as f64 / 1e7)
-            )
-            .into(),
-        );
     });
 }
 
@@ -982,13 +998,12 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         }
     }
     w.set_is_series(detail["Type"] == "Series");
-    w.set_quality("".into());
+    w.set_editions(ModelRc::default());
     w.set_series_tracks(false);
     if w.get_is_series() {
         w.set_local_resume("".into());
         w.set_selection(text(&detail, "Name").into());
         w.set_resume("".into());
-        w.set_summary("".into());
         w.set_has_run(false);
         detail::show(w, &detail, &it);
         state(|s| s.detail = detail);
@@ -1409,7 +1424,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     });
     let w = ui.as_weak();
-    ui.on_select_version(move |i| set_tracks(&w.unwrap(), i));
+    ui.on_select_version(move |i| {
+        let ui = w.unwrap();
+        if !ui.get_playing() && !ui.get_detail_preview() {
+            set_tracks(&ui, i)
+        }
+    });
     ui.on_choose_track(move |sub, i| {
         if let Some(id) = state(|s| {
             if sub { &s.subs } else { &s.audio }

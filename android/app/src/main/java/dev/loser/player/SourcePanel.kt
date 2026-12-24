@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 
 private fun String.language()=when(lowercase(Locale.ROOT)){
     "zho","zh","chi","cmn"->"中文"
@@ -106,44 +107,136 @@ internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=it
     }
 }
 
-@Composable internal fun PlayOptions(item:Json,allEpisodes:(()->Unit)?=null,extra:@Composable RowScope.()->Unit){
-    val context=LocalContext.current
-    val id=item.s("Id")
-    val sources=item.list("MediaSources")
-    val ticks=item.n("RunTimeTicks")
-    var version by rememberSaveable(id){mutableStateOf("")}
-    val src=sources.firstOrNull{version.isNotEmpty() && it.s("Id")==version}?:item.preferredSource()
-    val sid=src?.s("Id").orEmpty()
-    key(id,sid){
-        var audio by rememberSaveable{mutableStateOf<Int?>(null)}
-        var subtitle by rememberSaveable{mutableStateOf<Int?>(null)}
-        var dialog by remember{mutableStateOf("")}
-        var enriched by remember(src){mutableStateOf<Json?>(null)}
-        var meta by remember(src){mutableStateOf("")}
-        var attempt by remember{mutableIntStateOf(0)}
-        LaunchedEffect(src,attempt){
-            if(src!=null && sid.isNotEmpty() && src.tracksOf("Audio").isEmpty() && src.tracksOf("Subtitle").isEmpty()){
-                meta="正在读取音轨与字幕"
-                runCatching{Api.call("source-info","ID" to id,"Source" to sid)}.onSuccess{fresh->
-                    val copy=src.copy()
-                    for(k in listOf("Bitrate","Size","RunTimeTicks","MediaStreams","Container","DefaultAudioStreamIndex","DefaultSubtitleStreamIndex")){
-                        if(!fresh.isNull(k) && (k=="MediaStreams" || fresh.s(k).isNotBlank() && fresh.s(k)!="0"))copy.put(k,fresh.get(k))
-                    }
-                    enriched=copy
-                    meta=""
-                }.onFailure{meta="读取失败，点此重试"}
+internal fun Json.qualityBadge():String{
+    val video=list("MediaStreams").firstOrNull{it.s("Type").equals("Video",true)}?:return ""
+    val width=video.n("Width")
+    val height=video.n("Height")
+    return when{
+        width>=7500 || height>=4200->"8K"
+        width>=3800 || height>=2100->"4K"
+        width in 1900L..1920L && height<=1080->"1080p"
+        width==1280L && height<=720->"720p"
+        height>0->"${height}p"
+        else->""
+    }
+}
+
+internal fun Json.sourceSummary(ticks:Long):String{
+    val length=n("RunTimeTicks").takeIf{it>0}?:ticks
+    val parts=mutableListOf(qualityBadge(),specs(ticks))
+    val video=list("MediaStreams").firstOrNull{it.s("Type")=="Video"}
+    val fps=video?.optDouble("AverageFrameRate")?.takeIf{it>0 && it.isFinite()}
+        ?:video?.optDouble("RealFrameRate")?.takeIf{it>0 && it.isFinite()}
+    if(fps!=null)parts+="%.3f".format(Locale.ROOT,fps).trimEnd('0').trimEnd('.')+" fps"
+    if(length>0)parts+=duration(length/10000)
+    val tracks=list("MediaStreams")
+    val audio=tracks.count{it.s("Type")=="Audio"}
+    val subs=tracks.count{it.s("Type")=="Subtitle"}
+    if(audio>0)parts+="$audio 条音轨"
+    if(subs>0)parts+="$subs 条字幕"
+    return parts.filter{it.isNotBlank()}.joinToString("   ·   ")
+}
+
+internal fun Json.mergeVersion(other:Json):Json {
+    if(s("Id").isEmpty() || s("Id")!=other.s("Id"))return this
+    val copy=copy()
+    for(k in listOf("Bitrate","Size","RunTimeTicks","Container","DefaultAudioStreamIndex","DefaultSubtitleStreamIndex")){
+        if(!other.isNull(k) && other.s(k).isNotBlank() && (k.startsWith("Default") || other.s(k)!="0"))copy.put(k,other.get(k))
+    }
+    val newer=other.list("MediaStreams")
+    if(newer.isNotEmpty()){
+        val combined=newer.map{it.copy()}.toMutableList()
+        for(old in list("MediaStreams")){
+            val match=combined.firstOrNull{
+                it.s("Type")==old.s("Type") && (it.s("Type")=="Video" || it.n("Index")==old.n("Index"))
+            }
+            if(match==null)combined.add(old)
+            else for(k in listOf("Width","Height","BitDepth","Codec","VideoRangeType","VideoRange","AverageFrameRate","RealFrameRate","DisplayTitle","Language")){
+                if(!old.isNull(k) && (match.s(k).isBlank() || match.s(k)=="0"))match.put(k,old.get(k))
             }
         }
-        val selected=enriched?:src?:json()
-        val audioList=selected.tracksOf("Audio")
-        val subList=selected.tracksOf("Subtitle")
-        fun label(tracks:List<Json>,choice:Int?,default:String):String{
-            if(choice == -1)return "关闭字幕"
-            if(tracks.isEmpty())return "暂无信息"
-            val value=choice?:selected.optInt(default,-1)
-            val named=tracks.find{it.optInt("Index")==value}?:tracks.find{it.b("IsDefault")}
-            return if(choice==null)named?.let{"自动 · "+it.trackTitle()}?:"自动" else named?.trackTitle()?:"自动"
+        copy.put("MediaStreams",org.json.JSONArray(combined))
+    }
+    return copy
+}
+
+internal fun Json.trackLabel(kind:String,choice:Int?):String{
+    if(choice == -1)return "关闭字幕"
+    val tracks=tracksOf(kind)
+    if(tracks.isEmpty())return "暂无信息"
+    val index=choice?:optInt("Default"+kind+"StreamIndex",-1)
+    val named=tracks.find{it.optInt("Index")==index}?:tracks.find{it.b("IsDefault")}
+    return if(choice==null)named?.let{"自动 · "+it.trackTitle()}?:"自动" else named?.trackTitle()?:"自动"
+}
+
+// This state belongs to the detail screen. Scrolling the controls off screen
+// must not cancel metadata loading or change the selected streams.
+internal class EditionSelection(val sources:List<Json>,val current:Json?,
+    private val audioState:MutableState<Int?>,private val subState:MutableState<Int?>,
+    val status:String,val retry:()->Unit,val select:(String)->Unit){
+    var audio by audioState
+    var subtitle by subState
+}
+
+internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)=
+    sources.firstOrNull{picked.isNotBlank() && it.s("Id")==picked}
+        ?:sources.firstOrNull{preferred.isNotBlank() && it.s("Id")==preferred}?:sources.firstOrNull()
+
+@Composable internal fun rememberEditions(item:Json?,id:String):EditionSelection{
+    val account=Api.login
+    var picked by rememberSaveable(id,account){mutableStateOf("")}
+    val enriched=remember(item,account){mutableStateMapOf<String,Json>()}
+    val sources=item?.list("MediaSources").orEmpty().map{enriched[it.s("Id")]?:it}
+    val src=preferredEdition(sources,picked,item?.s("PreferredSourceId").orEmpty())
+    val sid=src?.s("Id").orEmpty()
+    val audio=rememberSaveable(id,sid,account){mutableStateOf<Int?>(null)}
+    val subtitle=rememberSaveable(id,sid,account){mutableStateOf<Int?>(null)}
+    var status by remember(item,sid,account){mutableStateOf("")}
+    var attempt by remember(item,sid,account){mutableIntStateOf(0)}
+    LaunchedEffect(item,sid,account,attempt){
+        if(src!=null && sid.isNotEmpty() && sid !in enriched &&
+            (src.qualityBadge().isBlank() || src.tracksOf("Audio").isEmpty() && src.tracksOf("Subtitle").isEmpty())){
+            status="正在读取版本信息"
+            try{
+                val fresh=Api.call("source-info","ID" to id,"Source" to sid,"LoginID" to account)
+                if(fresh.s("Id")==sid && Api.login==account)enriched[sid]=src.mergeVersion(fresh)
+                status=""
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){status="读取失败，点此重试"}
         }
+    }
+    return EditionSelection(sources,src,audio,subtitle,status,{attempt++},{picked=it})
+}
+
+@Composable internal fun EditionCard(source:Json,index:Int,ticks:Long,versions:EditionSelection){
+    val selected=source===versions.current
+    Column(Modifier.fillMaxWidth().padding(horizontal=Inset).action(selected){versions.select(source.s("Id"))}.padding(15.dp),
+        verticalArrangement=Arrangement.spacedBy(7.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            Text(source.s("Name").ifBlank{"版本 "+(index+1)},Modifier.weight(1f),fontWeight=FontWeight.Bold,
+                fontSize=15.sp,lineHeight=21.sp,color=if(selected)Lime else TextInk,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(if(selected)"✓  当前版本" else "选择版本  ›",color=if(selected)Lime else Gray,fontSize=13.sp)
+        }
+        Text(source.sourceSummary(ticks),fontSize=13.sp,lineHeight=21.sp,color=Gray)
+        if(selected)Text("音轨  "+source.trackLabel("Audio",versions.audio)+"    ·    字幕  "+source.trackLabel("Subtitle",versions.subtitle),
+            fontSize=13.sp,lineHeight=21.sp,color=Lime)
+    }
+}
+
+@Composable internal fun PlayOptions(item:Json,versions:EditionSelection,
+    allEpisodes:(()->Unit)?=null,extra:@Composable RowScope.()->Unit){
+    val context=LocalContext.current
+    val id=item.s("Id")
+    val sources=versions.sources
+    val src=versions.current
+    val ticks=item.n("RunTimeTicks")
+    val sid=src?.s("Id").orEmpty()
+    key(id,sid){
+        val audio=versions.audio
+        val subtitle=versions.subtitle
+        var dialog by remember{mutableStateOf("")}
+        val audioList=src?.tracksOf("Audio").orEmpty()
+        val subList=src?.tracksOf("Subtitle").orEmpty()
         fun play(from:Long)=startPlayback(context,item,sid,from,audio,subtitle)
         val initial=remember{FocusRequester()}
         var entered by rememberSaveable{mutableStateOf(false)}
@@ -177,18 +270,16 @@ internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=it
             if(src!=null){
                 Row(Modifier.widthIn(max=740.dp).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     Choice("版本",src.s("Name").ifBlank{"原画"}){dialog="版本"}
-                    Choice("音轨",label(audioList,audio,"DefaultAudioStreamIndex"),if(audioList.isNotEmpty()){{dialog="音轨"}}else null)
-                    Choice("字幕",label(subList,subtitle,"DefaultSubtitleStreamIndex")){dialog="字幕"}
+                    Choice("音轨",src.trackLabel("Audio",audio),if(audioList.isNotEmpty()){{dialog="音轨"}}else null)
+                    Choice("字幕",src.trackLabel("Subtitle",subtitle)){dialog="字幕"}
                 }
-                val specs=selected.specs(ticks)
-                if(specs.isNotBlank())Text(specs,fontSize=12.sp,lineHeight=18.sp,color=Gray)
-                if(meta.isNotEmpty())Text(meta,Modifier.action{attempt++}.padding(13.dp),fontSize=13.sp,color=Gray)
+                if(versions.status.isNotEmpty())Text(versions.status,Modifier.action(run=versions.retry).padding(13.dp),fontSize=13.sp,color=Gray)
             }
         }
         if(dialog.isNotBlank()){
             val isAudio=dialog=="音轨"
             val choice=if(isAudio)audio else subtitle
-            fun select(index:Int?){if(isAudio)audio=index else subtitle=index;dialog=""}
+            fun select(index:Int?){if(isAudio)versions.audio=index else versions.subtitle=index;dialog=""}
             AlertDialog(onDismissRequest={dialog=""},title={Heading("选择"+dialog)},confirmButton={Pill("收起"){dialog=""}},text={
                 @Composable fun option(text:String,checked:Boolean,run:()->Unit){
                     Text(text,Modifier.fillMaxWidth().action(checked,run=run).padding(14.dp),
@@ -198,7 +289,7 @@ internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=it
                     if(dialog=="版本"){
                         itemsIndexed(sources){i,v->
                             option(v.s("Name").ifBlank{"版本 "+(i+1)}+"\n"+v.specs(ticks),sid==v.s("Id")){
-                                version=v.s("Id");dialog=""
+                                versions.select(v.s("Id"));dialog=""
                             }
                         }
                     }else{

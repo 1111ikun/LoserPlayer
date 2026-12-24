@@ -2,6 +2,7 @@ package dev.loser.player
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -44,7 +45,7 @@ internal fun Json.metadata():String=listOfNotNull(
     }
 ).joinToString("   ·   ")
 
-@Composable internal fun TitleArt(item:Json,center:Boolean=false,large:Boolean=false,showLogo:Boolean=true){
+@Composable private fun titleLogo(item:Json,showLogo:Boolean):android.graphics.Bitmap?{
     val request=remember(item,Api.login,showLogo){if(showLogo)Api.logoRequest(item) else null}
     val bitmap=remember(request){mutableStateOf(request?.let{Api.cached(it)})}
     if(request!=null && bitmap.value==null)LaunchedEffect(request){
@@ -52,7 +53,11 @@ internal fun Json.metadata():String=listOfNotNull(
         ensureActive()
         bitmap.value=logo
     }
-    val logo=bitmap.value
+    return bitmap.value
+}
+
+@Composable internal fun TitleArt(item:Json,center:Boolean=false,large:Boolean=false,showLogo:Boolean=true){
+    val logo=titleLogo(item,showLogo)
     val title=if(item.s("Type")=="Episode")item.s("SeriesName").ifBlank{item.s("Name")} else item.s("Name")
     if(logo!=null){
         val align=if(center)Alignment.BottomCenter else Alignment.BottomStart
@@ -86,7 +91,7 @@ internal fun coverTone(id:String)=coverTones[(id.hashCode() ushr 1)%coverTones.s
         drawContent()
         // On some TV GPUs the last scanline of a gradient samples the art.
         // Paint across the clip boundary, not just up to its last texel.
-        drawRect(canvas,androidx.compose.ui.geometry.Offset(0f,size.height-2f),androidx.compose.ui.geometry.Size(size.width,4f))
+        if(!home)drawRect(canvas,androidx.compose.ui.geometry.Offset(0f,size.height-2f),androidx.compose.ui.geometry.Size(size.width,4f))
     }){
         if(!home && episode==null) Poster(item,true,true,Modifier.matchParentSize())
         else {
@@ -118,6 +123,11 @@ internal fun coverTone(id:String)=coverTones[(id.hashCode() ushr 1)%coverTones.s
                             .padding(top=if(portrait)90.dp else 0.dp,end=if(portrait)0.dp else 110.dp)
                             .size(if(portrait)92.dp else 164.dp),tint=Color.White.copy(alpha=.10f))
                     }
+                    home && picture!=null && picture.height>=picture.width->{
+                        val cover=picture.asImageBitmap()
+                        Image(cover,null,Modifier.matchParentSize(),alpha=.16f,contentScale=ContentScale.Crop)
+                        Image(cover,null,Modifier.matchParentSize(),contentScale=ContentScale.Fit)
+                    }
                     picture!=null && picture.height>=picture.width && !portrait->{
                         val cover=picture.asImageBitmap()
                         Image(cover,null,Modifier.matchParentSize(),alpha=.22f,contentScale=ContentScale.Crop)
@@ -130,6 +140,11 @@ internal fun coverTone(id:String)=coverTones[(id.hashCode() ushr 1)%coverTones.s
                         contentScale=ContentScale.Crop)
                 }
             }
+        }
+        if(home){
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                .34f to Color.Transparent,1f to Color(0x9806080a))))
+            return@Box
         }
         if(!portrait)Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
             0f to Color(0xef07090b),.32f to Color(0xb3090a0d),.8f to Color.Transparent)))
@@ -233,12 +248,6 @@ private val glass=Color(0x55000000)
         if(held && homeScroll!=null && homeScroll.canScrollBackward)homeScroll.animateScrollToItem(0)
     }
     val conf=LocalConfiguration.current
-    val height=when{
-        phone->(conf.screenWidthDp.dp*1.09f).coerceIn(370.dp,490.dp)
-        tv->(conf.screenHeightDp.dp*.62f).coerceIn(339.dp,470.dp)
-        big->(conf.screenHeightDp.dp*.54f).coerceIn(365.dp,485.dp)
-        else->340.dp
-    }
     val gestures=if(tv)Modifier.onFocusChanged{held=it.hasFocus}.onPreviewKeyEvent{event->
         if(event.key==Key.DirectionUp && event.type==KeyEventType.KeyDown){
             if(runCatching{r.tvHomeTab.requestFocus()}.getOrDefault(false))return@onPreviewKeyEvent true
@@ -265,39 +274,59 @@ private val glass=Color(0x55000000)
     val canPlay=slide.s("Type") in listOf("Movie","Video","Episode") && slide.n("LocalPositionTicks")==0L
     val label=if(!canPlay)"查看详情" else if(resumeTicks(slide)>0)"继续播放" else "立即播放"
     fun play(){if(!canPlay)r.open(slide) else startPlayback(context,slide,ticks=resumeTicks(slide),quick=true)}
-    Box(Modifier.fillMaxWidth().heightIn(min=height).then(gestures)){
-        if(tv)Backdrop(slide,false,Modifier.matchParentSize(),home=true,onMissing=::missing)
-        else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(320),label="backdrop"){
-            Backdrop(it,phone,Modifier.fillMaxSize(),home=true,onMissing=::missing,
-                onShape={key,isPoster->portraitCovers[key]=isPoster})
-        }
-        if(!tv)HomeTools(r)
-        Column(Modifier.align(if(phone)Alignment.BottomCenter else Alignment.BottomStart)
-            .fillMaxWidth(if(phone)1f else if(big).54f else .74f)
-            .padding(start=Inset,end=if(phone)Inset else 6.dp,top=66.dp,bottom=if(phone)49.dp else 47.dp),
-            horizontalAlignment=if(phone)Alignment.CenterHorizontally else Alignment.Start){
-            TitleArt(slide,phone,big,showLogo=!phone || portraitCovers[id]!=true)
-            val meta=slide.metadata()
-            if(meta.isNotBlank())Text(meta,Modifier.padding(top=5.dp),fontSize=if(phone)12.sp else 13.sp,
-                color=Color(0xfff2f2f1),maxLines=1,overflow=TextOverflow.Ellipsis)
-            if(big && slide.s("Overview").isNotBlank())Text(slide.s("Overview"),Modifier.padding(top=9.dp),
-                maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=20.sp,fontSize=14.sp,color=Color(0xffe3e4e5))
-            Spacer(Modifier.height(if(phone)16.dp else 18.dp))
-            Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
-                if(tv){
-                    // A single remote stop keeps Left/Right reserved for changing the
-                    // feature. OK always opens the version and track selection screen.
-                    SlideButton("查看详情",Icons.Default.PlayArrow,true,Modifier.focusRequester(focus)
-                        .onPreviewKeyEvent{event->
-                            if(canPlay && event.key==Key.MediaPlay){
-                                if(event.type==KeyEventType.KeyUp)play()
-                                true
-                            }else false
-                        }){r.open(slide)}
-                    if(items.size>1)Text("‹   ${current+1} / ${items.size}   ›",color=Color.White,fontSize=13.sp)
-                }else{
-                    SlideButton(label,Icons.Default.PlayArrow,true){play()}
-                    if(canPlay)SlideButton("详情",Icons.Default.Info,false){r.open(slide)}
+    val tint=remember(id){coverTone(id)}
+    val stage=Brush.verticalGradient(listOf(Color(0xff16181d),tint.copy(alpha=.52f),Bg))
+    val shape=RoundedCornerShape(if(phone)16.dp else 18.dp)
+    val title=if(slide.s("Type")=="Episode")slide.s("SeriesName").ifBlank{slide.s("Name")} else slide.s("Name")
+    Box(Modifier.fillMaxWidth().background(stage).then(gestures)){
+        Column(Modifier.fillMaxWidth().padding(top=if(tv)68.dp else 72.dp,bottom=10.dp),
+            horizontalAlignment=Alignment.CenterHorizontally){
+            BoxWithConstraints(Modifier.fillMaxWidth().clipToBounds(),contentAlignment=Alignment.Center){
+                val wide=if(phone)maxWidth*.80f else minOf(maxWidth*.48f,
+                    (conf.screenHeightDp.dp*.35f).coerceIn(182.dp,380.dp)*2.04f)
+                val high=wide/(if(phone)1.60f else 1.91f)
+                val wing=(maxWidth-wide)/2
+                for(distance in listOf(-2,2,-1,1)){
+                    val near=kotlin.math.abs(distance)==1
+                    if(!showNeighbor(items.size,distance,phone))continue
+                    val preview=items[bannerIndex(current,distance,items.size)]
+                    val h=high*(if(near).87f else .72f)
+                    val w=if(phone)h*.69f else minOf(wing*(if(near).54f else .42f),h*.83f)
+                    val gap=when{phone->10.dp; near->minOf(18.dp,wing*.06f);else->wing*.50f}
+                    val x=(wide/2+w/2+gap)*(if(distance<0)-1 else 1)
+                    key(preview.s("Id")){
+                        val tap=if(tv)Modifier.focusProperties{canFocus=false} else Modifier
+                        val edge=RoundedCornerShape(13.dp)
+                        Box(tap.offset(x=x).size(w,h).clip(edge).border(1.dp,Color.White.copy(.16f),edge)
+                            .clickable{move(distance)}){
+                            Poster(preview,modifier=Modifier.matchParentSize(),bannerThumb=true)
+                            Box(Modifier.matchParentSize().background(if(near)Color(0x4207090b) else Color(0x9007090b)))
+                        }
+                    }
+                }
+                val inputCard=if(!tv)Modifier.clickable{r.open(slide)} else Modifier
+                    .focusRequester(focus).onPreviewKeyEvent{event->
+                        if(canPlay && event.key==Key.MediaPlay){
+                            if(event.type==KeyEventType.KeyUp)play()
+                            true
+                        }else false
+                    }.clickable{r.open(slide)}
+                Box(Modifier.size(wide,high).clip(shape).then(inputCard)
+                    .border(if(tv && held)3.dp else 1.dp,if(tv && held)Color.White else Color.White.copy(.27f),shape)){
+                    if(tv)Backdrop(slide,false,Modifier.matchParentSize(),home=true,onMissing=::missing)
+                    else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(250),label="feature"){
+                        Backdrop(it,phone,Modifier.fillMaxSize(),home=true,onMissing=::missing,
+                            onShape={key,isPoster->portraitCovers[key]=isPoster})
+                    }
+                    val logo=titleLogo(slide,portraitCovers[id]!=true)
+                    if(logo!=null)Image(logo.asImageBitmap(),null,Modifier.align(Alignment.BottomStart)
+                        .padding(15.dp).size(wide*.42f,high*.25f),contentScale=ContentScale.Fit,alignment=Alignment.BottomStart)
+                    Box(Modifier.align(Alignment.BottomEnd).padding(12.dp)){
+                        if(tv)Box(Modifier.size(37.dp).background(Neon,CircleShape),contentAlignment=Alignment.Center){
+                            Icon(Icons.Default.PlayArrow,"查看详情",tint=Carbon,modifier=Modifier.size(23.dp))
+                        }else SlideButton(label,Icons.Default.PlayArrow,true){play()}
+                    }
+                    if(!tv)Box(Modifier.align(Alignment.TopEnd).padding(9.dp)){
                     OverlayIcon(if(favorite)Icons.Default.Favorite else Icons.Default.FavoriteBorder,if(favorite)"取消收藏" else "收藏"){
                         if(!saving){
                             saving=true
@@ -311,32 +340,31 @@ private val glass=Color(0x55000000)
                             }
                         }
                     }
+                    }
                 }
             }
-        }
-        if(items.size>1 && (phone || !big)){
-            Row(Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).background(Color(0xbb0d0e11),CircleShape).padding(horizontal=6.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+            Text(title,Modifier.fillMaxWidth().padding(start=Inset,end=Inset,top=10.dp).then(
+                if(tv)Modifier else Modifier.clickable{r.open(slide)}),textAlign=TextAlign.Center,
+                fontSize=if(big)21.sp else 19.sp,lineHeight=26.sp,fontWeight=FontWeight.Bold,
+                maxLines=1,overflow=TextOverflow.Ellipsis,color=Color.White)
+            val meta=slide.metadata()
+            if(meta.isNotBlank())Text(meta,Modifier.padding(start=Inset,end=Inset,top=3.dp),fontSize=if(phone)12.sp else 13.sp,
+                color=Color(0xffe1e1e4),maxLines=1,overflow=TextOverflow.Ellipsis)
+            if(items.size>1)Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
                 items.indices.forEach{i->
-                    Box(Modifier.size(if(i==current)27.dp else 15.dp,23.dp).clickable{move(i-current)},contentAlignment=Alignment.Center){
-                        Box(Modifier.size(if(i==current)21.dp else 6.dp,5.dp).background(if(i==current)Neon else Color.White.copy(.54f),CircleShape))
-                    }
-                }
-            }
-        }else if(items.size>1){
-            Row(Modifier.align(Alignment.BottomEnd).padding(end=Inset,bottom=44.dp),
-                horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
-                val width=(conf.screenWidthDp.dp*.068f).coerceIn(43.dp,98.dp)
-                val edge=RoundedCornerShape(7.dp)
-                items.forEachIndexed{i,it->
-                    val selected=i==current
-                    val pick=if(tv)Modifier.focusProperties{canFocus=false} else Modifier
-                    Box(pick.width(if(selected)width*1.17f else width).aspectRatio(1.74f).clip(edge)
-                        .border(if(selected)2.dp else 0.dp,if(selected)Color.White else Color.Transparent,edge).clickable{move(i-current)}){
-                        Poster(it,true,modifier=Modifier.matchParentSize(),bannerThumb=true)
-                        if(!selected)Box(Modifier.matchParentSize().background(Color(0x53000000)))
+                    val tap=if(tv)Modifier else Modifier.clickable{move(i-current)}
+                    Box(Modifier.size(if(i==current)28.dp else 14.dp,if(tv)19.dp else 27.dp).then(tap),contentAlignment=Alignment.Center){
+                        Box(Modifier.fillMaxWidth().height(4.dp).background(if(i==current)Neon else Color.White.copy(.36f),CircleShape))
                     }
                 }
             }
         }
+        if(!tv)HomeTools(r)
     }
+}
+
+// Even counts get one far card on just one side. Never repeat a title.
+internal fun showNeighbor(count:Int,distance:Int,phone:Boolean):Boolean {
+    val depth=kotlin.math.abs(distance)
+    return depth in 1..(if(phone)1 else 2) && count>=depth*2+(if(distance<0)1 else 0)
 }

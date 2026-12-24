@@ -32,13 +32,12 @@ internal class HomeArtwork(val item:Json) {
         primary.isNotEmpty()->2
         else->3
     }
-    // The thumbnail strip must use exactly the same title as the large image.
+    // The side covers always belong to the same film or series as the central card.
     fun thumbnail(login:Long):Api.ArtRequest? {
-        val choices=requests(login).filterNot{it.kind.startsWith("TMDB")}
-        val poster=choices.lastOrNull() ?:return null
-        val first=choices.firstOrNull{it.tag.isNotBlank()} ?: choices.first()
-        val backup=if(first.kind=="Primary")choices.first() else poster
-        return first.copy(offset=1,alternative=Triple(backup.id,backup.kind,backup.tag))
+        val choices=requests(login)
+        val poster=choices.lastOrNull{it.kind=="Primary"} ?:return null
+        val back=choices.firstOrNull{it.kind=="Backdrop" || it.kind=="Thumb"} ?:return poster.copy(offset=0)
+        return poster.copy(offset=0,alternative=Triple(back.id,back.kind,back.tag))
     }
     fun requests(login:Long):List<Api.ArtRequest> {
         if(id.isBlank())return emptyList()

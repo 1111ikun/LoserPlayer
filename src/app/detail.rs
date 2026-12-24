@@ -370,9 +370,8 @@ pub(super) fn preview(ui: &WindowUI, it: &Value, autoplay: bool) {
     ui.set_is_series(it["Type"] == "Series");
     ui.set_has_run(false);
     ui.set_selection(card(it).title);
-    ui.set_summary("".into());
     ui.set_credits("".into());
-    ui.set_quality("".into());
+    ui.set_editions(ModelRc::default());
     ui.set_series_tracks(false);
     ui.set_can_play(true);
     ui.set_detail_scroll(0.);

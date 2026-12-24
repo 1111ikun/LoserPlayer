@@ -906,6 +906,10 @@ class MainActivity:ComponentActivity(){
         }
     }
     val playable=if(d==null)null else if(isSeries)selectedEpisode?.takeIf{it.s("Id")==selected} else item
+    val versions=rememberEditions(playable,selected)
+    val editions=versions.sources
+    val clarity=versions.current?.qualityBadge().orEmpty()
+
     val cast=remember(item){item.castCards()}
     @Composable fun FavoriteButton(){
         if(d==null)return
@@ -946,7 +950,7 @@ class MainActivity:ComponentActivity(){
                 val all:(()->Unit)?=if(!isSeries && item.s("Type")=="Episode" && item.s("SeriesId").isNotBlank())({
                     r.go(Page("series",item.s("SeriesName"),item.s("SeriesId"),item.s("SeriesId"),anchor=item))
                 }) else null
-                PlayOptions(playable,all){if(tv || layout!=PadLayout.Compact)FavoriteButton()}
+                PlayOptions(playable,versions,all){if(tv || layout!=PadLayout.Compact)FavoriteButton()}
             }else {
                 if(err.isEmpty() && (d==null || !seasonsReady || feed?.finished==false || selected.isNotBlank()))LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(tv || layout!=PadLayout.Compact)FavoriteButton()
@@ -977,7 +981,11 @@ class MainActivity:ComponentActivity(){
                     Box(Modifier.weight(1f)){Column{TitleArt(item,large=tv || split)}}
                     if(!tv && !split && layout==PadLayout.Compact)CompositionLocalProvider(LocalContentColor provides Color.White){FavoriteButton()}
                 }
-                Text(item.metadata(),Modifier.padding(top=6.dp),fontSize=13.sp,color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Row(Modifier.padding(top=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Text(item.metadata(),Modifier.weight(1f,fill=false),fontSize=13.sp,color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(clarity.isNotEmpty())Text(clarity,Modifier.border(1.dp,Color.White.copy(.46f),RoundedCornerShape(5.dp))
+                        .padding(horizontal=7.dp,vertical=2.dp),color=Color.White,fontSize=12.sp,fontWeight=FontWeight.Medium)
+                }
             }
         }
     }
@@ -1017,6 +1025,12 @@ class MainActivity:ComponentActivity(){
             }
             if(cast.isNotEmpty())item(key="cast"){Shelf(r,"演职人员",cast)}
             if(similar.isNotEmpty())item(key="similar"){Shelf(r,"更多类似",similar)}
+            if(playable!=null && editions.isNotEmpty()){
+                item(key="edition-heading"){Box(Modifier.padding(horizontal=Inset)){Heading("视频信息")}}
+                itemsIndexed(editions,key={i,_->"version-$selected-$i"}){i,source->
+                    EditionCard(source,i,playable.n("RunTimeTicks"),versions)
+                }
+            }
         }
     }
 }

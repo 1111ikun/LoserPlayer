@@ -69,11 +69,11 @@ fn paint(weak: slint::Weak<WindowUI>, job: Paint) {
 }
 
 fn schedule(weak: slint::Weak<WindowUI>) {
-    slint::Timer::single_shot(Duration::from_millis(24), move || {
+    slint::Timer::single_shot(Duration::from_millis(12), move || {
         let Some(ui) = weak.upgrade() else { return };
         let (jobs, more) = {
             let mut queue = PAINT.lock().unwrap();
-            let n = queue.len().min(12);
+            let n = queue.len().min(6);
             let jobs = queue.drain(..n).collect::<Vec<_>>();
             (jobs, !queue.is_empty())
         };
@@ -123,11 +123,22 @@ impl Decoded {
 
 fn sources(it: &Value, mode: i32) -> Vec<Value> {
     let id = text(it, "Id");
-    if mode == 7 || mode == 8 {
+    if matches!(mode, 7..=9) {
         let episode = matches!(text(it, "Type").as_str(), "Episode" | "Season");
         let owner = if episode { text(it, "SeriesId") } else { id };
         if owner.is_empty() {
             return vec![];
+        }
+        if mode == 9 {
+            let poster = if episode {
+                text(it, "SeriesPrimaryImageTag")
+            } else {
+                text(&it["ImageTags"], "Primary")
+            };
+            return vec![
+                json!({"id":owner,"kind":"Primary","text":poster,"offset":0}),
+                json!({"id":owner,"kind":"Backdrop","text":"","offset":1}),
+            ];
         }
         let tmdb = if episode {
             String::new()
@@ -371,6 +382,46 @@ pub(super) fn request(
         });
 }
 
+// Two low-priority chains leave the other workers available for visible art.
+pub(super) fn warm_grid(
+    ui: &WindowUI,
+    rows: Vec<Value>,
+    mode: i32,
+    epoch: Arc<AtomicUsize>,
+    ticket: usize,
+) {
+    fn advance(
+        ui: &WindowUI,
+        mut queue: VecDeque<Value>,
+        mode: i32,
+        epoch: Arc<AtomicUsize>,
+        ticket: usize,
+    ) {
+        if ui.get_drawer() || ui.get_playing() || epoch.load(Ordering::Relaxed) != ticket {
+            return;
+        }
+        let Some(item) = queue.pop_front() else {
+            return;
+        };
+        let guard = epoch.clone();
+        request(
+            ui,
+            &item,
+            mode,
+            3,
+            move || guard.load(Ordering::Relaxed) == ticket,
+            move |ui, _| advance(ui, queue, mode, epoch, ticket),
+        );
+    }
+    let mut queues = [VecDeque::new(), VecDeque::new()];
+    for (i, it) in rows.into_iter().enumerate() {
+        queues[i % 2].push_back(it)
+    }
+    for q in queues {
+        advance(ui, q, mode, epoch.clone(), ticket)
+    }
+}
+
 pub(super) fn posters(w: &WindowUI, rows: &[Value], mode: i32) {
     let epoch = state(|s| s.epoch.clone());
     let ticket = epoch.load(Ordering::Relaxed);
@@ -423,7 +474,7 @@ pub(super) fn prepare_slides(ui: &WindowUI) {
         request(
             ui,
             it,
-            8,
+            9,
             2,
             move || guard.load(Ordering::Relaxed) == generation,
             move |ui, img| {
@@ -563,6 +614,11 @@ mod tests {
                 .all(|q| q["id"] == "s" && q["text"] == ""));
         }
         assert_eq!(sources(&ep, 7)[0]["kind"], "TMDBSeries");
+        assert_eq!(
+            sources(&ep, 9)[0],
+            json!({"id":"s","kind":"Primary","text":"","offset":0})
+        );
+        assert!(sources(&ep, 9).iter().all(|q| q["id"] == "s"));
         assert!(sources(&json!({"Id":"orphan","Type":"Episode"}), 7).is_empty());
         let movie = json!({"Id":"m","Type":"Movie","ProviderIds":{"Tmdb":"123"}});
         assert_eq!(
