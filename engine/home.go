@@ -13,8 +13,8 @@ import (
 // Authentication and /Users/Me already include preferences. Configuration
 // is optional and should never prevent login on a compatible server.
 type viewUser struct {
-	Id, ServerId  string
-	Configuration json.RawMessage
+	Id, ServerId, Name string
+	Configuration      json.RawMessage
 }
 
 func (user viewUser) orderedViews() []string {

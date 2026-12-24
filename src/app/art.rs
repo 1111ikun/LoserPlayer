@@ -556,6 +556,37 @@ pub(super) fn slide(w: &WindowUI, index: i32) {
         epoch.load(Ordering::Relaxed) == ticket && token.load(Ordering::Relaxed) == sequence
     };
     // Index, text and click target are committed before starting any I/O.
+    let old = w.get_slide();
+    let count = w.get_cards().row_count().min(5) as i32;
+    if old != index && count > 1 {
+        let forward = (index - old).rem_euclid(count);
+        let direction = if forward * 2 < count || forward * 2 == count && index > old {
+            1.0
+        } else {
+            -1.0
+        };
+        let start = std::time::Instant::now();
+        let timer = slint::Timer::default();
+        let guard = valid.clone();
+        let weak = w.as_weak();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(16),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let t = (start.elapsed().as_secs_f32() / 0.32).min(1.);
+                let tail = (1. - t).powi(3);
+                ui.set_slide_shift(direction * 0.115 * tail);
+                ui.set_slide_scale(1. - 0.055 * tail);
+                if t >= 1. || !guard() {
+                    state(|s| s.motion.take());
+                    ui.set_slide_shift(0.);
+                    ui.set_slide_scale(1.);
+                }
+            },
+        );
+        state(|s| s.motion = Some(timer));
+    }
     w.set_slide(index);
     w.set_title_art(Image::default());
     request(w, &item, 5, 1, valid.clone(), |ui, img| {

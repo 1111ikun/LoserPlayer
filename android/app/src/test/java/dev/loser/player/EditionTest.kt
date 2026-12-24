@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EditionTest {
+    @Test fun remoteSeekAndBadgeBoundaries(){
+        var at=15000L
+        repeat(3){at=remoteTarget(at,65000,10,true,0)}
+        assertEquals(45000L,at)
+        assertEquals(64999L,remoteTarget(at,65000,10,true,16))
+        assertEquals(0L,remoteTarget(500,65000,10,false,0))
+        listOf(7000 to "8K",3500 to "4K",2400 to "1440p",1800 to "1080p",1200 to "720p").forEach{(w,label)->
+            assertEquals(label,version("x",w,600).qualityBadge())
+        }
+    }
+
     private fun version(id:String,w:Int,h:Int)=json("Id" to id,"Size" to 2048,
         "MediaStreams" to JSONArray().put(json("Type" to "Video","Width" to w,"Height" to h,
             "AverageFrameRate" to 23.976)).put(json("Type" to "Subtitle","Index" to 4,"DisplayTitle" to "中文")))

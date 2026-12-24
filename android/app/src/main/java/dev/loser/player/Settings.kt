@@ -31,7 +31,7 @@ import kotlinx.coroutines.*
 @Composable internal fun SettingsIndex(r:Router,signOut:()->Unit){
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(13.dp)){
         Identity(Api.server)
-        for ((kind,title) in listOf("history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
+        for ((kind,title) in listOf("home-editor" to "首页与搜索偏好","remote" to (if(tv && TVRemote.link!=null)"已连接手机 · 断开遥控" else "电视配对与遥控"),"history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
             Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network")Api.server else ""))}.padding(horizontal=17.dp,vertical=15.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                 Icon(when(kind){
@@ -204,8 +204,14 @@ import kotlinx.coroutines.*
     var offset by remember{mutableIntStateOf(0)}
     var routes by remember{mutableStateOf(false)}
     var note by remember{mutableStateOf("")}
-    LaunchedEffect(offset){runCatching{h=Api.call("history","Offset" to offset)}.onFailure{note=it.explain()}}
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(Inset),verticalArrangement=Arrangement.spacedBy(10.dp)){
+    val historyScroll=rememberLazyListState()
+    LaunchedEffect(offset){
+        note=""
+        try{ h=Api.call("history","Offset" to offset); offset=h.n("Offset").toInt(); historyScroll.scrollToItem(0) }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){note=e.explain()}
+    }
+    LazyColumn(Modifier.fillMaxSize(),state=historyScroll,contentPadding=PaddingValues(Inset),verticalArrangement=Arrangement.spacedBy(10.dp)){
         item{
             Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
                 Text("近 "+h.n("Days")+" 天  ·  "+h.n("Count")+" 次播放",color=Lime)
@@ -228,7 +234,7 @@ import kotlinx.coroutines.*
                 }
             }
         }
-        if(!routes)item{Strip{if(offset>0) Pill("上一页"){offset-=50};if(h.n("Count")>offset+50) Pill("下一页"){offset+=50}}}
+        if(!routes)item{Strip{if(offset>0) Pill("上一页"){offset-=20};Text("第 ${offset/20+1} / ${maxOf(1L,(h.n("Count")+19)/20)} 页");if(h.n("Count")>offset+20) Pill("下一页"){offset+=20}}}
     }
 }
 @Composable internal fun Backup(){

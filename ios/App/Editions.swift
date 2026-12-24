@@ -29,10 +29,11 @@ struct EditionSelection {
     static func quality(_ source:Record) -> String {
         guard let video = source.rows("MediaStreams").first(where:{ $0.text("Type") == "Video" }) else { return "" }
         let w = video.int("Width"), h = video.int("Height")
-        if w >= 7500 || h >= 4200 { return "8K" }
-        if w >= 3800 || h >= 2100 { return "4K" }
-        if w >= 1900 && w <= 1920 && h <= 1080 { return "1080p" }
-        if w == 1280 && h <= 720 { return "720p" }
+        if w >= 7000 || h >= 4000 { return "8K" }
+        if w >= 3500 || h >= 2000 { return "4K" }
+        if w >= 2400 || h >= 1350 { return "1440p" }
+        if w >= 1800 || h >= 1000 { return "1080p" }
+        if w >= 1200 || h >= 700 { return "720p" }
         return h > 0 ? "\(h)p" : ""
     }
 

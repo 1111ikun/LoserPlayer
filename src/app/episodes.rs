@@ -6,7 +6,7 @@ const PAGE: usize = 24;
 pub(super) struct Episodes {
     series: String,
     seasons: Vec<Value>,
-    rows: Vec<Value>,
+    pub(super) rows: Vec<Value>,
     focus: Value,
     generation: Arc<AtomicUsize>,
     offset: usize,
@@ -348,6 +348,7 @@ fn load_selected_source(ui: &WindowUI, chosen: usize) {
             let Some(srcs) = detail["MediaSources"].as_array().filter(|v| !v.is_empty()) else {
                 return;
             };
+            watch_state(&ui, &detail);
             ui.set_versions(strings(source_names(srcs)));
             let index = preferred_source(&detail).unwrap_or_default() as i32;
             ui.set_version_idx(index);

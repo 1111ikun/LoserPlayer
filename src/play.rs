@@ -30,6 +30,8 @@ pub enum Control {
 pub struct Sample {
     pub stat: Value,
     pub next: Option<Value>,
+    pub edition: Option<usize>,
+    pub speed: f64,
     pub watched_ms: u64,
     picked_audio: bool,
     picked_sub: bool,
@@ -219,7 +221,7 @@ pub fn run(
     let start = Instant::now();
     let mut params = args.clone();
     params["DiskNext"] = json!(true);
-    if !headless {
+    if !headless && args["switching"] != true {
         params["UseResumeSetting"] = json!(true);
     }
     let fetching = thread::spawn(move || request(params));
@@ -291,7 +293,15 @@ pub fn run(
         };
         let _ = p.command(&["set", "title", &caption]);
         let _ = p.command(&["script-message", "lp-reset"]);
-        let _ = p.command(&["set", "pause", "no"]);
+        let _ = p.command(&[
+            "set",
+            "pause",
+            if args["keepPaused"] == true {
+                "yes"
+            } else {
+                "no"
+            },
+        ]);
         let _ = p.command(&["set", "sub-visibility", "yes"]);
     }
     let mut audio = meta["ChosenAudio"]
@@ -322,7 +332,11 @@ pub fn run(
         track_setting("sid", tr(&meta, "Subtitle"))
     );
     let (mut seconds, mut limit) = cache_options(&meta["Plan"]);
-    let speed = meta["Speed"].as_f64().unwrap_or(1.).clamp(0.25, 4.);
+    let speed = args["keepSpeed"]
+        .as_f64()
+        .or_else(|| meta["Speed"].as_f64())
+        .unwrap_or(1.)
+        .clamp(0.25, 4.);
     options.push_str(&format!(
         ",cache-secs={seconds:.6},demuxer-max-bytes={limit},speed={speed}"
     ));
@@ -485,6 +499,20 @@ pub fn run(
             }
         }
         match p.wait() {
+            Signal::Edition(n)
+                if sample.ready_ms.is_some()
+                    && n > 0
+                    && args["sources"].as_array().is_some_and(|v| n <= v.len())
+                    && args["sources"][n - 1]["Id"] != args["source"] =>
+            {
+                sample.edition = Some(n - 1);
+                sample.pos = p.property("time-pos").parse().unwrap_or(sample.pos);
+                sample.paused = p.property("pause") == "yes";
+                sample.speed = p.property("speed").parse().unwrap_or(speed);
+                sample.audio = audio;
+                sample.subtitle = sub;
+                break;
+            }
             Signal::Preview(i) => preview.load(&args, &meta, i),
             Signal::Route(i)
                 if switched.is_none()
@@ -601,7 +629,7 @@ pub fn run(
             let state = json!({"title":args["title"],"tracks":meta["Tracks"],"audio":audio,"sub":sub,"jump":meta["Jump"],"intro":intro_seconds(&meta,&args),"series":series.is_some()});
             if !headless {
                 if !state_sent {
-                    let options = json!({"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
+                    let options = json!({"versions":args["versionMenu"],"active":args["source"],"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
                     let _ = p.command(&["script-message", "lp-options", &options.to_string()]);
                     state_sent = true;
                 }
@@ -830,7 +858,7 @@ pub fn run(
         report("Stopped", &sample, audio, sub);
     }
     drop(events);
-    if sample.next.is_some() {
+    if sample.next.is_some() || sample.edition.is_some() {
         // Drain this item's EndFile before reusing the private input. Manual
         // selection can happen while paused or while the reader is blocked.
         if !eof {

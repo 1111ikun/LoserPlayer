@@ -134,3 +134,37 @@ func (c *client) preferredVersion(series string) *episodeVersion {
 	options, _ := preferences(c, key, 0)
 	return options.Version
 }
+
+// A detail screen may have an explicit selection before any playback exists.
+// Match by format and track identity, never by IDs or indexes across episodes.
+type trackSelection struct {
+	Source          string
+	Audio, Subtitle *int
+}
+
+func matchedTracks(q command, dst source) trackSelection {
+	match := func(kind string, id *int) *int {
+		if q.Previous == nil || id == nil {
+			return nil
+		}
+		if kind == "subtitle" && *id == -1 {
+			return id
+		}
+		for _, t := range q.Previous.MediaStreams {
+			if t.Index == *id && strings.EqualFold(t.Type, kind) {
+				return signature(t).match(dst.MediaStreams, kind)
+			}
+		}
+		return nil
+	}
+	return trackSelection{dst.Id, match("audio", q.Audio), match("subtitle", q.Subtitle)}
+}
+func (it *item) transfer(q command) {
+	pref := versionOf(*q.Previous)
+	if i := pref.choose(it.MediaSources); i >= 0 {
+		dst := it.MediaSources[i]
+		it.PreferredSourceId = dst.Id
+		draft := matchedTracks(q, dst)
+		it.Draft = &draft
+	}
+}

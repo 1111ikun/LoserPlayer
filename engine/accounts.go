@@ -324,6 +324,9 @@ func accounts(q command) (any, error) {
 			c.saved.Store(false)
 		}
 		discardHome(q.ID)
+		if u, err := serverURL(a.Server); err == nil {
+			_ = os.Remove(displayPath(&client{root: u, user: a.UID}))
+		}
 		v.Accounts = slices.Delete(v.Accounts, i, i+1)
 		if v.Active == a.ID {
 			v.Active = ""

@@ -201,6 +201,7 @@ pub enum Signal {
     Track(bool, i32),
     Episode(usize),
     Route(usize),
+    Edition(usize),
     Preview(usize),
     ControlsReady,
     Ready,
@@ -452,13 +453,17 @@ impl Player {
                         return Signal::ControlsReady;
                     }
                     if parts.len() == 2
-                        && matches!(arg(0), b"lp-episode" | b"lp-route" | b"lp-preview")
+                        && matches!(
+                            arg(0),
+                            b"lp-episode" | b"lp-edition" | b"lp-route" | b"lp-preview"
+                        )
                     {
                         if let Ok(index) =
                             std::str::from_utf8(arg(1)).unwrap_or("").parse::<usize>()
                         {
                             return match arg(0) {
                                 b"lp-route" => Signal::Route(index),
+                                b"lp-edition" => Signal::Edition(index),
                                 b"lp-preview" => Signal::Preview(index),
                                 _ => Signal::Episode(index),
                             };

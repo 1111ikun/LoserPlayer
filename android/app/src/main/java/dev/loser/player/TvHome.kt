@@ -132,7 +132,21 @@ internal fun tvThumbnail(art:Bitmap,density:Float):Bitmap {
     })
 }
 
-@Composable internal fun TvRow(items:List<Json>,width:Dp,library:Boolean=false,more:(()->Unit)?=null,card:@Composable (Json,Modifier)->Unit){
+@Composable internal fun TvRow(items:List<Json>,width:Dp,library:Boolean=false,router:Router?=null,section:String="",more:(()->Unit)?=null,card:@Composable (Json,Modifier)->Unit){
+    val restore=remember(section,items){if(section!="" && router?.restoreShelf==section)
+        items.indexOfFirst{it.s("Id")==router.restoreId}.takeIf{it>=0}?:router.restoreIndex.coerceIn(0,items.lastIndex.coerceAtLeast(0))
+        else -1}
+    val requester=remember{androidx.compose.ui.focus.FocusRequester()}
+    fun Modifier.target(i:Int)=if(i==restore)focusRequester(requester) else this
+    if(restore>=0 && router!=null)LaunchedEffect(restore,items){
+        repeat(5){
+            withFrameNanos{}
+            if(router.restoreShelf!=section)return@LaunchedEffect
+            if(runCatching{requester.requestFocus()}.getOrDefault(false)){
+                router.restoreShelf="";router.restoreId="";return@LaunchedEffect
+            }
+        }
+    }
     val inset=if(library)Inset else Inset-4.dp
     val gap=if(library)12.dp else 6.dp
     val fit=((LocalConfiguration.current.screenWidthDp.dp-2*inset+gap)/(width+gap)).toInt().coerceIn(1,9)
@@ -143,20 +157,23 @@ internal fun tvThumbnail(art:Bitmap,density:Float):Bitmap {
     }
     if(items.size+(if(more!=null)1 else 0)<=fit){
         Row(Modifier.padding(horizontal=inset).focusGroup(),horizontalArrangement=Arrangement.spacedBy(gap)){
-            items.forEach{card(it,Modifier.width(width))}
+            items.forEachIndexed{i,it->card(it,Modifier.width(width).target(i))}
             moreCard()
         }
         return
     }
     val strategy=remember(fit){LazyListPrefetchStrategy(nestedPrefetchItemCount=fit+1)}
     val state=rememberLazyListState(prefetchStrategy=strategy)
+    if(restore>=0)LaunchedEffect(restore,items){
+        if(state.layoutInfo.visibleItemsInfo.none{it.index==restore})state.scrollToItem(restore)
+    }
     val ids=remember(items){
         val seen=HashSet<String>()
         items.mapIndexed{i,item->item.s("Id").let{if(it.isNotBlank() && seen.add(it))it else "duplicate:$i:$it"}}
     }
     LazyRow(state=state,contentPadding=PaddingValues(horizontal=inset),horizontalArrangement=Arrangement.spacedBy(gap)){
-        itemsIndexed(items,key={i,_->ids[i]},contentType={_,_->if(library)"view" else "card"}){_,item->
-            card(item,Modifier.width(width))
+        itemsIndexed(items,key={i,_->ids[i]},contentType={_,_->if(library)"view" else "card"}){i,item->
+            card(item,Modifier.width(width).target(i))
         }
         if(more!=null)item{moreCard()}
     }
@@ -174,11 +191,17 @@ private class TvSection(library:Json){
     var items by mutableStateOf<List<Json>?>(null)
 }
 
-@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,overlay:(Boolean)->Unit,retry:()->Unit){
+@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,overlay:(Boolean)->Unit,bannerEnabled:Boolean,retry:()->Unit){
     val sections=remember(libs.map{it.s("Id") to it.s("Name")}){libs.distinctBy{it.s("Id")}.take(14).map{TvSection(it)}}
     val state=rememberLazyListState(prefetchStrategy=remember{TvPrefetch()})
-    val banners=latest
+    val banners=if(bannerEnabled)latest else emptyList()
     val onOverlay by rememberUpdatedState(overlay)
+    val restoreKey=remember{r.restoreShelf}
+    val initialY=remember{r.restoreY}
+    val safeTop=with(LocalDensity.current){76.dp.roundToPx()}
+    LaunchedEffect(state){
+        snapshotFlow{state.layoutInfo.visibleItemsInfo.associate{it.key.toString() to it.offset}}.collect{r.shelfPositions=it}
+    }
     LaunchedEffect(state,banners.isNotEmpty(),error){
         snapshotFlow{banners.isNotEmpty() && error.isEmpty() && state.firstVisibleItemIndex==0 && state.firstVisibleItemScrollOffset<35}
             .collect{onOverlay(it)}
@@ -187,6 +210,28 @@ private class TvSection(library:Json){
     val first=(if(resumeError.isNotEmpty())1 else 0)+(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
         (if(latest.isEmpty())0 else 1)+(if(libs.isEmpty())0 else 1)+
         (if(error.isEmpty())0 else 1)+(if(loading && latest.isEmpty())1 else 0)
+    LaunchedEffect(loading,sections,resume.isEmpty(),latest.isEmpty()){
+        if(loading || restoreKey.isEmpty())return@LaunchedEffect
+        val keys=buildList{
+            if(error.isNotBlank())add("error")
+            if(banners.isNotEmpty())add("hero")
+            if(resumeError.isNotBlank())add("resumeError")
+            if(resume.isNotEmpty())add("resume")
+            if(latest.isNotEmpty())add("latest")
+            if(libs.isNotEmpty())add("libraries")
+            sections.forEach{add("lib-"+it.id)}
+        }
+        val to=keys.indexOf(restoreKey)
+        if(to>=0 && !state.isScrollInProgress){
+            state.scrollToItem(to,-maxOf(safeTop,initialY))
+        }
+        delay(1800)
+        if(r.restoreShelf.isNotEmpty()){
+            r.restoreShelf=""
+            if(!runCatching{r.resumeFirst.requestFocus()}.getOrDefault(false))
+                runCatching{r.tvHomeTab.requestFocus()}
+        }
+    }
     val artwork=remember{Semaphore(if(Api.tier<=2)1 else 2)}
     suspend fun warm(item:Json,wide:Boolean){
         artwork.withPermit{
@@ -232,9 +277,9 @@ private class TvSection(library:Json){
         if(error.isNotEmpty())item("error","error"){Column(Modifier.padding(horizontal=Inset)){Notice(error);Pill("重试"){r.refresh++}}}
         if(banners.isNotEmpty())item("hero","hero"){HomeBanner(r,banners,resumeError.isNotEmpty(),state)}
         if(resumeError.isNotEmpty())item("resumeError","error"){ResumeError(resumeError,retry,if(resume.isEmpty())Modifier.focusRequester(r.resumeFirst) else Modifier)}
-        if(resume.isNotEmpty())item("resume","resume"){Shelf(r,"继续观看",resume,true)}
-        if(latest.isNotEmpty())item("latest","shelf"){Shelf(r,"最近添加",latest)}
-        if(libs.isNotEmpty())item("libraries","libraries"){TvRow(libs,212.dp,true){it,m->LibraryTile(r,it,m)}}
+        if(resume.isNotEmpty())item("resume","resume"){Shelf(r,"继续观看",resume,true,"resume")}
+        if(latest.isNotEmpty())item("latest","shelf"){Shelf(r,"最近添加",latest,section="latest")}
+        if(libs.isNotEmpty())item("libraries","libraries"){TvRow(libs,212.dp,true,r,"libraries"){it,m->LibraryTile(r,it,m)}}
         items(sections,key={"lib-"+it.id},contentType={"shelf"}){section->
             val rows=section.items
             if(rows==null){
@@ -245,7 +290,7 @@ private class TvSection(library:Json){
                         repeat(cards){Box(Modifier.size(137.dp,202.dp).background(Panel,Shape))}
                     }
                 }
-            }else if(rows.isNotEmpty())Shelf(r,section.label,rows)
+            }else if(rows.isNotEmpty())Shelf(r,section.label,rows,section="lib-"+section.id)
         }
         if(!loading && latest.isEmpty() && libs.isEmpty() && resume.isEmpty() && error.isBlank()){
             item("empty","empty"){Box(Modifier.padding(Inset)){Hint("暂无可用媒体")}}

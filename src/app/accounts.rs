@@ -9,6 +9,9 @@ fn clear(ui: &WindowUI) {
         s.nav_request.fetch_add(1, Ordering::Relaxed);
         *s = App::default();
     });
+    ui.set_no_banner(false);
+    ui.set_no_resume(false);
+    ui.set_report("".into());
     ui.set_drawer(false);
     ui.set_logged(false);
     ui.set_home_loading(false);
@@ -34,7 +37,7 @@ fn clear(ui: &WindowUI) {
     ui.set_server("".into());
     ui.set_alias("".into());
 }
-fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
+pub(super) fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
     ui.set_busy(true);
     ui.set_notice("".into());
     ui.set_status("".into());
@@ -46,6 +49,7 @@ fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
             let v = match result {
                 Ok(v) => v,
                 Err(e) => {
+                    state(|s| s.cross_open = None);
                     if op == "auto" {
                         // Leave the known server and username in the login form.
                         // A temporary outage must not erase the saved session.
@@ -89,6 +93,7 @@ fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
                 }
                 "init" if ui.get_profiles().row_count() > 0 => ui.set_dialog("accounts".into()),
                 "switch" | "auto" | "login" => {
+                    let open = state(|s| s.cross_open.take());
                     clear(&ui);
                     ui.set_dialog("".into());
                     ui.set_account(user);
@@ -96,6 +101,9 @@ fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
                     state(|s| s.login = num(&v, "LoginID"));
                     ui.set_logged(true);
                     navigate(&ui, "latest");
+                    if let Some(row) = open {
+                        open_item(&ui, row, Page::default());
+                    }
                     if !notice.is_empty() {
                         ui.set_dialog("accounts".into());
                     }

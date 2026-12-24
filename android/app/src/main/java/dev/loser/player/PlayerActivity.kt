@@ -214,8 +214,49 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         load(targetId,source,if(failureNext)failureTicks else position*10000,consecutive=failureNext,
             requestedAudio=audio,requestedSub=sub,tryMpv=mpv,label=targetLabel)
     }
+    private var restoringVersion=false
+    private fun switchVersion(dst:Json){
+        val current=detail.list("MediaSources").find{it.s("Id")==source}
+        val gen=generation
+        val owner=Api.login
+        choosingVersion=false
+        val item=detail
+        val id=targetId
+        val label=targetLabel
+        val wasPaused=paused
+        val old=source
+        val oldAudio=audio
+        val oldSub=sub
+        val at=position*10000
+        val wasSpeed=speed
+        val running=key>0
+        if(running && !paused)pause(true)
+        scope.launch{
+            try{
+                val match=Api.call("match-tracks","Previous" to current,"Audio" to oldAudio,"Subtitle" to oldSub,"Text" to dst.toString())
+                if(closed || generation!=gen || owner!=Api.login)return@launch
+                val a=(match.opt("Audio") as? Number)?.toInt()
+                val s=(match.opt("Subtitle") as? Number)?.toInt()
+                val ticket=Api.beginLaunch(applicationContext,item,dst.s("Id"),at,a,s)?:error("请稍后再试")
+                restoreSpeed=wasSpeed
+                load(id,dst.s("Id"),at,requestedAudio=a,requestedSub=s,ticket=ticket,label=label,keepPaused=wasPaused)
+                if(running)versionFallback={
+                    restoreSpeed=wasSpeed
+                    load(id,old,at,requestedAudio=oldAudio,requestedSub=oldSub,label=label,keepPaused=wasPaused)
+                    restoringVersion=true
+                }
+            }catch(e:Exception){
+                if(gen==generation && !closed){
+                    if(running && !wasPaused)pause(false)
+                    say("切换失败，已保留原版本")
+                }
+            }
+        }
+    }
+    private var versionFallback:(()->Unit)?=null
     private fun load(id:String,src:String="",ticks:Long=0,consecutive:Boolean=false,
-                     requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L,label:String=""){
+                     requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L,label:String="",keepPaused:Boolean=false){
+        versionFallback=null;restoringVersion=false
         stopStream(false)
         targetId=id;source=src;targetLabel=label;requestedKernel=tryMpv
         failureNext=consecutive;failureTicks=ticks
@@ -223,7 +264,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         val gen=++generation
         if(!consecutive)sequence=0
         loadTime=now();firstFrameMs=0;readyMs=0;startupStalls=0;bufferingSinceReady=false
-        ready=false;error="";loading=true;paused=false;shown=true;controls();menu=""
+        ready=false;error="";loading=true;paused=keepPaused;shown=true;controls();menu=""
         media=json();serverChapters=emptyList();detail=json();stats=json();episodes=emptyList();next=-1
         watched=0;lastReport=0;lastStats=0;rate=0;lastTraffic=0;lastTick=now();jumpedAt=0
         askedQuota=false;fromResume=ticks>0;skipped=false;skipIntro="";skipTail="";tailDone=false;undoTime=0;tailStart=-1
@@ -385,6 +426,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         }
     }
     private fun stopStream(done:Boolean){
+        endPreview(false);stalledAt=0;offer=false;dismissed=false;navigating=false
         pendingStats?.cancel();pendingStats=null
         if(key!=0L)Native.cancel(key)
         releaseBackend()
@@ -395,6 +437,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         key=0
     }
     private fun fail(text:String){
+        if(versionFallback!=null && !ready && !closed){versionFallback?.invoke();return}
         note="";locked=false;error=text;menu="";loading=false;controls()
         if(ready)failureTicks=position*10000
         stopStream(false)
@@ -428,8 +471,14 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         val checking=media.b("LocalStart") && (stats.length()==0 || stats.b("Checking"))
         if(b.ended && !checking){finishPlayback();return}
         loading=b.buffering || !b.loaded
+        if(ready && loading && !paused && now-jumpedAt>1000 && !checking){
+            if(stalledAt==0L)stalledAt=now
+            offer=!dismissed && now-stalledAt>=5500
+        }else{stalledAt=0;offer=false;dismissed=false}
         if(b.total>0)length=b.total
         if(b.loaded){
+            versionFallback=null
+            if(restoringVersion){say("新版本无法播放，已回到原版本");restoringVersion=false}
             if(now-jumpedAt>700 || kotlin.math.abs(position-b.pos)<1200)position=b.pos
             if(!before){
                 if(rollback!=null){say("已切换到 "+kernel(activeMpv));rollback=null}
@@ -575,7 +624,20 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     override fun surfaceCreated(h:SurfaceHolder){hasSurface=true;startBackend()}
     override fun surfaceChanged(h:SurfaceHolder,f:Int,w:Int,height:Int){backend?.dimensions(w,height)}
     override fun surfaceDestroyed(h:SurfaceHolder){hasSurface=false;releaseBackend()}
-    override fun onResume(){super.onResume();inForeground=true;hideBars();if(::view.isInitialized)startBackend()}
+    internal fun remoteAction(msg:Json){
+        when(msg.s("Action")){
+            "play"->load(msg.s("Value"),ticks=msg.n("Position"))
+            "seek"->seek(position+msg.n("Position"))
+            "seekTo"->seek(msg.n("Position"))
+            "toggle"->pause(!paused)
+            "pause"->pause(true)
+            "resume"->pause(false)
+            "stop"->finish()
+            "search"->say("请先停止播放再搜索")
+        }
+    }
+    override fun onPause(){if(TVRemote.player===this)TVRemote.player=null;super.onPause()}
+    override fun onResume(){super.onResume();if(tv)TVRemote.player=this;inForeground=true;hideBars();if(::view.isInitialized)startBackend()}
     override fun finish(){
         // The previous Activity can resume before our onStop callback.
         if(!closed){
@@ -610,7 +672,48 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         }
     }
 
+    private var seekPreview by mutableLongStateOf(-1)
+    private var seekTask:Job?=null
+    private var navigating=false
+    private var stalledAt=0L
+    private var offer by mutableStateOf(false)
+    private var dismissed=false
+    private fun endPreview(commit:Boolean){
+        seekTask?.cancel();seekTask=null
+        val to=seekPreview
+        seekPreview=-1
+        if(commit && to>=0)seek(to)
+    }
+    private fun previewKey(e:KeyEvent):Boolean{
+        if(!tv || menu.isNotEmpty() || choosingVersion || error.isNotBlank())return false
+        val key=e.keyCode
+        if(!shown)navigating=false
+        if(e.action==KeyEvent.ACTION_DOWN){
+            if(key==KeyEvent.KEYCODE_BACK && seekPreview>=0){endPreview(false);return true}
+            if(key==KeyEvent.KEYCODE_DPAD_DOWN || key==KeyEvent.KEYCODE_DPAD_UP){
+                val was=!shown || seekPreview>=0
+                endPreview(true);navigating=true;controls()
+                return was
+            }
+            if(seekPreview>=0 && (key==KeyEvent.KEYCODE_DPAD_CENTER || key==KeyEvent.KEYCODE_ENTER)){endPreview(true);return true}
+        }
+        if(navigating || !ready || length<=0 || key!=KeyEvent.KEYCODE_DPAD_RIGHT && key!=KeyEvent.KEYCODE_DPAD_LEFT)return false
+        if(seekPreview<0 && !shown && (skipIntro.isNotEmpty() || skipTail.isNotEmpty() || timeline.hasNext(position,detail.s("Type")=="Episode",next)))return false
+        if(e.action==KeyEvent.ACTION_DOWN){
+            seekPreview=remoteTarget(if(seekPreview<0)position else seekPreview,length,media.n("Jump"),key==KeyEvent.KEYCODE_DPAD_RIGHT,e.repeatCount)
+            seekTask?.cancel()
+            seekTask=scope.launch{
+                delay(310)
+                val target=seekPreview
+                seekPreview=-1
+                if(target>=0 && !closed)seek(target)
+            }
+        }
+        return true
+    }
     override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+        if(previewKey(event))return true
+        if(choosingVersion)return super.dispatchKeyEvent(event)
         val e=event
         if(e.action==KeyEvent.ACTION_DOWN && error.isBlank()){
             val hidden=!shown && menu.isEmpty()
@@ -658,18 +761,24 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             if(stats.b("Rejected") || error.contains("403") || error.contains("登录"))Box(Modifier.matchParentSize().background(Color.Black))
             if(mini)return@Box
             if(choosingVersion){
+                fun cancel(){if(key>0 || error.isNotEmpty()){choosingVersion=false;controls()}else finish()}
+                BackHandler{cancel()}
                 val sources=detail.list("MediaSources")
                 Column(Modifier.align(Alignment.Center).widthIn(max=440.dp).background(Panel,Shape).padding(20.dp),
                     verticalArrangement=Arrangement.spacedBy(12.dp)){
                     Heading("选择播放版本")
                     LazyColumn(Modifier.weight(1f,false),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         itemsIndexed(sources){i,v->
-                            Pill(v.s("Name").ifBlank{"版本 "+(i+1)},modifier=Modifier.fillMaxWidth()){
-                                load(targetId,v.s("Id"),position*10000,label=targetLabel)
+                            val selected=source==v.s("Id") && key>0
+                            Column(Modifier.fillMaxWidth().action(selected){
+                                if(selected)cancel() else switchVersion(v)
+                            }.padding(14.dp)){
+                                Text(v.s("Name").ifBlank{"版本 "+(i+1)},color=if(selected)Lime else TextInk)
+                                Hint(v.sourceSummary(detail.n("RunTimeTicks"))+"  "+v.tracksOf("Audio").firstOrNull()?.trackTitle().orEmpty())
                             }
                         }
                     }
-                    Pill("返回"){finish()}
+                    Pill("返回"){cancel()}
                 }
                 return@Box
             }
@@ -694,7 +803,9 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             }
             if(boosting)Text("临时 "+preferences.getFloat("holdSpeed",2f)+"×",Modifier.align(Alignment.TopCenter)
                 .padding(top=65.dp).background(Panel,Shape).padding(10.dp),color=Lime)
-            if(loading && error.isEmpty())Column(Modifier.align(Alignment.Center).background(Bg.copy(alpha=.80f),Shape)
+            if(seekPreview>=0)Text(duration(seekPreview)+" / "+duration(length)+"   ·   返回取消",
+                Modifier.align(Alignment.Center).background(Panel,Shape).padding(18.dp),color=Lime)
+            if(loading && error.isEmpty() && menu.isEmpty())Column(Modifier.align(Alignment.Center).background(Bg.copy(alpha=.80f),Shape)
                 .padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
                 CircularProgressIndicator(Modifier.size(28.dp),strokeWidth=3.dp)
                 val stage=when{
@@ -708,6 +819,15 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 Text(stage,fontSize=14.sp)
                 if(!ready && position>0)Hint("从 "+duration(position)+" 继续播放")
                 if(!ready)Pill("取消"){finish()}
+                if(offer){
+                    val bit=detail.list("MediaSources").find{it.s("Id")==source}?.n("Bitrate")?:0
+                    Hint(if(bit>0 && rate<bit/8)"当前下载速度低于影片码率，建议换低码率版本" else "缓冲时间较长，已保留播放位置")
+                    Strip{
+                        if(detail.list("MediaSources").size>1)Pill("换版本"){choosingVersion=true}
+                        Pill("切换线路"){menu="线路";controls()}
+                        Pill("继续等待"){dismissed=true;offer=false}
+                    }
+                }
             }
             if(error.isNotEmpty()){
                 Column(Modifier.align(Alignment.Center).background(Bg.copy(alpha=.92f),Shape).padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -730,7 +850,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             }else if(shown && menu.isEmpty() && !tv){
                 val kind=videoDecoder.substringBefore(" · ").takeIf{it=="硬解" || it=="软解"}.orEmpty()
                 MobileControls(detail.display(),videoFormat(media.obj("Video")),kernel(activeMpv)+if(kind.isEmpty())"" else "  $kind",Native.hasMpv(),
-                    detail.s("Type")=="Episode",Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE),
+                    detail.s("Type")=="Episode",detail.list("MediaSources").size>1,Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE),
                     paused,loading,media.n("Jump").coerceAtLeast(1),speed,rate,position,length,bufferEnd,timeline.points,::controls,::seek){action->
                     controls()
                     when(action){
@@ -738,6 +858,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                         "后退"->jump(-1)
                         "快进"->jump(1)
                         "暂停"->pause(!paused)
+                        "版本"->{choosingVersion=true}
                         "内核"->swap()
                         "小窗"->pip()
                         "锁屏"->{hold(false);locked=true;shown=false}
@@ -750,6 +871,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     Pill("返回"){finish()}
                     Text(detail.display(),Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=16.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(detail.list("MediaSources").size>1)Pill("版本"){choosingVersion=true}
                     Pill("画面"){menu="画面"}
                     Pill("章节"){menu="章节"}
                     if(detail.s("Type")=="Episode")Pill("选集"){menu="选集"}
@@ -769,7 +891,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                         Pill("+"+media.n("Jump")+"s"){jump(1)}
                         Pill("字幕"){menu="字幕"}
                         Pill("音轨"){menu="音轨"}
-                        Pill("%.2g×".format(speed)){menu="倍速"}
+                        Pill("%.2f".format(java.util.Locale.ROOT,speed).trimEnd('0').trimEnd('.')+"×"){menu="倍速"}
                         Pill("线路"){menu="线路"}
                         if(Native.hasMpv())Pill(if(activeMpv)"切到 Exo" else "切到 mpv"){swap()}
                     }
@@ -892,6 +1014,18 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                             }
                             if(stats.b("IndexHit"))Hint("已复用 MP4 尾部索引请求")
                             Hint("当前下载  "+bytes(rate)+"/s")
+                            Pill("复制脱敏诊断"){
+                                val snapshot=stats.copy().put("ReadyMs",readyMs).put("Rate",rate)
+                                scope.launch{
+                                    try{
+                                        val report=Api.call("diagnostics","Text" to snapshot.toString()).s("Report")+
+                                            "\n内核 "+kernel(activeMpv)+"   丢帧 "+dropped
+                                        getSystemService(android.content.ClipboardManager::class.java)
+                                            ?.setPrimaryClip(android.content.ClipData.newPlainText("Loser Player",report))
+                                        say("已复制诊断，不含网址、影片名或账号")
+                                    }catch(e:Exception){say("复制失败")}
+                                }
+                            }
                             Hint("本次下载  "+bytes(stats.n("Received"))+"    代理  "+bytes(stats.n("ProxyBytes")))
                             Hint("当前线路  "+bytes(stats.n("RouteBytes"))+"    本地复用  "+bytes(stats.n("Reused")))
                             Hint("读取策略  "+stats.s("ReadPolicy")+"   ·   请求 "+stats.n("Requests")+" 次")
@@ -1002,4 +1136,9 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             }
         }
     }
+}
+
+internal fun remoteTarget(from:Long,length:Long,jump:Long,right:Boolean,repeat:Int):Long{
+    val step=jump.coerceIn(1,600)*1000L*when{repeat>=16->6;repeat>=6->3;else->1}
+    return (from+(if(right)step else -step)).coerceIn(0,(length-1).coerceAtLeast(0))
 }

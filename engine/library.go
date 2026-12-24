@@ -58,17 +58,18 @@ type info struct {
 type credit struct{ Id, Name, Role, Type, PrimaryImageTag string }
 
 type item struct {
-	ProviderIds                                           providerIDs `json:",omitempty"`
-	PreferredSourceId                                     string      `json:",omitempty"`
-	LocalPositionTicks                                    int64       `json:",omitempty"`
-	PrimaryImageItemId, ParentThumbImageTag               string      `json:",omitempty"`
-	ChildCount                                            int         `json:",omitempty"`
-	Chapters                                              []chapter   `json:",omitempty"`
-	IsMissing, IsVirtualItem                              bool        `json:",omitempty"`
-	LocationType                                          string      `json:",omitempty"`
-	People                                                []credit    `json:",omitempty"`
-	SeasonId, OfficialRating, OriginalTitle, PremiereDate string      `json:",omitempty"`
-	Role, PrimaryImageTag, CollectionType                 string      `json:",omitempty"`
+	Draft                                                 *trackSelection `json:",omitempty"`
+	ProviderIds                                           providerIDs     `json:",omitempty"`
+	PreferredSourceId                                     string          `json:",omitempty"`
+	LocalPositionTicks                                    int64           `json:",omitempty"`
+	PrimaryImageItemId, ParentThumbImageTag               string          `json:",omitempty"`
+	ChildCount                                            int             `json:",omitempty"`
+	Chapters                                              []chapter       `json:",omitempty"`
+	IsMissing, IsVirtualItem                              bool            `json:",omitempty"`
+	LocationType                                          string          `json:",omitempty"`
+	People                                                []credit        `json:",omitempty"`
+	SeasonId, OfficialRating, OriginalTitle, PremiereDate string          `json:",omitempty"`
+	Role, PrimaryImageTag, CollectionType                 string          `json:",omitempty"`
 	Id, Name, Type                                        string
 	SeriesName, Overview                                  string            `json:",omitempty"`
 	SeriesId, SeriesPrimaryImageTag                       string            `json:",omitempty"`
@@ -84,6 +85,7 @@ type item struct {
 		PlaybackPositionTicks int64
 		UnplayedItemCount     int
 		Played                bool
+		HideFromResume        bool
 		IsFavorite            bool
 	}
 	MediaSources []source `json:",omitempty"`
@@ -121,6 +123,10 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 	path := c.path() + "/Items"
 	switch q.Kind {
 	case "resume", "home-resume":
+		args.Set("Limit", "20")
+		args.Set("EnableTotalRecordCount", "true")
+		// The dedicated endpoint respects HideFromResume on Emby 4.8.
+		// IsResumable alone may include manually hidden videos.
 		path += "/Resume"
 		args.Set("MediaTypes", "Video")
 		args.Set("Fields", "SeriesName,SeriesId,ParentIndexNumber,IndexNumber,ProductionYear,RunTimeTicks,UserData")
@@ -226,24 +232,76 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 		}
 		args.Set("SortBy", "DateCreated")
 		args.Set("SortOrder", "Descending")
+		args.Set("EnableTotalRecordCount", "true")
+		if q.Kind == "library" {
+			applyFilter(args, q.Text)
+		} else {
+			args.Del("SortBy")
+			args.Del("SortOrder")
+		}
 	default:
 		return nil, errors.New("无法识别的浏览方式")
 	}
 	if len(args) > 0 {
 		path += "?" + args.Encode()
 	}
-	var raw json.RawMessage
-	if err := c.call(c.ctx, path, nil, &raw); err != nil {
+	getPage := func(path string) (itemPage, error) {
+		var page itemPage
+		var raw json.RawMessage
+		if err := c.call(c.ctx, path, nil, &raw); err != nil {
+			return page, err
+		}
+		if len(raw) > 0 && raw[0] == '[' {
+			if err := json.Unmarshal(raw, &page.Items); err != nil {
+				return page, errors.New("无法解析影片列表")
+			}
+			if q.Kind != "resume" || len(page.Items) > 20 {
+				page.TotalRecordCount = len(page.Items)
+			}
+		} else if json.Unmarshal(raw, &page) != nil {
+			return page, errors.New("无法解析媒体库")
+		}
+		if q.Kind == "resume" {
+			// Some compatible servers return the entire collection despite Limit.
+			if len(page.Items) > 20 {
+				start := 0
+				if len(page.Items) >= page.TotalRecordCount {
+					page.TotalRecordCount = len(page.Items)
+					start = min(max(0, q.Offset), len(page.Items))
+				}
+				page.Items = page.Items[start:min(start+20, len(page.Items))]
+			}
+			if page.TotalRecordCount == 0 {
+				page.TotalRecordCount = q.Offset + len(page.Items)
+				if len(page.Items) == 20 {
+					page.TotalRecordCount++
+				}
+			}
+		}
+		return page, nil
+	}
+	page, err := getPage(path)
+	if q.Kind == "resume" {
+		repeated := func() bool {
+			return q.Offset >= 20 && len(page.Items) > 0 && c.pages.repeatedResume(q.Offset, page.Items[0].Id)
+		}
+		// Do not retry authentication, throttling, or network errors.
+		if err == apiStatus(400) || err == apiStatus(404) || err == apiStatus(405) || err == apiStatus(501) || err == nil && repeated() {
+			args.Set("Recursive", "true")
+			args.Set("Filters", "IsResumable")
+			args.Set("SortBy", "DatePlayed")
+			args.Set("SortOrder", "Descending")
+			page, err = getPage(c.path() + "/Items?" + args.Encode())
+			if err == nil && repeated() {
+				return nil, errors.New("服务器未返回新的续播记录，请刷新列表")
+			}
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
-	var page itemPage
-	if len(raw) > 0 && raw[0] == '[' {
-		if err := json.Unmarshal(raw, &page.Items); err != nil {
-			return nil, errors.New("无法解析影片列表")
-		}
-		page.TotalRecordCount = len(page.Items)
-	} else if json.Unmarshal(raw, &page) != nil {
-		return nil, errors.New("无法解析媒体库")
+	if q.Kind == "search" {
+		exactFirst(page.Items, q.Text)
 	}
 	if q.Kind == "views" {
 		orderViews(page.Items, c.viewOrder)
@@ -402,6 +460,9 @@ func (c *client) detail(id string) (any, error) {
 			src.MediaStreams = mergeTracks(src.MediaStreams, nil)
 		}
 	}
+	c.pages.Lock()
+	it.UserData.HideFromResume = it.UserData.HideFromResume || c.pages.hidden[id]
+	c.pages.Unlock()
 	it.PreferredSourceId = ""
 	if it.Type == "Episode" && len(it.MediaSources) > 1 {
 		if v := c.preferredVersion(it.SeriesId); v != nil {

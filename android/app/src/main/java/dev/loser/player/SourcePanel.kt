@@ -112,10 +112,11 @@ internal fun Json.qualityBadge():String{
     val width=video.n("Width")
     val height=video.n("Height")
     return when{
-        width>=7500 || height>=4200->"8K"
-        width>=3800 || height>=2100->"4K"
-        width in 1900L..1920L && height<=1080->"1080p"
-        width==1280L && height<=720->"720p"
+        width>=7000 || height>=4000->"8K"
+        width>=3500 || height>=2000->"4K"
+        width>=2400 || height>=1350->"1440p"
+        width>=1800 || height>=1000->"1080p"
+        width>=1200 || height>=700->"720p"
         height>0->"${height}p"
         else->""
     }
@@ -189,8 +190,9 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
     val sources=item?.list("MediaSources").orEmpty().map{enriched[it.s("Id")]?:it}
     val src=preferredEdition(sources,picked,item?.s("PreferredSourceId").orEmpty())
     val sid=src?.s("Id").orEmpty()
-    val audio=rememberSaveable(id,sid,account){mutableStateOf<Int?>(null)}
-    val subtitle=rememberSaveable(id,sid,account){mutableStateOf<Int?>(null)}
+    val draft=item?.optJSONObject("Draft")?.takeIf{it.s("Source")==sid}
+    val audio=rememberSaveable(id,sid,account){mutableStateOf((draft?.opt("Audio") as? Number)?.toInt())}
+    val subtitle=rememberSaveable(id,sid,account){mutableStateOf((draft?.opt("Subtitle") as? Number)?.toInt())}
     var status by remember(item,sid,account){mutableStateOf("")}
     var attempt by remember(item,sid,account){mutableIntStateOf(0)}
     LaunchedEffect(item,sid,account,attempt){
@@ -208,7 +210,7 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
     return EditionSelection(sources,src,audio,subtitle,status,{attempt++},{picked=it})
 }
 
-@Composable internal fun EditionCard(source:Json,index:Int,ticks:Long,versions:EditionSelection){
+@Composable internal fun EditionCard(source:Json,index:Int,ticks:Long,versions:EditionSelection,coverage:Json?=null){
     val selected=source===versions.current
     Column(Modifier.fillMaxWidth().padding(horizontal=Inset).action(selected){versions.select(source.s("Id"))}.padding(15.dp),
         verticalArrangement=Arrangement.spacedBy(7.dp)){
@@ -218,13 +220,14 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
             Text(if(selected)"✓  当前版本" else "选择版本  ›",color=if(selected)Lime else Gray,fontSize=13.sp)
         }
         Text(source.sourceSummary(ticks),fontSize=13.sp,lineHeight=21.sp,color=Gray)
+        if(coverage!=null)Coverage(coverage)
         if(selected)Text("音轨  "+source.trackLabel("Audio",versions.audio)+"    ·    字幕  "+source.trackLabel("Subtitle",versions.subtitle),
             fontSize=13.sp,lineHeight=21.sp,color=Lime)
     }
 }
 
 @Composable internal fun PlayOptions(item:Json,versions:EditionSelection,
-    allEpisodes:(()->Unit)?=null,extra:@Composable RowScope.()->Unit){
+    allEpisodes:(()->Unit)?=null,watch:@Composable RowScope.()->Unit,extra:@Composable RowScope.()->Unit){
     val context=LocalContext.current
     val id=item.s("Id")
     val sources=versions.sources
@@ -255,15 +258,10 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
                 Hint("本机进度尚未同步，选择这次从哪里继续")
                 Pill("本机  "+duration(local/10000)){play(local)}
             }
-            if(!tv && allEpisodes!=null){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                    Lead(label,Modifier.weight(1f)){play(resume)}
-                    Pill("选集",click=allEpisodes)
-                }
-            }
             Strip{
-                if(tv || allEpisodes==null)Lead(label,Modifier.focusRequester(initial)){play(resume)}
-                if(tv && allEpisodes!=null)Pill("全部剧集",click=allEpisodes)
+                Lead(label,Modifier.focusRequester(initial)){play(resume)}
+                watch()
+                if(allEpisodes!=null)Pill(if(tv)"全部剧集" else "选集",click=allEpisodes)
                 if(resume>0L)Pill("从头播放"){play(0)}
                 extra()
             }

@@ -19,16 +19,23 @@ type pageResult struct {
 }
 type pageCache struct {
 	sync.Mutex
-	rows map[pageKey]*pageResult
+	rows                    map[pageKey]*pageResult
+	resumeFirst, resumeLast string
+	resumeOffset            int
+	hidden                  map[string]bool // Emby 4.8 omits HideFromResume from item details
 }
 
 func (p *pageCache) reset() {
 	p.Lock()
 	p.rows = nil
+	p.resumeFirst, p.resumeLast, p.resumeOffset = "", "", 0
 	p.Unlock()
 }
 
 func (c *client) page(q command) (any, error) {
+	if q.Kind == "library" && q.Text == "" {
+		q.Text = optionsFor(c).Filters[digest(q.ID)]
+	}
 	k := pageKey{"list/" + q.Kind, q.ID, q.Series, q.Text, q.Offset}
 	if q.Refresh {
 		c.pages.Lock()
@@ -41,6 +48,17 @@ func (c *client) page(q command) (any, error) {
 	}
 	data, err := c.pages.get(k, func() (any, error) { return c.browse(q) })
 	if page, ok := data.(*itemPage); err == nil && ok && (q.Kind == "home-resume" || q.Kind == "resume") {
+		c.pages.Lock()
+		for _, it := range page.Items {
+			delete(c.pages.hidden, it.Id)
+		}
+		if q.Kind == "resume" && len(page.Items) > 0 {
+			c.pages.resumeLast, c.pages.resumeOffset = page.Items[0].Id, q.Offset
+			if q.Offset == 0 {
+				c.pages.resumeFirst = page.Items[0].Id
+			}
+		}
+		c.pages.Unlock()
 		copyPage := *page
 		copyPage.Items = append([]item(nil), page.Items...)
 		c.localPositions(copyPage.Items)
@@ -126,4 +144,12 @@ func (c *client) favorites(q command) (*itemPage, error) {
 	series.Items = append(series.Items, videos.Items[:take]...)
 	series.TotalRecordCount += videos.TotalRecordCount
 	return series, nil
+}
+
+// Detect servers that accept StartIndex but silently return page one.
+// Keep only IDs, including when the full list snapshot has already expired.
+func (p *pageCache) repeatedResume(offset int, id string) bool {
+	p.Lock()
+	defer p.Unlock()
+	return id != "" && (id == p.resumeFirst || offset > p.resumeOffset && id == p.resumeLast)
 }

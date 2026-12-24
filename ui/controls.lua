@@ -528,6 +528,16 @@ local function panel()
             add(v==1 and "1.0 倍   ·   正常速度" or ("%g 倍"):format(v),
                 math.abs(num("speed",1)-v)<.001,function() speed(v); menu=nil end)
         end
+    elseif menu=="版本" then
+        for i,v in ipairs(opts.versions or {}) do
+            add(clean(v.label,45),v.id==opts.active,function()
+                menu=nil
+                if v.id~=opts.active then
+                    message("正在切换版本，保留播放位置")
+                    mp.commandv("script-message","lp-edition",tostring(i))
+                end
+            end)
+        end
     elseif menu=="线路" then
         local lanes=opts.lanes or {}
         local page=min(#lanes,max(2,floor((H-198)/38)))
@@ -609,7 +619,7 @@ local function panel()
     local total=chapter_count or menu=="线路" and #(opts.lanes or {}) or (menu=="选集" and #playlist.rows>0) and #playlist.rows or #rows
     local count=min(total,max(2,floor((H-188-foot)/38)))
     offset=clamp(offset,0,total-count)
-    local pw=(menu=="章节" or menu=="选集" or menu=="信息" or menu=="线路") and 420 or 338
+    local pw=menu=="版本" and min(620,W-64) or (menu=="章节" or menu=="选集" or menu=="信息" or menu=="线路") and 420 or 338
     local ph=58+count*38+foot
     local x,y=W-pw-24,sy-24-ph
     box(x,y,pw,ph,bg,16,10)
@@ -656,6 +666,7 @@ end
 local function ratio()
     return clamp((mx-x0)/(x1-x0),0,1)
 end
+local stalled,wait_choice=nil,false
 local function update()
     if standby then return end
     local w,h=mp.get_osd_size()
@@ -667,7 +678,11 @@ local function update()
     if mx~=x/scale or my~=y/scale then last_move=now end
     mx,my=x/scale,y/scale
     local paused=mp.get_property_bool("pause",false)
-    local visible=starting or paused or drag or menu or now-last_move<2.6
+    if not starting and not paused and not mp.get_property_bool("seeking",false) and mp.get_property_bool("paused-for-cache",false) then
+        stalled=stalled or now
+    else stalled=nil;wait_choice=false end
+    local offer=stalled and now-stalled>5.5 and not wait_choice and not menu and not pip
+    local visible=offer or starting or paused or drag or menu or now-last_move<2.6
     local cur,dur=num("time-pos",0),num("duration",0)
     local action,invoke=smart_action(now,cur,dur,paused)
     local next_ready=next_available(cur,dur)
@@ -717,7 +732,9 @@ local function update()
         if height>0 then
             local n=0
             for char in title:gmatch("[%z\1-\127\194-\244][\128-\191]*") do n=n+(#char>1 and 1 or .58) end
-            local badge=width>=3800 and "4K" or height.."p"
+            local badge=(width>=7000 or height>=4000) and "8K" or (width>=3500 or height>=2000) and "4K" or
+                (width>=2400 or height>=1350) and "1440p" or (width>=1800 or height>=1000) and "1080p" or
+                (width>=1200 or height>=700) and "720p" or height>0 and height.."p" or ""
             local curve=prop("video-params/gamma","")
             if curve=="pq" or curve=="hlg" then badge=badge.." HDR" end
             local bx=93+n*20
@@ -727,13 +744,17 @@ local function update()
                 label(bx+bw/2,42,badge,14,white,5)
             end
         end
+        if #(opts.versions or {})>1 then
+            button(W-286,42,72,"版本",function() toggle("版本") end,menu=="版本","切换播放版本")
+        else
         glyph("audio",W-328,42,green)
         label(W-308,42,("%.1f MB/s"):format((stats.Rate or 0)/1000000),16)
+        end
         button(W-186,42,65,"线路",function() toggle("线路") end,menu=="线路","播放线路")
         if data.series then button(W-118,42,62,"选集",function() toggle("选集") end,menu=="选集") end
         local pinned=mp.get_property_bool("ontop")
         iconbutton(W-51,42,"pin",function() mp.commandv("cycle","ontop") end,pinned and "取消置顶" or "窗口置顶",pinned)
-        hit(W-349,22,128,40,function() toggle("信息") end,"播放信息与流量")
+        if #(opts.versions or {})<=1 then hit(W-349,22,128,40,function() toggle("信息") end,"播放信息与流量") end
         scrim(false,176)
         hit(18,H-112,W-36,98,function() end)
         local over=hit(x0-3,sy-14,x1-x0+6,27,"seek")
@@ -791,6 +812,14 @@ local function update()
         iconbutton(W-76,cy,"pip",small_window,"画中画")
         local full=mp.get_property_bool("fullscreen")
         iconbutton(W-31,cy,full and "restore" or "full",fullscreen,full and "退出全屏" or "全屏")
+        if offer then
+            local cx,cy=W/2,H/2
+            box(cx-218,cy-61,436,122,bg,16,12)
+            label(cx,cy-28,"缓冲较久  ·  已保留进度 "..clock(cur),19,white,5)
+            if #(opts.versions or {})>1 then button(cx-130,cy+21,110,"换版本",function() toggle("版本") end) end
+            button(cx,cy+21,110,"切换线路",function() toggle("线路") end)
+            button(cx+130,cy+21,110,"继续等待",function() wait_choice=true end)
+        end
         panel()
         if hovered and not drag and not menu then
             local ax=clamp(mx,105,W-105)

@@ -180,6 +180,14 @@ internal class Router{
     val tvHomeTab=FocusRequester()
     val heroFocus=FocusRequester()
     var returnToResume=""
+    var restoreShelf=""
+    var restoreId=""
+    var restoreIndex=0
+    var restoreY=0
+    var shelfPositions:Map<String,Int> = emptyMap()
+    fun rememberCard(section:String,id:String,i:Int){
+        if(tv && page.kind=="home"){restoreShelf=section;restoreId=id;restoreIndex=i;restoreY=shelfPositions[section]?:0}
+    }
     var login by mutableLongStateOf(Api.login)
     var refresh by mutableIntStateOf(0)
     val history=mutableStateListOf<Page>()
@@ -202,17 +210,25 @@ internal class Router{
     }
     fun signed(view:Json,server:String){
         Api.restoreAttempted=true
-        if(Api.login!=view.n("LoginID"))Api.clearSession()
+        if(Api.login!=view.n("LoginID")){TVRemote.close();Api.clearSession()}
         Api.login=view.n("LoginID");Api.server=server;Api.profile=view.s("Active")
         login=Api.login
         history.clear()
+        restoreShelf="";restoreId="";returnToResume=""
         refresh++
     }
 }
 class MainActivity:ComponentActivity(){
     private val router=Router()
     private var resumed=false
-    override fun onResume(){super.onResume();if(resumed)router.refresh++;resumed=true}
+    internal fun remoteAction(msg:Json){
+        when(msg.s("Action")){
+            "play"->startPlayback(this,json("Id" to msg.s("Value")),ticks=msg.n("Position"),quick=true)
+            "search"->router.go(Page("search","搜索",id=msg.s("Value")))
+        }
+    }
+    override fun onPause(){if(TVRemote.main===this)TVRemote.main=null;super.onPause()}
+    override fun onResume(){super.onResume();if(tv)TVRemote.main=this;if(resumed)router.refresh++;resumed=true}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         if(tv)window.setBackgroundDrawable(null)
@@ -244,7 +260,7 @@ class MainActivity:ComponentActivity(){
         add(Triple("home","首页",Icons.Default.Home))
         add(Triple("views","媒体库",Icons.AutoMirrored.Filled.List))
         add(Triple("favorites","收藏",Icons.Default.FavoriteBorder))
-        if(tv || wide)add(Triple("resume","历史",Icons.Default.PlayArrow))
+        if(tv || wide)add(Triple("resume","续播",Icons.Default.PlayArrow))
         if(tv)add(Triple("search","搜索",Icons.Default.Search))
         add(Triple("more","我的",Icons.Default.Person))
     }
@@ -319,7 +335,10 @@ class MainActivity:ComponentActivity(){
                         "season"->SeasonGrid(r,p)
                         "updates"->Updates()
                         "settings"->Settings()
+                        "home-editor"->HomeEditor(r)
                         "history"->History()
+                        "tv-login"->TVPairing(r,p.id,p.desc)
+                        "remote"->if(tv)TVPairing(r)else PhoneRemote(r)
                         "backup"->Backup()
                         "network"->Network(p.id)
                         "accounts"->Login(r)
@@ -425,6 +444,9 @@ class MainActivity:ComponentActivity(){
                     }
                 }
                 Field("服务器地址   https://",url){url=it}
+                if(tv && r.login==0L)Pill("手机扫码登录"){
+                    if(url.isBlank())error="请先填写服务器地址" else r.go(Page("tv-login","扫码登录",url.trim(),desc=save))
+                }
                 Field("用户名",user){user=it}
                 Field("密码",pwd,secret=true){pwd=it}
                 if(url.trim().startsWith("http://",true))Toggle("允许此服务器明文 HTTP，凭据可能被读取",allow){allow=it}
@@ -474,7 +496,7 @@ class MainActivity:ComponentActivity(){
         Icon(if(item.s("Type")=="Person")Icons.Default.Person else Icons.Default.PlayArrow,null,Modifier.size(30.dp),tint=Gray.copy(alpha=.45f))
     }
 }
-@Composable private fun CardItem(r:Router,item:Json,wide:Boolean=false,modifier:Modifier=Modifier,history:Boolean=false){
+@Composable private fun CardItem(r:Router,item:Json,wide:Boolean=false,modifier:Modifier=Modifier,history:Boolean=false,section:String="",order:Int=0){
     val context=LocalContext.current
     val resume=history && when(item.s("Type")){"Episode","Movie","Video"->true;else->false}
     val id=item.s("Id")
@@ -503,6 +525,7 @@ class MainActivity:ComponentActivity(){
         }
     }
     val click:()->Unit={
+        if(section.isNotEmpty())r.rememberCard(section,id,order)
         if(resume){
             val record=Api.withPosition(item)
             if((Api.recentDetail(id)?.list("MediaSources")?.size?:0)>1)r.open(record)
@@ -562,22 +585,22 @@ class MainActivity:ComponentActivity(){
         if(!resume && (tv || hint.isNotBlank()))Text(hint,fontSize=12.sp,color=Gray,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
-@Composable internal fun Shelf(r:Router,title:String,items:List<Json>,wide:Boolean=false){
+@Composable internal fun Shelf(r:Router,title:String,items:List<Json>,wide:Boolean=false,section:String=""){
     if(items.isEmpty())return
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         Row(Modifier.padding(horizontal=Inset),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){Heading(title)}
             if(wide){
                 if(tv)Text("菜单键查看更多",fontSize=12.sp,color=Gray,modifier=Modifier.padding(end=14.dp))
-                if(!tv)Text("观看历史  ›",Modifier.clickable{r.go(Page("resume","继续观看"))}.padding(vertical=5.dp),color=Gray,fontSize=13.sp)
+                if(!tv)Text("全部续播  ›",Modifier.clickable{r.go(Page("resume","继续观看"))}.padding(vertical=5.dp),color=Gray,fontSize=13.sp)
             }
         }
         val available=LocalConfiguration.current.screenWidthDp.dp-(if(currentPad!=PadLayout.Compact)76.dp else 0.dp)-Inset*2
         val count=if(wide)when{available>=850.dp->5;available>=680.dp->4;available>=500.dp->3;else->2}
             else (available/(if(tv || pad)133.dp else 116.dp)).toInt().coerceIn(3,9)
         val width=if(tv && !wide)145.dp else (available+14.dp)/count-6.dp
-        if(tv)TvRow(items,width,more=if(wide)({r.go(Page("resume","继续观看"))}) else null){item,m->
-            CardItem(r,item,wide,if(wide && item===items.first())m.focusRequester(r.resumeFirst) else m,history=wide)
+        if(tv)TvRow(items,width,router=r,section=section,more=if(wide)({r.go(Page("resume","继续观看"))}) else null){item,m->
+            CardItem(r,item,wide,if(wide && item===items.first())m.focusRequester(r.resumeFirst) else m,history=wide,section=section,order=items.indexOf(item))
         }
         else Box(Modifier.fillMaxWidth().padding(horizontal=Inset-4.dp).clip(androidx.compose.ui.graphics.RectangleShape)){
             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -587,7 +610,7 @@ class MainActivity:ComponentActivity(){
     }
 }
 @Composable internal fun LibraryTile(r:Router,lib:Json,modifier:Modifier=Modifier){
-    Box(modifier.fillMaxWidth().aspectRatio(16/9f).action{r.go(Page("library",lib.s("Name"),lib.s("Id")))}){
+    Box(modifier.fillMaxWidth().aspectRatio(16/9f).action{r.rememberCard("libraries",lib.s("Id"),0);r.go(Page("library",lib.s("Name"),lib.s("Id")))}){
         Poster(lib,true,modifier=Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.84f)))))
         Text(lib.s("Name"),Modifier.align(Alignment.BottomStart).padding(horizontal=12.dp,vertical=8.dp),fontSize=15.sp,color=Color.White,
@@ -638,6 +661,7 @@ class MainActivity:ComponentActivity(){
 }
 @Composable private fun Home(r:Router,overlay:(Boolean)->Unit){
     var list by remember {mutableStateOf(emptyList<Json>())}
+    var homePrefs by remember{mutableStateOf(json())}
     var resume by remember {mutableStateOf(Api.resumeRows)}
     val primary=resume.firstOrNull()?.s("Id")
     LaunchedEffect(primary){
@@ -677,24 +701,24 @@ class MainActivity:ComponentActivity(){
     val shelves=remember(r.refresh){mutableStateMapOf<String,List<Json>>()}
     LaunchedEffect(r.refresh){
         error=""
-        launch{runCatching{libs=Api.browse("views").list("Items")}}
+        launch{runCatching{val view=Api.call("home-sections");homePrefs=view.obj("Home");libs=view.list("Items")}}
 
         launch{if(list.isEmpty())runCatching{val last=Api.call("preview").list("Items");if(list.isEmpty())list=last}}
         runCatching{list=Api.browse("latest").list("Items")}.onFailure{error=it.explain()}
         loading=false
     }
     if(tv){
-        TvHome(r,list,resume,libs,loading,error,resumeError,overlay){retry++}
+        TvHome(r,list,if(homePrefs.b("NoResume"))emptyList() else resume,libs,loading,error,if(homePrefs.b("NoResume"))"" else resumeError,overlay,!homePrefs.b("NoBanner")){retry++}
         return
     }
-    val banners=list
+    val banners=if(homePrefs.b("NoBanner"))emptyList() else list
     LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(bottom=22.dp)){
         if(banners.isEmpty())item{HomeTools(r)}
         if(loading && list.isEmpty())item{Box(Modifier.padding(Inset)){CircularProgressIndicator()}}
         if(error.isNotEmpty())item{Column(Modifier.padding(horizontal=Inset)){Notice(error);Pill("重试"){r.refresh++}}}
         if(banners.isNotEmpty())item(key="hero"){HomeBanner(r,banners)}
         if(resumeError.isNotBlank())item("resumeError"){ResumeError(resumeError,{retry++})}
-        if(resume.isNotEmpty())item(key="resume"){Shelf(r,"继续观看",resume,true)}
+        if(!homePrefs.b("NoResume") && resume.isNotEmpty())item(key="resume"){Shelf(r,"继续观看",resume,true)}
         if(list.isNotEmpty())item(key="latest"){Shelf(r,"最近添加",list)}
         if(libs.isNotEmpty())item(key="libraries"){
             LazyRow(contentPadding=PaddingValues(horizontal=Inset),horizontalArrangement=Arrangement.spacedBy(12.dp)){
@@ -771,24 +795,46 @@ class MainActivity:ComponentActivity(){
 }
 
 @Composable private fun Grid(r:Router,p:Page){
-    var query by rememberSaveable{mutableStateOf("")}
-    var term by rememberSaveable{mutableStateOf("")}
+    val batch=if(p.kind=="resume")20 else 24
+    var query by rememberSaveable{mutableStateOf(if(p.kind=="search")p.id else "")}
+    var term by rememberSaveable{mutableStateOf(query)}
     var offset by rememberSaveable{mutableIntStateOf(0)}
     val search=p.kind=="search"
+    val scope=rememberCoroutineScope()
+    var recent by remember{mutableStateOf(emptyList<String>())}
+    var filter by remember{mutableStateOf("")}
+    var filterReady by remember{mutableStateOf(p.kind!="library")}
+    var showFilter by remember{mutableStateOf(false)}
+    var allTerm by remember{mutableStateOf("")}
+    LaunchedEffect(p.kind,p.id){
+        if(search || !filterReady){
+            val options=runCatching{Api.call("display","ID" to p.id)}.getOrNull()
+            recent=options?.optJSONArray("Recent").strings()
+            filter=options?.s("Filter").orEmpty()
+            filterReady=true
+        }
+    }
+    fun rememberTerm(value:String,remove:Boolean=false){
+        scope.launch{runCatching{
+            recent=Api.call("display","Kind" to if(remove)"remove" else "remember","Text" to value).optJSONArray("Recent").strings()
+        }}
+    }
+    if(allTerm.isNotBlank())AcrossServers(r,allTerm){allTerm=""}
     // A new query or offset must never reuse the old page's clickable cards.
-    var data by remember(term,offset){mutableStateOf(emptyList<Json>())}
-    var end by remember(term,offset){mutableStateOf(false)}
-    var busy by remember(term,offset){mutableStateOf(!search || term.isNotBlank())}
-    var error by remember(term,offset){mutableStateOf("")}
-    LaunchedEffect(term,offset,r.refresh){
+    var data by remember(term,offset,filter){mutableStateOf(emptyList<Json>())}
+    var end by remember(term,offset,filter){mutableStateOf(false)}
+    var busy by remember(term,offset,filter){mutableStateOf(!search || term.isNotBlank())}
+    var error by remember(term,offset,filter){mutableStateOf("")}
+    LaunchedEffect(term,offset,r.refresh,filter,filterReady){
+        if(!filterReady)return@LaunchedEffect
         if(search && term.isBlank())return@LaunchedEffect
         busy=true;error=""
         try{
-            val res=Api.browse(p.kind,p.id,p.series,p.browseText(term),offset,refresh=p.kind=="resume")
+            val res=Api.browse(p.kind,p.id,p.series,if(p.kind=="library")filter else p.browseText(term),offset,refresh=p.kind=="resume")
             val rows=res.list("Items")
             val total=res.n("TotalRecordCount")
             data=rows
-            end=rows.isEmpty() || (total>0 && offset+rows.size>=total) || (total==0L && rows.size<24) || p.kind=="views"
+            end=rows.isEmpty() || (total>0 && offset+rows.size>=total) || (total==0L && rows.size<batch) || p.kind=="views"
         }catch(e:CancellationException){throw e}
         catch(e:Exception){error=e.explain()}
         busy=false
@@ -806,7 +852,26 @@ class MainActivity:ComponentActivity(){
         }
         if(search)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
             Field("搜索电影或电视剧",query,Modifier.weight(1f)){query=it}
-            Lead("搜索"){offset=0;term=query.trim();r.refresh++}
+            Lead("搜索"){offset=0;term=query.trim();rememberTerm(term);r.refresh++}
+            Pill("跨服"){if(query.isNotBlank()){allTerm=query.trim();rememberTerm(allTerm)}else error="请先输入片名"}
+        }
+        if(search && recent.isNotEmpty() && term.isEmpty())Strip{
+            Pill("清空历史"){rememberTerm("",true)}
+            recent.forEach{label->Pill(label){query=label;term=label;offset=0};Pill("×"){rememberTerm(label,true)}}
+        }
+        if(p.kind=="library" && filterReady){
+            Strip{
+                Pill("排序与筛选",filter.isNotBlank()){showFilter=true}
+                Hint(filterLabels(filter).joinToString(" · "))
+            }
+            if(showFilter)LibraryFilter(filter,{showFilter=false}){raw->
+                scope.launch{
+                    try{
+                        Api.call("display","Kind" to "set-filter","ID" to p.id,"Text" to raw)
+                        offset=0;filter=raw;showFilter=false
+                    }catch(e:Exception){showFilter=false;error=e.explain()}
+                }
+            }
         }
         Notice(error)
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical=10.dp))
@@ -815,7 +880,7 @@ class MainActivity:ComponentActivity(){
             Hint(if(p.kind=="person")"当前媒体库暂无该演职人员的作品" else "暂无内容")
         }
         val wide=p.kind in listOf("views","season","resume")
-        key(offset,term){
+        key(offset,term,filter){
             LazyVerticalGrid(if(!wide && !tv && currentPad==PadLayout.Compact && LocalConfiguration.current.screenWidthDp<500)GridCells.Fixed(3) else GridCells.Adaptive(if(wide)if(tv || pad)198.dp else 150.dp else if(tv || pad)125.dp else 105.dp),
                 contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 itemsIndexed(data,key={index,item->"$index-"+item.s("Id")},contentType={_,_->"entry"}){_,it->
@@ -823,14 +888,21 @@ class MainActivity:ComponentActivity(){
                     else CardItem(r,it,wide,history=p.kind=="resume")
                 }
                 if(!busy && (offset>0 || (!end && data.isNotEmpty())))item(span={GridItemSpan(maxLineSpan)}){
-                    Strip{if(offset>0)Pill("上一页"){offset=maxOf(0,offset-24)}
-                        Text("第 ${offset/24+1} 页")
+                    Strip{if(offset>0)Pill("上一页"){offset=maxOf(0,offset-batch)}
+                        Text("第 ${offset/batch+1} 页")
                         if(!end && data.isNotEmpty())Pill("下一页"){offset+=data.size}}
                 }
             }
         }
     }
 }
+private fun Json.afterWatch(mark:Boolean)=copy().also{row->
+    val data=row.obj("UserData")
+    if(mark){data.put("Played",true).put("PlaybackPositionTicks",0);row.put("LocalPositionTicks",0)}
+    else data.put("HideFromResume",true)
+    row.put("UserData",data)
+}
+
 @Composable private fun Detail(r:Router,p:Page){
     var d by remember{mutableStateOf<Json?>(null)}
     var err by remember{mutableStateOf("")}
@@ -897,17 +969,55 @@ class MainActivity:ComponentActivity(){
         (rows.firstOrNull{it.progress()>0 && !it.obj("UserData").b("Played")}
             ?:rows.firstOrNull{!it.obj("UserData").b("Played")}?:rows.firstOrNull())?.s("Id").orEmpty()
     } else p.id
+    val draft=remember(p.id,Api.login){json()}
     val selectedEpisode by produceState<Json?>(null,selected,r.refresh){
         value=value?.takeIf{it.s("Id")==selected}?.let{Api.withPosition(it)}
         if(isSeries && selected.isNotBlank()){
-            try{value=Api.detail(selected)}
+            try{value=Api.detail(selected,draft)}
             catch(e:CancellationException){throw e}
             catch(e:Exception){err=e.explain()}
         }
     }
-    val playable=if(d==null)null else if(isSeries)selectedEpisode?.takeIf{it.s("Id")==selected} else item
+    val raw=if(d==null)null else if(isSeries)selectedEpisode?.takeIf{it.s("Id")==selected} else item
+    val updated=remember(p.id,Api.login,r.refresh){mutableStateMapOf<String,Boolean>()}
+    val playable=remember(raw,updated[selected]){updated[selected]?.let{raw?.afterWatch(it)}?:raw}
     val versions=rememberEditions(playable,selected)
+    SideEffect{
+        if(isSeries && playable!=null && versions.current!=null){
+            draft.put("Series",p.id).put("Previous",versions.current).put("Audio",versions.audio).put("Subtitle",versions.subtitle)
+        }
+    }
+    var pendingWatch by remember{mutableStateOf("")}
+    var watchNote by remember(selected,r.refresh){mutableStateOf("")}
+    fun watch(mark:Boolean){
+        val target=playable?.s("Id")?:return
+        if(pendingWatch.isNotBlank())return
+        val owner=Api.login
+        pendingWatch=target
+        watchNote=""
+        scope.launch{
+            try{
+                Api.call(if(mark)"mark-played" else "hide-resume","ID" to target,"LoginID" to owner)
+                if(Api.login==owner){
+                    updated[target]=mark
+                    Api.resumeRows=Api.resumeRows.filterNot{it.s("Id")==target}
+                    if(mark)Api.forgetPosition(target)
+                    feed?.rows=feed.rows.map{row->if(row.s("Id")==target)row.afterWatch(mark) else row}
+                    watchNote=if(mark)"已标记为看过" else "已移出继续观看"
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){watchNote="更新失败，"+e.explain()}
+            finally{pendingWatch=""}
+        }
+    }
     val editions=versions.sources
+    val coverage by produceState(emptyList<Json>(),playable,selected,r.refresh){
+        value=emptyList()
+        if(playable!=null && editions.isNotEmpty()){
+            delay(220)
+            value=runCatching{Api.call("coverage","ID" to selected,"Text" to playable.optJSONArray("MediaSources").toString()).list("Items")}.getOrDefault(emptyList())
+        }
+    }
     val clarity=versions.current?.qualityBadge().orEmpty()
 
     val cast=remember(item){item.castCards()}
@@ -950,7 +1060,19 @@ class MainActivity:ComponentActivity(){
                 val all:(()->Unit)?=if(!isSeries && item.s("Type")=="Episode" && item.s("SeriesId").isNotBlank())({
                     r.go(Page("series",item.s("SeriesName"),item.s("SeriesId"),item.s("SeriesId"),anchor=item))
                 }) else null
-                PlayOptions(playable,versions,all){if(tv || layout!=PadLayout.Compact)FavoriteButton()}
+                PlayOptions(playable,versions,all,watch={
+                    if(pendingWatch==selected)Hint("更新中…")
+                    else{
+                        if(playable.obj("UserData").b("Played"))Hint("✓ 已看")
+                        else Pill("标记已看"){watch(true)}
+                        if(!playable.obj("UserData").b("HideFromResume") && (Api.resumeRows.any{it.s("Id")==selected} ||
+                            (!playable.obj("UserData").b("Played") && playable.progress()>0)))Pill("移除继续播放"){watch(false)}
+                    }
+                }){if(tv || layout!=PadLayout.Compact)FavoriteButton()}
+                if(!tv && TVRemote.link!=null)Strip{
+                    Pill("电视播放"){TVRemote.send("play",playable.s("Id"),resumeTicks(playable));r.go(Page("remote","电视遥控"))}
+                }
+                Hint(watchNote)
             }else {
                 if(err.isEmpty() && (d==null || !seasonsReady || feed?.finished==false || selected.isNotBlank()))LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(tv || layout!=PadLayout.Compact)FavoriteButton()
@@ -989,13 +1111,15 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
+    val sticky by remember(listState){derivedStateOf{listState.firstVisibleItemIndex>1}}
+    Box(Modifier.fillMaxSize()){
     Row(Modifier.fillMaxSize()){
         if(split)Column(Modifier.weight(1.35f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom=24.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             DetailArt()
             Actions()
         }
-        LazyColumn(Modifier.weight(1f).fillMaxHeight(),state=listState,contentPadding=PaddingValues(top=if(split)20.dp else 0.dp,bottom=28.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
+        LazyColumn(Modifier.weight(1f).fillMaxHeight(),state=listState,contentPadding=PaddingValues(top=if(split)20.dp else 0.dp,bottom=if(!tv && !split)96.dp else 28.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
             if(!split){
                 item(key="header"){DetailArt()}
                 item(key="options"){Actions()}
@@ -1028,9 +1152,22 @@ class MainActivity:ComponentActivity(){
             if(playable!=null && editions.isNotEmpty()){
                 item(key="edition-heading"){Box(Modifier.padding(horizontal=Inset)){Heading("视频信息")}}
                 itemsIndexed(editions,key={i,_->"version-$selected-$i"}){i,source->
-                    EditionCard(source,i,playable.n("RunTimeTicks"),versions)
+                    EditionCard(source,i,playable.n("RunTimeTicks"),versions,coverage.find{it.s("ID")==source.s("Id")})
                 }
             }
         }
+    }
+
+    if(sticky && !tv && !split && playable!=null && versions.current!=null){
+        val src=versions.current
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Panel).padding(horizontal=Inset,vertical=9.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            Text(listOf(playable.episodeCode(),clarity.ifBlank{src.s("Name")}).filter{it.isNotBlank()}.joinToString(" · ").ifBlank{"版本与字幕"}+"  ↑",
+                Modifier.weight(1f).clickable{scope.launch{listState.animateScrollToItem(1)}}.padding(vertical=12.dp),maxLines=1,overflow=TextOverflow.Ellipsis)
+            Lead(if(resumeTicks(playable)>0)"继续播放" else "立即播放"){
+                startPlayback(context,playable,src.s("Id"),resumeTicks(playable),versions.audio,versions.subtitle)
+            }
+        }
+    }
     }
 }

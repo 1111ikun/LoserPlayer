@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 )
 
 type command struct {
+	Previous                                                          *source
 	DiskNext                                                          bool
 	NextID                                                            string
 	Constrained, AutoAdvance, UseResumeSetting                        bool
@@ -126,6 +128,9 @@ func dispatch(q command) (any, error) {
 	case "switch", "profiles", "export", "import", "forget":
 		return accounts(q)
 	}
+	if q.Op == "tv" {
+		return tvCommand(q)
+	}
 	if q.Op == "login" {
 		c, err := newClient(q.Server)
 		if err != nil {
@@ -186,6 +191,20 @@ func dispatch(q command) (any, error) {
 		return nil, errors.New("请先登录")
 	}
 	switch q.Op {
+	case "emby-receiver":
+		return c.receiverCommand(q)
+	case "emby-remote":
+		return c.embyRemote(q)
+	case "display":
+		return c.display(q)
+	case "home-sections":
+		return c.homeSections(q.Save)
+	case "find-all":
+		return c.searchAll(q.Text)
+	case "coverage":
+		return c.coverage(q)
+	case "diagnostics":
+		return map[string]string{"Report": safeReport(q)}, nil
 	case "history":
 		h, e := history(c, q.Offset)
 		if e != nil {
@@ -214,7 +233,18 @@ func dispatch(q command) (any, error) {
 	case "source-info":
 		return c.sourceTracks(q)
 	case "detail":
-		return c.detail(q.ID)
+		data, err := c.detail(q.ID)
+		if it, ok := data.(item); ok && err == nil && q.Previous != nil && q.Series != "" && it.SeriesId == q.Series && it.Type == "Episode" {
+			it.transfer(q)
+			return it, nil
+		}
+		return data, err
+	case "match-tracks":
+		var selected source
+		if err := json.Unmarshal([]byte(q.Text), &selected); err != nil {
+			return nil, err
+		}
+		return matchedTracks(q, selected), nil
 	case "hide-resume", "mark-played":
 		if q.ID == "" {
 			return false, errors.New("缺少影片 ID")
@@ -225,6 +255,16 @@ func dispatch(q command) (any, error) {
 		}
 		err := c.request(c.ctx, c.path()+path, nil, nil, "POST")
 		if err == nil {
+			c.pages.Lock()
+			if q.Op == "hide-resume" {
+				if c.pages.hidden == nil {
+					c.pages.hidden = make(map[string]bool)
+				}
+				c.pages.hidden[q.ID] = true
+			} else {
+				delete(c.pages.hidden, q.ID)
+			}
+			c.pages.Unlock()
 			c.pages.reset()
 		}
 		if err == nil && q.Op == "mark-played" {
@@ -606,6 +646,11 @@ func (s *stream) report(q command) error {
 	defer cancel()
 	saved := s.saveHistory(q)
 	err := s.c.call(ctx, path, body, nil)
+	if err == nil && (q.Event == "Start" || q.Event == "Stopped") {
+		s.c.pages.Lock()
+		delete(s.c.pages.hidden, p.item)
+		s.c.pages.Unlock()
+	}
 	if q.Event == "Stopped" && saved == nil {
 		saved = s.setSyncResult(err != nil && !q.Completed)
 		s.c.pages.reset()

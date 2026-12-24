@@ -1,4 +1,7 @@
-Loser Player Android 1.0.8
+Loser Player Android 1.0.9
+
+ZXing core 3.5.3 · Apache License 2.0
+https://github.com/zxing/zxing
 
 AndroidX, Jetpack Compose, Compose for TV and AndroidX Media3
 https://android.googlesource.com/platform/frameworks/support/

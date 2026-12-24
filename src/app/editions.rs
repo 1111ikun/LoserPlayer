@@ -8,14 +8,15 @@ fn video(src: &Value) -> Option<&Value> {
         .find(|t| t["Type"] == "Video")
 }
 
-fn quality(v: &Value) -> String {
+pub(super) fn quality(v: &Value) -> String {
     let h = num(v, "Height");
     let w = num(v, "Width");
     match (w, h) {
-        (7500.., _) | (_, 4200..) => "8K".into(),
-        (3800.., _) | (_, 2100..) => "4K".into(),
-        (1900..=1920, 0..=1080) => "1080p".into(),
-        (1280, 0..=720) => "720p".into(),
+        (7000.., _) | (_, 4000..) => "8K".into(),
+        (3500.., _) | (_, 2000..) => "4K".into(),
+        (2400.., _) | (_, 1350..) => "1440p".into(),
+        (1800.., _) | (_, 1000..) => "1080p".into(),
+        (1200.., _) | (_, 700..) => "720p".into(),
         (_, 1..) => format!("{h}p"),
         _ => String::new(),
     }
@@ -98,6 +99,7 @@ fn edition_rows(item: &Value) -> Vec<Edition> {
             }
             file.retain(|x| !x.is_empty());
             Edition {
+                coverage: text(src, "Coverage").into(),
                 name: name.into(),
                 quality: badge.into(),
                 video: picture.join("   ·   ").into(),
@@ -191,6 +193,55 @@ pub(super) fn set_tracks(ui: &WindowUI, index: i32) {
     ui.set_version_idx(index);
     ui.set_editions(Rc::new(VecModel::from(rows)).into());
     set_track_options(ui, index);
+    if !ui.get_playing() {
+        let data = state(|s| selected_item(s, series)["MediaSources"].clone());
+        let weak = ui.as_weak();
+        let item_id = id.clone();
+        thread::spawn(move || {
+            let Ok(out) = net::request(
+                json!({"op":"coverage","loginID":login,"id":item_id,"text":data.to_string()}),
+            ) else {
+                return;
+            };
+            let Some(rows) = out["Items"].as_array() else {
+                return;
+            };
+            let rows = rows.clone();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if let Some(cards) = state(|s| {
+                    if s.login != login || s.source_rev != rev {
+                        return None;
+                    }
+                    let it = selected_item(s, series);
+                    if it["Id"] != item_id {
+                        return None;
+                    }
+                    for src in it["MediaSources"].as_array_mut()? {
+                        if let Some(info) = rows.iter().find(|r| r["ID"] == src["Id"]) {
+                            let mut map = ['·'; 56];
+                            for part in info["Runs"].as_array().into_iter().flatten() {
+                                let a = (part[0].as_f64().unwrap_or_default() * 56.) as usize;
+                                let b =
+                                    (part[1].as_f64().unwrap_or_default() * 56.).ceil() as usize;
+                                if a < b && b <= 56 {
+                                    map[a..b].fill('━');
+                                }
+                            }
+                            src["Coverage"] = json!(format!(
+                                "已缓存 {} / {}   ·   文件区间  {}",
+                                size(num(info, "Used")),
+                                size(num(info, "Size")),
+                                map.iter().collect::<String>()
+                            ));
+                        }
+                    }
+                    Some(edition_rows(it))
+                }) {
+                    ui.set_editions(Rc::new(VecModel::from(cards)).into());
+                }
+            });
+        });
+    }
     if !missing || src.is_empty() || id.is_empty() || ui.get_playing() {
         return;
     }

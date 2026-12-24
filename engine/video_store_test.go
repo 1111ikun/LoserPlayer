@@ -52,6 +52,10 @@ func TestPersistentRangesAndCleanup(t *testing.T) {
 	n := s.snapshot().Received - 31000
 	file := s.cache.file.Name()
 	s.close()
+	view, err := s.c.coverage(command{ID: "movie", Text: `[{"Id":"c","Size":16777216}]`})
+	if err != nil || !strings.Contains(fmt.Sprint(view), "c 16777216") {
+		t.Fatalf("no matching cache: %v %v", view, err)
+	}
 	deny.Store(true)
 	s = helper("alice", "movie", src)
 	if n, err := s.readAt(make([]byte, 500), 0); n != 0 || err == nil {

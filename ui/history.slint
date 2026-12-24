@@ -82,9 +82,9 @@ export component HistoryPage inherits Rectangle {
         Label{x:0;y:parent.height - 38px;width:parent.width - 252px;height:35px;text:"仅统计本机收到的视频数据，不含图片、字幕及协议开销。保留天数可在播放设置中更改。";}
         if !root.summary: Rectangle{
             x:parent.width - 236px;width:236px;y:parent.height - 38px;height:36px;
-            Round{x:0;enabled:HistoryUI.prev && !HistoryUI.busy;icon:@image-url("prev.svg");hit=>{HistoryUI.load(HistoryUI.offset - 50);}}
+            Round{x:0;enabled:HistoryUI.prev && !HistoryUI.busy;icon:@image-url("prev.svg");hit=>{HistoryUI.load(HistoryUI.offset - 20);}}
             Label{x:40px;width:156px;text:HistoryUI.pages;horizontal-alignment:center;}
-            Round{x:parent.width - 34px;enabled:HistoryUI.next && !HistoryUI.busy;icon:@image-url("next.svg");hit=>{HistoryUI.load(HistoryUI.offset+50);}}
+            Round{x:parent.width - 34px;enabled:HistoryUI.next && !HistoryUI.busy;icon:@image-url("next.svg");hit=>{HistoryUI.load(HistoryUI.offset+20);}}
         }
     }
 }

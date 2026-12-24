@@ -3,6 +3,7 @@ module loserplayer/engine
 go 1.25
 
 require (
+	github.com/coder/websocket v1.8.12
 	github.com/mattn/go-sqlite3 v1.14.32
 	github.com/metacubex/mihomo v1.19.35
 	github.com/metacubex/tls v0.1.9
@@ -17,7 +18,6 @@ require (
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.1.1 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
-	github.com/coder/websocket v1.8.12 // indirect
 	github.com/coreos/go-iptables v0.8.0 // indirect
 	github.com/dunglas/httpsfv v1.0.2 // indirect
 	github.com/easytier/easytier/easytier-go v0.0.0-20261111015056-2abb1676b475 // indirect

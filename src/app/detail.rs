@@ -200,8 +200,7 @@ pub(super) fn libraries(ui: &WindowUI) {
     let gen = state(|s| s.epoch.clone());
     let ticket = gen.load(Ordering::Relaxed);
     thread::spawn(move || {
-        let v =
-            net::request(json!({"op":"browse","kind":"views","loginID":login})).unwrap_or_default();
+        let v = net::request(json!({"op":"home-sections","loginID":login})).unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
         let libs = rows(&v, usize::MAX)
             .into_iter()
@@ -223,6 +222,8 @@ pub(super) fn libraries(ui: &WindowUI) {
             if gen.load(Ordering::Relaxed) != ticket {
                 return;
             }
+            ui.set_no_banner(v["Home"]["NoBanner"] == true);
+            ui.set_no_resume(v["Home"]["NoResume"] == true);
             state(|s| s.rails.libraries = libs);
             next_libs(&ui);
         });

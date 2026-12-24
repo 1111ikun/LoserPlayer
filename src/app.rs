@@ -94,6 +94,10 @@ struct ReturnPage {
 }
 #[derive(Default)]
 struct App {
+    screen_data: Vec<Value>,
+    cross_open: Option<Value>,
+    snapshot: Value,
+    motion: Option<slint::Timer>,
     login: i64,
     decoded: art::Decoded,
     source_rev: usize,
@@ -245,6 +249,7 @@ fn card(it: &Value) -> Card {
 mod accounts;
 mod art;
 mod detail;
+mod discovery;
 mod editions;
 mod episodes;
 mod history;
@@ -428,10 +433,24 @@ fn show_banners(ui: &WindowUI, rows: Vec<Value>) {
     art::posters(ui, &visible, 0);
 }
 
+fn page_size(p: &Page) -> i32 {
+    if p.kind == "resume" {
+        20
+    } else {
+        24
+    }
+}
 fn pagination(ui: &WindowUI, p: &Page, count: i32, total: i32) {
     ui.set_has_prev(p.offset > 0);
     ui.set_has_next(p.offset + count < total && count > 0);
-    ui.set_page_label(format!("{} / {}", 1 + p.offset / 24, ((total + 23) / 24).max(1)).into());
+    ui.set_page_label(
+        format!(
+            "{} / {}",
+            1 + p.offset / page_size(p),
+            ((total + page_size(p) - 1) / page_size(p)).max(1)
+        )
+        .into(),
+    );
 }
 
 // A successful toggle can change the page below an open detail view.
@@ -547,7 +566,7 @@ fn warm_next_page(ui: &WindowUI, p: &Page) {
     if !ui.get_has_next()
         || !matches!(
             p.kind.as_str(),
-            "library" | "person" | "search" | "favorites" | "resume" | "season"
+            "library" | "person" | "search" | "favorites" | "season"
         )
     {
         return;
@@ -555,7 +574,7 @@ fn warm_next_page(ui: &WindowUI, p: &Page) {
     let (epoch, login) = state(|s| (s.epoch.clone(), s.login));
     let ticket = epoch.load(Ordering::Relaxed);
     let mut next = p.clone();
-    next.offset += 24;
+    next.offset += page_size(p);
     let weak = ui.as_weak();
     slint::Timer::single_shot(std::time::Duration::from_millis(340), move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -793,6 +812,10 @@ fn navigate(w: &WindowUI, kind: &str) {
                 w.set_status("请输入搜索内容".into());
                 return;
             }
+            let q = json!({"op":"display","kind":"remember","text":p.search,"loginID":state(|s|s.login)});
+            thread::spawn(move || {
+                let _ = net::request(q);
+            });
             format!("搜索  ·  {}", p.search)
         }
         "back" => {
@@ -803,7 +826,13 @@ fn navigate(w: &WindowUI, kind: &str) {
         }
         _ => {
             p = state(|s| s.page.clone());
-            p.offset = (p.offset + if kind == "prev" { -24 } else { 24 }).max(0);
+            p.offset = (p.offset
+                + if kind == "prev" {
+                    -page_size(&p)
+                } else {
+                    page_size(&p)
+                })
+            .max(0);
             load(w, p, "page");
             return;
         }
@@ -877,6 +906,22 @@ fn set_track_options(ui: &WindowUI, index: i32) {
         }
         ui.set_languages(strings(names));
         ui.set_subtitles(strings(titles));
+        if selected["Draft"]["Source"] == v["Id"] {
+            if let Some(n) = s
+                .audio
+                .iter()
+                .position(|&x| selected["Draft"]["Audio"] == x)
+            {
+                ai = n as i32
+            }
+            if let Some(n) = s
+                .subs
+                .iter()
+                .position(|&x| selected["Draft"]["Subtitle"] == x)
+            {
+                si = n as i32
+            }
+        }
         ui.set_audio_idx(ai);
         ui.set_sub_idx(si);
     });
@@ -969,10 +1014,37 @@ fn open_detail(ui: &WindowUI, it: Value, page: Page, autoplay: bool) {
             );
         });
     }
+    let mut req = json!({"op":"detail","id":id});
+    if ty == "Episode" && ui.get_drawer() && state(|s| s.episodes.contains(&id)) {
+        state(|s| {
+            let d = if ui.get_is_series() {
+                &s.episodes.source
+            } else {
+                &s.detail
+            };
+            if d["Type"] == "Episode" && d["SeriesId"] == it["SeriesId"] {
+                req["series"] = d["SeriesId"].clone();
+                req["previous"] = d["MediaSources"][ui.get_version_idx().max(0) as usize].clone();
+                req["audio"] = json!(s
+                    .audio
+                    .get(ui.get_audio_idx() as usize)
+                    .filter(|n| **n >= 0));
+                req["subtitle"] =
+                    json!(s.subs.get(ui.get_sub_idx() as usize).filter(|n| **n >= -1));
+            }
+        });
+    }
     detail::preview(ui, &it, autoplay);
-    dispatch(ui, json!({"op":"detail","id":id}), move |w, detail| {
+    dispatch(ui, req, move |w, detail| {
         render_detail(w, detail, it, autoplay, false);
     });
+}
+fn watch_state(w: &WindowUI, d: &Value) {
+    w.set_watched(d["UserData"]["Played"] == true);
+    w.set_removable(
+        d["UserData"]["HideFromResume"] != true
+            && (position(d) > 0 || state(|s| s.continuing.iter().any(|row| row["Id"] == d["Id"]))),
+    );
 }
 fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, switching: bool) {
     if switching && w.get_dialog() == "synopsis" {
@@ -998,6 +1070,7 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         }
     }
     w.set_is_series(detail["Type"] == "Series");
+    watch_state(w, &detail);
     w.set_editions(ModelRc::default());
     w.set_series_tracks(false);
     if w.get_is_series() {
@@ -1076,6 +1149,12 @@ fn show_metrics(ui: &WindowUI, s: &Sample) {
         };
         ui.set_audio_idx(idx(&app.audio, s.audio));
         ui.set_sub_idx(idx(&app.subs, s.subtitle));
+    });
+    state(|a| {
+        a.snapshot = s.stat.clone();
+        if a.snapshot.is_object() {
+            a.snapshot["ReadyMs"] = json!(s.ready_ms);
+        }
     });
     let v = &s.stat;
     ui.set_jump_seconds(s.jump);
@@ -1234,6 +1313,32 @@ fn chapters_for_source(item: &Value, source: &Value) -> Value {
 fn launch(ui: &WindowUI, resume: bool) {
     launch_at(ui, resume, false)
 }
+fn edition_menu(d: &Value) -> Value {
+    let mut list = Vec::new();
+    for src in d["MediaSources"].as_array().into_iter().flatten() {
+        let stream = |ty: &str| {
+            src["MediaStreams"]
+                .as_array()
+                .and_then(|a| a.iter().find(|t| t["Type"] == ty))
+                .unwrap_or(&Value::Null)
+        };
+        let v = stream("Video");
+        let rate = num(src, "Bitrate");
+        let mut parts = vec![
+            editions::quality(v),
+            text(v, "Codec").to_uppercase(),
+            text(v, "VideoRangeType"),
+            text(stream("Audio"), "Codec").to_uppercase(),
+        ];
+        if rate > 0 {
+            parts.push(format!("{:.1} Mbps", rate as f64 / 1e6));
+        }
+        parts.retain(|p| !p.is_empty());
+        let name = text(src, "Name");
+        list.push(json!({"id":src["Id"],"label":format!("{}  {}",parts.join(" · "),name)}));
+    }
+    Value::Array(list)
+}
 fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
     if ui.get_playing() || ui.get_busy() || !ui.get_can_play() {
         return;
@@ -1261,7 +1366,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
         } else {
             String::new()
         };
-        json!({"op":"play","loginID":s.login,"series":series,"series_name":d["SeriesName"],"reverse":ui.get_episode_reverse(),"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
+        json!({"op":"play","sources":d["MediaSources"],"versionMenu":edition_menu(d),"loginID":s.login,"series":series,"series_name":d["SeriesName"],"reverse":ui.get_episode_reverse(),"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
             "title":ui.get_selection().to_string(),"audio":audio,"subtitle":sub,"duration":num(d,"RunTimeTicks")})
     });
     ui.set_playing(true);
@@ -1277,6 +1382,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
         let mut args = q;
         let clock = std::time::Instant::now();
         let mut played = 0u32;
+        let mut fallback: Option<Value> = None;
         let mut last;
         let res: Result<(), String> = loop {
             last = None;
@@ -1287,8 +1393,54 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
                 last = Some(s.clone());
                 let _ = weak.upgrade_in_event_loop(move |ui| show_metrics(&ui, &sample));
             });
+            let change_ui = |args: &Value| {
+                let Some(idx) = args["sources"]
+                    .as_array()
+                    .and_then(|v| v.iter().position(|x| x["Id"] == args["source"]))
+                else {
+                    return;
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_version_idx(idx as i32);
+                    set_tracks(&ui, idx as i32);
+                });
+            };
             if result.is_err() {
+                if last.as_ref().is_none_or(|s| s.ready_ms.is_none()) {
+                    if let Some(prev) = fallback.take() {
+                        args = prev;
+                        change_ui(&args);
+                        let _ = weak.upgrade_in_event_loop(|w| {
+                            w.set_status("新版本无法播放，已恢复原版本".into())
+                        });
+                        continue;
+                    }
+                }
                 break result;
+            }
+            fallback = None;
+            if let Some((s, idx)) = last.as_ref().and_then(|s| s.edition.map(|i| (s, i))) {
+                if rx.try_iter().any(|c| matches!(c, Control::Stop)) {
+                    break Ok(());
+                }
+                let src = args["sources"][idx].clone();
+                let old = args["sources"]
+                    .as_array()
+                    .and_then(|v| v.iter().find(|x| x["Id"] == args["source"]));
+                let matched=net::request(json!({"op":"match-tracks","loginID":args["loginID"],"previous":old,"text":src.to_string(),"audio":s.audio,"subtitle":s.subtitle})).unwrap_or_default();
+                args["position"] = json!((s.pos * 1e7) as i64);
+                args["keepPaused"] = json!(s.paused);
+                args["keepSpeed"] = json!(s.speed);
+                args["switching"] = json!(true);
+                args["audio"] = json!(s.audio);
+                args["subtitle"] = json!(s.subtitle);
+                fallback = Some(args.clone());
+                args["source"] = src["Id"].clone();
+                args["chapters"] = src["Chapters"].clone();
+                args["audio"] = matched["Audio"].clone();
+                args["subtitle"] = matched["Subtitle"].clone();
+                change_ui(&args);
+                continue;
             }
             let Some(episode) = last.as_ref().and_then(|v| v.next.clone()) else {
                 break Ok(());
@@ -1328,7 +1480,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
             );
             let start = position(&next);
             let version = &next["MediaSources"][preferred_source(&next).unwrap_or_default()];
-            args = json!({"op":"play","loginID":login,"series":next["SeriesId"],"series_name":next["SeriesName"],"chapters":chapters_for_source(&next, version),"id":next["Id"],"source":version["Id"],"title":title,"position":start,"duration":num(&next,"RunTimeTicks")});
+            args = json!({"op":"play","sources":next["MediaSources"],"versionMenu":edition_menu(&next),"loginID":login,"series":next["SeriesId"],"series_name":next["SeriesName"],"chapters":chapters_for_source(&next, version),"id":next["Id"],"source":version["Id"],"title":title,"position":start,"duration":num(&next,"RunTimeTicks")});
             args["AutoAdvance"] = json!(last.as_ref().is_some_and(|s| s.completed));
             let prev = last.take();
             let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -1379,6 +1531,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     updates::init(&ui);
     history::init(&ui);
     network::init(&ui);
+    discovery::init(&ui);
     accounts::init(&ui);
     let w = ui.as_weak();
     ui.on_nav(move |kind| navigate(&w.unwrap(), kind.as_str()));
@@ -1396,11 +1549,84 @@ pub fn run() -> Result<(), slint::PlatformError> {
         if ui.get_busy() {
             return;
         }
-        let Some(id) = state(|s| s.continuing.get(i as usize).map(|it| text(it, "Id"))) else {
+        let series = ui.get_is_series();
+        let Some(id) = state(|s| {
+            if i < 0 {
+                let d = if series {
+                    &s.episodes.source
+                } else {
+                    &s.detail
+                };
+                Some(text(d, "Id")).filter(|id| !id.is_empty())
+            } else {
+                s.continuing.get(i as usize).map(|it| text(it, "Id"))
+            }
+        }) else {
             return;
         };
         let op = if played { "mark-played" } else { "hide-resume" };
+        ui.set_resume_menu(-1);
         dispatch(&ui, json!({"op":op,"id":id}), move |ui, _| {
+            let mut changed = false;
+            let card = state(|s| {
+                let update = |d: &mut Value| {
+                    if d["Id"] == id {
+                        if played {
+                            d["UserData"]["PlaybackPositionTicks"] = json!(0);
+                            d["UserData"]["Played"] = json!(true);
+                            d["LocalPositionTicks"] = json!(0);
+                        } else {
+                            d["UserData"]["HideFromResume"] = json!(true);
+                        }
+                    }
+                };
+                update(&mut s.detail);
+                update(&mut s.episodes.source);
+                let target = if series {
+                    &s.episodes.source
+                } else {
+                    &s.detail
+                };
+                changed = i < 0 && target["Id"] == id;
+                let (j, r) = s
+                    .episodes
+                    .rows
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, r)| r["Id"] == id)?;
+                update(r);
+                Some((j, card(r)))
+            });
+            if let Some((j, c)) = card {
+                let model = ui.get_episode_cards();
+                if let Some(mut old) = model.row_data(j) {
+                    old.fraction = c.fraction;
+                    old.elapsed = c.elapsed;
+                    old.info = c.info;
+                    if played {
+                        old.badge = "✓".into()
+                    }
+                    model.set_row_data(j, old);
+                }
+            }
+            if changed {
+                ui.set_removable(false);
+                if played {
+                    ui.set_watched(true);
+                    ui.set_local_resume("".into());
+                    ui.set_progress(0.);
+                    ui.set_resume("".into());
+                    ui.set_episode_label(ui.get_episode_label().replace("继续播放", "播放").into());
+                }
+                ui.set_status(
+                    if played {
+                        "已标记为看过"
+                    } else {
+                        "已从继续观看移除"
+                    }
+                    .into(),
+                );
+            }
             load_continue(ui)
         });
     });

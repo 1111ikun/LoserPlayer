@@ -268,9 +268,11 @@ internal object Api {
     fun trackPosition(id:String,ticks:Long) {
         lastPosition=Recent(login,id,ticks,android.os.SystemClock.elapsedRealtime())
     }
-    suspend fun detail(id:String):Json {
+    suspend fun detail(id:String,draft:Json?=null):Json {
         val account=login
-        val item=call("detail","LoginID" to account,"ID" to id)
+        val item=call("detail","LoginID" to account,"ID" to id,
+            "Previous" to draft?.optJSONObject("Previous"),"Series" to draft?.s("Series"),
+            "Audio" to draft?.opt("Audio"),"Subtitle" to draft?.opt("Subtitle"))
         if(account==login && item.list("MediaSources").isNotEmpty())lastDetails.put("$account/$id",item)
         return withPosition(item)
     }

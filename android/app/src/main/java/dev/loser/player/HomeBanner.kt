@@ -215,8 +215,22 @@ private val glass=Color(0x55000000)
     val slide=items[current]
     val portraitCovers=remember(account,latest){mutableStateMapOf<String,Boolean>()}
     var held by remember{mutableStateOf(false)}
-    var manual by remember{mutableStateOf(false)}
-    fun move(delta:Int){manual=true;selected=items[bannerIndex(current,delta,items.size)].s("Id")}
+    var direction by remember{mutableIntStateOf(1)}
+    val motion=remember{androidx.compose.animation.core.Animatable(0f)}
+    var previous by remember{mutableStateOf(slide.s("Id"))}
+    LaunchedEffect(slide.s("Id")){
+        if(previous!=slide.s("Id")){
+            previous=slide.s("Id")
+            motion.snapTo(direction.toFloat())
+            motion.animateTo(0f,tween(if(tv)260 else 330,easing=androidx.compose.animation.core.LinearOutSlowInEasing))
+        }
+    }
+    fun Modifier.glide(center:Boolean)=graphicsLayer{
+        translationX=size.width*motion.value*(if(center).115f else .23f)
+        scaleX=1f-kotlin.math.abs(motion.value)*.055f
+        scaleY=scaleX
+    }
+    fun move(delta:Int){direction=if(delta<0)-1 else 1;selected=items[bannerIndex(current,delta,items.size)].s("Id")}
     val latestMove by rememberUpdatedState<(Int)->Unit>{move(it)}
     LaunchedEffect(items,current){
         if(items.size<2)return@LaunchedEffect
@@ -229,14 +243,14 @@ private val glass=Color(0x55000000)
             missing(next)
         }
     }
-    LaunchedEffect(items,current,held,manual){
-        if((!held || !manual) && items.size>1){delay(6500);selected=items[bannerIndex(current,1,items.size)].s("Id")}
+    LaunchedEffect(items,current,held){
+        if(!held && items.size>1){delay(6500);direction=1;selected=items[bannerIndex(current,1,items.size)].s("Id")}
     }
     val input=LocalInputModeManager.current
     val focus=r.heroFocus
     var entered by rememberSaveable{mutableStateOf(false)}
     if(tv)LaunchedEffect(Unit){
-        if(!entered && r.returnToResume.isEmpty()){
+        if(r.restoreShelf.isEmpty() && r.returnToResume.isEmpty() && (!entered || homeScroll?.firstVisibleItemIndex==0)){
             entered=true
             input.requestInputMode(InputMode.Keyboard)
             runCatching{focus.requestFocus()}
@@ -262,7 +276,7 @@ private val glass=Color(0x55000000)
         }
     }.focusGroup() else Modifier.pointerInput(items.size){
         var dx=0f
-        detectHorizontalDragGestures(onDragStart={dx=0f;held=true;manual=true},onDragCancel={held=false},
+        detectHorizontalDragGestures(onDragStart={dx=0f;held=true},onDragCancel={held=false},
             onDragEnd={if(kotlin.math.abs(dx)>35.dp.toPx())latestMove(if(dx>0)-1 else 1);held=false}){_,d->dx+=d}
     }
     val context=LocalContext.current
@@ -297,7 +311,7 @@ private val glass=Color(0x55000000)
                     key(preview.s("Id")){
                         val tap=if(tv)Modifier.focusProperties{canFocus=false} else Modifier
                         val edge=RoundedCornerShape(13.dp)
-                        Box(tap.offset(x=x).size(w,h).clip(edge).border(1.dp,Color.White.copy(.16f),edge)
+                        Box(tap.offset(x=x).size(w,h).glide(false).clip(edge).border(1.dp,Color.White.copy(.16f),edge)
                             .clickable{move(distance)}){
                             Poster(preview,modifier=Modifier.matchParentSize(),bannerThumb=true)
                             Box(Modifier.matchParentSize().background(if(near)Color(0x4207090b) else Color(0x9007090b)))
@@ -311,7 +325,7 @@ private val glass=Color(0x55000000)
                             true
                         }else false
                     }.clickable{r.open(slide)}
-                Box(Modifier.size(wide,high).clip(shape).then(inputCard)
+                Box(Modifier.size(wide,high).glide(true).clip(shape).then(inputCard)
                     .border(if(tv && held)3.dp else 1.dp,if(tv && held)Color.White else Color.White.copy(.27f),shape)){
                     if(tv)Backdrop(slide,false,Modifier.matchParentSize(),home=true,onMissing=::missing)
                     else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(250),label="feature"){

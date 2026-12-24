@@ -252,9 +252,9 @@ func history(c *client, offset int) (historyPage, error) {
 		return h, e
 	}
 	if h.Offset >= h.Count {
-		h.Offset = max(0, h.Count-1) / 50 * 50
+		h.Offset = max(0, h.Count-1) / 20 * 20
 	}
-	rows, e := tx.Query("SELECT title,started,watched_ms,position_ms,duration_ms,received,proxied,reused,ended,coalesce((SELECT group_concat(name || '  ' || CASE WHEN bytes<1024 THEN bytes||' B' WHEN bytes<1048576 THEN printf('%.1f KiB',bytes/1024.0) WHEN bytes<1073741824 THEN printf('%.1f MiB',bytes/1048576.0) ELSE printf('%.2f GiB',bytes/1073741824.0) END,' / ') FROM traffic WHERE play=plays.id),'本地缓存') FROM plays WHERE owner=? ORDER BY started DESC,rowid DESC LIMIT 50 OFFSET ?", owner, h.Offset)
+	rows, e := tx.Query("SELECT title,started,watched_ms,position_ms,duration_ms,received,proxied,reused,ended,coalesce((SELECT group_concat(name || '  ' || CASE WHEN bytes<1024 THEN bytes||' B' WHEN bytes<1048576 THEN printf('%.1f KiB',bytes/1024.0) WHEN bytes<1073741824 THEN printf('%.1f MiB',bytes/1048576.0) ELSE printf('%.2f GiB',bytes/1073741824.0) END,' / ') FROM traffic WHERE play=plays.id),'本地缓存') FROM plays WHERE owner=? ORDER BY started DESC,rowid DESC LIMIT 20 OFFSET ?", owner, h.Offset)
 	if e != nil {
 		return h, e
 	}

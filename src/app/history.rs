@@ -8,8 +8,8 @@ fn render(ui: &WindowUI, v: Value) {
     let total = num(&v, "Received");
     h.set_offset(offset as i32);
     h.set_prev(offset > 0);
-    h.set_next(offset + 50 < count);
-    h.set_pages(format!("第 {} / {} 页", offset / 50 + 1, ((count + 49) / 50).max(1)).into());
+    h.set_next(offset + 20 < count);
+    h.set_pages(format!("第 {} / {} 页", offset / 20 + 1, ((count + 19) / 20).max(1)).into());
     h.set_period(
         format!(
             "{}   ·   最近 {} 天   ·   本账号本月代理 {}{}",

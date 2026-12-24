@@ -8,7 +8,7 @@ export { NetworkUI, ProxyLabel, EdgeRow }
 import { CheckBox, ComboBox, ScrollView, ListView, Palette } from "std-widgets.slint";
 import "wqy-zenhei.ttc";
 
-export struct Edition { name:string, quality:string, video:string, file:string }
+export struct Edition { coverage:string, name:string, quality:string, video:string, file:string }
 export struct Profile { id:string, server:string, name:string, user:string }
 export global Preview { callback warm(string); }
 export struct Card {
@@ -122,11 +122,15 @@ component Tile inherits Rectangle {
     quick-hit:=TouchArea {x:parent.width - 72px;y:9px;width:62px;height:30px;mouse-cursor:pointer;
         enabled:root.quick;clicked=>{root.play-now();}}
     if root.actions: Rectangle{
-        x:parent.width - 168px;y:2px;width:164px;height:121px;border-radius:9px;background:Look.inset;
-        VerticalLayout{padding:5px;spacing:2px;
-            Action{label:"查看详情";tapped=>{root.hit();}}
-            Action{label:"从继续观看移除";tapped=>{root.change(false);}}
-            Action{label:"标记已看";tapped=>{root.change(true);}}
+        x:parent.width - self.width - 6px;y:5px;width:min(180px,parent.width - 12px);height:124px;
+        border-radius:14px;background:#191c21fa;border-width:1px;border-color:#ffffff24;
+        drop-shadow-blur:12px;drop-shadow-color:#00000055;drop-shadow-offset-y:4px;
+        for title[i] in ["查看详情","移除继续播放","标记已看"]: Rectangle{
+            x:6px;y:6px+i*38px;height:36px;width:parent.width - 12px;border-radius:9px;
+            background:pick.has-hover ? #ffffff16 : transparent;
+            Image{x:12px;width:17px;height:17px;source:i==0?@image-url("info.svg"):i==1?@image-url("close.svg"):@image-url("checked.svg");colorize:pick.has-hover ? Look.neon : Look.muted;}
+            Label{x:41px;width:parent.width - 46px;text:title;font-size:14px;color:pick.has-hover ? Look.neon : Look.text;}
+            pick:=TouchArea{mouse-cursor:pointer;clicked=>{if i==0{root.hit();}else{root.change(i==2);}}}
         }
     }
 }
@@ -303,10 +307,28 @@ export component WindowUI inherits Window {
     in-out property<int> resume-menu:-1;
     callback retry-continue();
     callback resume-now(int);
+    in property<bool> no-banner;
+    in property<bool> no-resume;
+    callback discover(string,int);
+    in-out property<int> filter-sort;
+    in-out property<int> filter-type;
+    in-out property<int> filter-played;
+    in-out property<int> filter-size;
+    in-out property<string> filter-genre;
+    in-out property<string> filter-year;
+    in-out property<bool> allow-recent;
+    in-out property<bool> allow-banner;
+    in-out property<bool> allow-continue;
+    in property<[string]> choices;
+    in property<string> report;
     callback change-resume(int,bool);
+    in property<bool> removable;
+    in property<bool> watched;
     in-out property<int> shelf-pos;
     in property<bool> wide;
     in property<int> slide;
+    in property<float> slide-shift;
+    in property<float> slide-scale:1;
     in property<bool> swap;
     in property<bool> hero-ready;
     in property<image> frame-a;
@@ -324,9 +346,9 @@ export component WindowUI inherits Window {
     property<int> feature-count: min(5,cards.length);
     property<length> left-pad: self.width*0.041;
     property<length> right-pad: self.width * 0.041;
-    property<length> banner: home && (home-loading || feature-count>0) ? min(680px,max(370px,self.height*0.586)) : 0px;
+    property<length> banner: home && !no-banner && (home-loading || feature-count>0) ? min(680px,max(370px,self.height*0.586)) : 0px;
     property<length> gap:16px;
-    property<bool> show-history: home && (continuing.length>0 || continue-issue);
+    property<bool> show-history: home && !no-resume && (continuing.length>0 || continue-issue);
     property<int> rail-cols:max(2,round((self.width - left-pad - right-pad)/226px));
     property<length> rail-step:(self.width - left-pad - right-pad)/rail-cols;
     property<length> rail-height: (rail-step - gap)*0.5625 + 51px;
@@ -485,7 +507,7 @@ export component WindowUI inherits Window {
                     height:stage.card-h*(self.near ? 0.88 : 0.71);
                     width:min(stage.wing*(self.near ? 0.59 : 0.50),self.height*0.87);
                     property<length> inset:self.near ? min(22px,stage.wing*0.064) : stage.wing*0.56;
-                    x:parent.width/2+(distance<0 ? -stage.card-w/2 - self.inset - self.width : stage.card-w/2+self.inset);
+                    x:parent.width/2+stage.card-w*root.slide-shift*(self.near?0.70:0.36)+(distance<0 ? -stage.card-w/2 - self.inset - self.width : stage.card-w/2+self.inset);
                     y:stage.mid - self.height/2;clip:true;border-radius:15px;background:Look.panel;
                     if self.poster.width>0: Image{width:100%;height:100%;source:parent.poster;image-fit:cover;}
                     if self.poster.width==0: Text{width:85%;text:root.cards[parent.idx].title;wrap:word-wrap;horizontal-alignment:center;font-size:16px;color:white;}
@@ -494,7 +516,8 @@ export component WindowUI inherits Window {
                     point:=TouchArea{mouse-cursor:pointer;clicked=>{root.slide-to(parent.idx);}}
                 }
                 if stage.count>0: feature:=Rectangle {
-                    y:stage.mid - self.height/2; width:stage.card-w;height:stage.card-h;
+                    x:(parent.width - self.width)/2+stage.card-w*root.slide-shift;
+                    y:stage.mid - self.height/2; width:stage.card-w*root.slide-scale;height:stage.card-h*root.slide-scale;
                     border-radius:18px;clip:true;background:#20242b;
                     if !root.hero-ready: Image{width:100%;height:100%;source:stage.fallback-art.width>0 ? stage.fallback-art : @image-url("orbit.svg");image-fit:contain;}
                     Image {width:100%;height:100%;source:root.frame-a;image-fit:cover;opacity:root.hero-ready && root.swap ? 1 : 0;animate opacity {duration:205ms;easing:ease-in-out;}}
@@ -542,7 +565,7 @@ export component WindowUI inherits Window {
                 if root.continue-issue: Action{x:116px;y:0;width:166px;height:32px;
                     label:root.continuing.length>0 ? "更新失败 · 重试" : "加载失败 · 重试";tapped=>{root.retry-continue();}}
                 Rectangle {x:parent.width - 150px;y:0;width:68px;height:32px;
-                    Label{text:"观看历史";color:all.has-hover ? Look.accent : Look.muted;font-size:13px;}
+                    Label{text:"全部续播";color:all.has-hover ? Look.accent : Look.muted;font-size:13px;}
                     all:=TouchArea{mouse-cursor:pointer;clicked=>{root.nav("resume");}}
                 }
                 Round {y:0;x:parent.width - 74px;width:30px;height:30px;icon:@image-url("prev.svg");enabled:root.shelf-pos>0;
@@ -603,7 +626,9 @@ export component WindowUI inherits Window {
                 clip:true;
 
                 if root.has-back: Round{x:0;y:0;icon:@image-url("prev.svg");hit=>{root.nav("back");}}
-                Label {x:root.has-back?46px:0px;y:0;width:parent.width - 222px;height:33px;text:root.tab=="person" ? "作品列表" : root.home-loading?"正在加载最近添加…":root.heading;color:Look.text;font-size:21px;font-weight:700;}
+                Label {x:root.has-back?46px:0px;y:0;width:parent.width - 320px;height:33px;text:root.tab=="person" ? "作品列表" : root.home-loading?"正在加载最近添加…":root.heading;color:Look.text;font-size:21px;font-weight:700;}
+                if root.library: Action{x:parent.width - 288px;y:0;height:34px;width:128px;label:"排序与筛选";tapped=>{root.discover("filter",0);}}
+                if root.tab=="search": Action{x:parent.width - 288px;y:0;height:34px;width:128px;label:"跨服搜索";tapped=>{root.discover("all",0);}}
                 if root.has-next || root.has-prev: Rectangle{
                     x:parent.width - 142px;y:0;width:142px;height:34px;
                     Label{text:root.page-label;horizontal-alignment:center;color:Look.text;}
@@ -681,6 +706,8 @@ export component WindowUI inherits Window {
                                     text:root.is-series ? (root.episode-loading?"加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label) : root.resume==""?"立即播放":(root.local-resume==""?"继续播放    ":"服务器    ")+root.resume;}
                                 go:=TouchArea{enabled:parent.ready;mouse-cursor:pointer;clicked=>{if root.is-series{root.open-episode(-1,true);}else{root.play(root.resume!="");}}}
                             }
+                            if !root.playing && (!root.is-series || root.series-tracks): Action{width:100px;on-art:true;enabled:!root.watched && !root.busy;label:root.watched?"已看过":"标记已看";tapped=>{root.change-resume(-1,true);}}
+                            if !root.playing && root.removable && (!root.is-series || root.series-tracks): Action{width:122px;on-art:true;enabled:!root.busy;label:"移除继续播放";tapped=>{root.change-resume(-1,false);}}
                             if !root.playing && (root.is-series || root.resume!=""):Round{width:46px;height:46px;icon:@image-url("restart.svg");hint:"从头播放";enabled:!root.busy && (!root.is-series || root.series-tracks);hit=>{if root.is-series {root.open-episode(-2,true);}else{root.play(false);}}}
                             if root.playing: Action{on-art:true;width:94px;label:"后退 "+root.jump-seconds+" 秒";tapped=>{root.control("rew");}}
                             if root.playing: Action{on-art:true;width:96px;label:root.paused?"继续":"暂停";strong:true;tapped=>{root.control("pause");}}
@@ -705,12 +732,12 @@ export component WindowUI inherits Window {
                         ComboBox{x:64px;y:0;width:118px;height:36px;model:root.season-names;
                             enabled:!root.busy && root.season-names.length>1;current-index<=>root.season-idx;
                             selected(v)=>{root.select-season(self.current-index);}}
-                        Action{x:parent.width - 350px;y:0;width:83px;label:root.episode-reverse ? "↓  倒序" : "↑  正序";
+                        Action{x:parent.width - 177px;y:0;width:83px;label:root.episode-reverse ? "↓  倒序" : "↑  正序";
                             enabled:!root.busy && !root.episode-loading;tapped=>{root.reverse-episodes();}}
                         Label{x:202px;y:0;height:36px;width:parent.width - 569px;text:root.episode-note;font-size:14px;}
-                        if root.episode-error: Action{x:parent.width - 247px;y:0;width:72px;label:"重试";tapped=>{root.episode-page(0);}}
+                        if root.episode-error: Action{x:parent.width - 265px;y:0;width:72px;label:"重试";tapped=>{root.episode-page(0);}}
                         if !root.episode-error && (root.earlier-page || root.another-page): HorizontalLayout{
-                            x:parent.width - 252px;y:0;spacing:8px;height:35px;
+                            x:parent.width - 349px;y:0;spacing:8px;height:35px;
                             Action{width:74px;label:"上一页";enabled:root.earlier-page && !root.busy && !root.episode-loading;tapped=>{root.episode-page(-1);}}
                             Action{width:74px;label:"下一页";enabled:root.another-page && !root.busy && !root.episode-loading;tapped=>{root.episode-page(1);}}
                         }
@@ -766,7 +793,7 @@ export component WindowUI inherits Window {
                         Label{height:35px;text:"视频信息";font-size:21px;font-weight:700;color:Look.text;}
                         for edition[i] in root.editions:Rectangle{
                             property<bool> active:root.version-idx==i;
-                            height:self.active ? 128px : 102px;border-radius:13px;
+                            height:(self.active ? 128px : 102px)+(edition.coverage==""?0px:28px);border-radius:13px;
                             background:self.active ? Look.selected : change-version.has-hover && !root.playing ? Look.hover : Look.panel;
                             border-width:1px;border-color:self.active ? #bbef6255 : Look.edge;
                             Label{x:20px;y:12px;height:25px;width:parent.width - 156px;text:edition.name;color:parent.active?Look.neon:Look.text;font-size:16px;font-weight:700;}
@@ -776,6 +803,7 @@ export component WindowUI inherits Window {
                                 text:"音轨  "+root.languages[root.audio-idx]+"     ·     字幕  "+root.subtitles[root.sub-idx];font-size:13px;color:Look.neon;}
                             Label{x:parent.width - 121px;y:12px;height:25px;width:100px;horizontal-alignment:right;color:parent.active?Look.neon:Look.muted;
                                 text:parent.active?"✓  当前版本":root.playing?"":"选择版本   ›";}
+                            if edition.coverage!="":Label{x:20px;y:parent.height - 33px;height:22px;width:parent.width - 40px;text:edition.coverage;color:Look.neon;font-size:13px;}
                             change-version:=TouchArea{enabled:!root.playing && !root.busy && !parent.active;mouse-cursor:pointer;clicked=>{root.select-version(i);}}
                         }
                     }
@@ -795,7 +823,7 @@ export component WindowUI inherits Window {
                 NavItem{name:"首页";on-art:root.over-art;active:!root.detail-open && root.home;hit=>{root.nav("latest");}}
                 NavItem{name:"媒体库";on-art:root.over-art;active:!root.detail-open && (root.tab=="views" || root.tab=="library" || root.tab=="series" || root.tab=="season");hit=>{root.nav("views");}}
                 NavItem{name:"收藏";on-art:root.over-art;active:!root.detail-open && root.tab=="favorites";hit=>{root.nav("favorites");}}
-                NavItem{name:"历史";on-art:root.over-art;active:!root.detail-open && root.tab=="resume";hit=>{root.nav("resume");}}
+                NavItem{name:"续播";on-art:root.over-art;active:!root.detail-open && root.tab=="resume";hit=>{root.nav("resume");}}
                 NavItem{name:"播放统计";width:86px;on-art:root.over-art;hit=>{HistoryUI.load(0);}}
             }
             Rectangle{x:parent.width - self.width - root.right-pad - 137px;width:min(247px,root.width - 811px);height:38px;
@@ -812,12 +840,15 @@ export component WindowUI inherits Window {
         }
         if root.menu-open: Rectangle {
             TouchArea{clicked=>{root.menu-open=false;}}
-            Rectangle{x:parent.width - self.width - root.right-pad;y:64px;width:302px;height:304px;border-radius:18px;
+            Rectangle{x:parent.width - self.width - root.right-pad;y:64px;width:302px;height:445px;border-radius:18px;
                 background:Look.panel;border-width:1px;border-color:Look.edge;
                 drop-shadow-blur:22px;drop-shadow-color:#0000004a;drop-shadow-offset-y:8px;
                 TouchArea{}
                 VerticalLayout{padding:18px;spacing:8px;
                     Label{text:root.account!=""?root.account:"设置";height:28px;color:Look.text;font-size:16px;font-weight:600;}
+                    Action{height:39px;label:"首页与搜索偏好";tapped=>{root.menu-open=false;root.discover("layout",0);}}
+                    Action{height:39px;label:"最近搜索与跨服搜索";tapped=>{root.menu-open=false;root.discover("recent",0);}}
+                    Action{height:39px;label:"播放诊断";tapped=>{root.menu-open=false;root.discover("diagnose",0);}}
                     Action{height:39px;label:"播放设置";tapped=>{root.menu-open=false;root.configure("open");}}
                     Action{height:39px;label:"网络与代理";enabled:!root.playing;tapped=>{root.menu-open=false;NetworkUI.action("open",-1);}}
                     Action{height:39px;label:"检查更新";enabled:!root.playing;tapped=>{root.menu-open=false;UpdateUI.action("open");}}
@@ -825,6 +856,56 @@ export component WindowUI inherits Window {
                     Action{height:39px;label:"退出登录";enabled:!root.playing;tapped=>{root.menu-open=false;root.logout();}}
                 }
             }
+        }
+    }
+    property<bool> discovery-open: dialog=="filter" || dialog=="layout" || dialog=="recent" || dialog=="all" || dialog=="diagnose" || dialog=="cross";
+    if root.discovery-open:Rectangle{
+        background:#0000009a;
+        TouchArea{clicked=>{if !root.busy{root.dialog="";}}}
+        Rectangle{width:694px;height:min(root.height - 64px,510px);background:Look.panel;border-radius:20px;border-width:1px;border-color:Look.edge;
+            TouchArea{}
+            Label{x:28px;y:18px;height:36px;font-size:20px;font-weight:700;color:Look.text;
+                text:root.dialog=="filter"?"排序与筛选":root.dialog=="layout"?"首页与搜索偏好":root.dialog=="recent"?"最近搜索":root.dialog=="diagnose"?"本次播放诊断":root.dialog=="cross"?"切换账号并打开影片":"跨服搜索";}
+            Round{x:parent.width - 64px;y:20px;icon:@image-url("close.svg");enabled:!root.busy;hit=>{root.dialog="";}}
+            if root.dialog=="filter":VerticalLayout{
+                x:30px;y:78px;width:630px;height:260px;spacing:16px;
+                HorizontalLayout{spacing:16px;
+                    ComboBox{model:["最近入库","首映日期","评分最高","片名 A–Z","年份最新","最早入库","片名 Z–A"];current-index<=>root.filter-sort;}
+                    ComboBox{model:["全部类型","电影","电视剧"];current-index<=>root.filter-type;}}
+                HorizontalLayout{spacing:16px;
+                    ComboBox{model:["全部状态","已看","未看","未看完","收藏"];current-index<=>root.filter-played;}
+                    ComboBox{model:["全部清晰度","4K 及以上","1080p","720p","标清"];current-index<=>root.filter-size;}}
+                HorizontalLayout{spacing:16px;height:46px;
+                    Field{value<=>root.filter-year;placeholder:"年份，如 2026";}
+                    Field{value<=>root.filter-genre;placeholder:"类型标签，如科幻";}}
+                Label{height:32px;text:"筛选按账号与媒体库保存。清晰度按宽度筛选，具体结果取决于服务器支持。";}
+                HorizontalLayout{spacing:16px;height:44px;
+                    Action{label:"恢复默认";tapped=>{root.discover("apply",-1);}}
+                    Action{strong:true;label:"应用";tapped=>{root.discover("apply",0);}}}
+            }
+            if root.dialog=="layout":HorizontalLayout{x:30px;y:70px;width:636px;height:36px;spacing:12px;
+                CheckBox{text:"首页轮播";checked<=>root.allow-banner;}
+                CheckBox{text:"继续观看";checked<=>root.allow-continue;}
+                CheckBox{text:"记录搜索";checked<=>root.allow-recent;}
+                Action{width:94px;label:"保存";strong:true;tapped=>{root.discover("save",0);}}}
+            if root.dialog=="recent" || root.dialog=="all":HorizontalLayout{x:28px;y:68px;width:638px;height:40px;spacing:12px;
+                Field{value<=>root.query;placeholder:"搜索影片";submit=>{root.discover("all",0);}}
+                Action{width:125px;label:"跨服搜索";enabled:!root.busy;tapped=>{root.discover("all",0);}}
+                Action{width:110px;label:"清空历史";enabled:!root.busy;tapped=>{root.discover("remove",-1);}}}
+            if root.dialog=="diagnose":Rectangle{x:28px;y:86px;width:630px;height:250px;
+                report-field:=TextInput{width:100%;height:178px;read-only:true;text:root.report;color:Look.text;font-size:16px;wrap:word-wrap;}
+                Action{x:0;y:190px;height:42px;width:174px;label:"复制脱敏诊断";tapped=>{report-field.select-all();report-field.copy();root.notice="已复制，不含网址、账号和影片名";}}}
+            if root.dialog=="cross":Action{width:216px;height:46px;label:"确认切换并打开";strong:true;enabled:!root.busy && !root.playing;tapped=>{root.discover("switch",0);}}
+            if root.dialog=="layout" || root.dialog=="all" || root.dialog=="recent":ListView{
+                x:27px;y:124px;width:644px;height:parent.height - 184px;
+                for title[i] in root.choices:HorizontalLayout{
+                    height:46px;spacing:7px;padding-bottom:6px;
+                    Action{label:title;enabled:!root.busy;tapped=>{root.discover("pick",i);}}
+                    if root.dialog=="layout":Action{width:68px;label:"上移";enabled:i>0;tapped=>{root.discover("up",i);}}
+                    if root.dialog=="layout":Action{width:68px;label:"下移";enabled:i+1<root.choices.length;tapped=>{root.discover("down",i);}}
+                    if root.dialog=="recent":Action{width:78px;label:"删除";tapped=>{root.discover("remove",i);}}
+                }}
+            Label{x:30px;y:parent.height - 47px;width:630px;height:36px;color:Look.accent;text:root.busy?"请稍候…":root.notice;}
         }
     }
     if root.dialog=="synopsis": SynopsisDialog{
@@ -910,7 +991,7 @@ export component WindowUI inherits Window {
         }
     }
     if root.dialog=="network": NetworkDialog {}
-    if root.dialog!="" && root.dialog!="update" && root.dialog!="playback" && root.dialog!="network" && root.dialog!="history" && root.dialog!="synopsis": Rectangle {
+    if root.dialog!="" && !root.discovery-open && root.dialog!="update" && root.dialog!="playback" && root.dialog!="network" && root.dialog!="history" && root.dialog!="synopsis": Rectangle {
         background:#000000b0;
         TouchArea {}
         Rectangle {

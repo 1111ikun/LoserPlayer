@@ -44,6 +44,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
         "小窗"->{rect(2f,4f,20f,16f);drawRoundRect(tint,Offset(11f,11f),Size(8f,6f),CornerRadius(1f))}
         "画面"->{rect(2f,4f,20f,16f,3f);stroke(6,11,6,8,10,8);stroke(14,16,18,16,18,13)}
         "章节"->{rect(4f,3f,16f,18f);stroke(8,3,8,12,11,10,14,12,14,3);stroke(8,17,16,17)}
+        "版本"->{rect(3f,3f,15f,13f);stroke(7,20,19,20,21,18,21,8)}
         "选集"->for(x in listOf(3f,14f))for(y in listOf(3f,14f))rect(x,y,7f,7f,1.7f)
         "信息"->{drawCircle(tint,9.4f,Offset(12f,12f),style=pen);drawCircle(tint,1.2f,Offset(12f,7.5f));stroke(12,11,12,17)}
     }
@@ -90,7 +91,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
 }
 
 @Composable internal fun BoxScope.MobileControls(title:String,format:String,kernel:String,canSwitch:Boolean,
-    isSeries:Boolean,allowPip:Boolean,paused:Boolean,loading:Boolean,jump:Long,speed:Float,rate:Long,position:Long,
+    isSeries:Boolean,multiple:Boolean,allowPip:Boolean,paused:Boolean,loading:Boolean,jump:Long,speed:Float,rate:Long,position:Long,
     length:Long,bufferEnd:Long,chapters:List<Chapter>,keep:()->Unit,seek:(Long)->Unit,act:(String)->Unit){
     var drag by remember{mutableStateOf<Float?>(null)}
     val played=drag?:(position.toFloat()/length.coerceAtLeast(1)).coerceIn(0f,1f)
@@ -107,6 +108,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
         }
         Text("锁屏",Modifier.clip(Shape).clickable{act("锁屏")}.padding(12.dp),fontSize=14.sp)
         Tool("章节"){act("章节")}
+        if(multiple)Tool("版本"){act("版本")}
         if(isSeries)Tool("选集"){act("选集")}
         Tool("信息"){act("信息")}
     }
