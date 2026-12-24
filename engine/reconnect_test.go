@@ -168,7 +168,6 @@ func TestCancelledReplayDuringStopped(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	defer close(release)
 	c, e := newClient(srv.URL)
 	if e != nil {
 		t.Fatal(e)
@@ -189,7 +188,16 @@ func TestCancelledReplayDuringStopped(t *testing.T) {
 	first.validated = time.Now().Add(-30 * time.Minute)
 	assertRead(t, first, 12*mib, 256<<10)
 	first.cancel()
-	go first.report(command{Event: "Stopped", Position: 12345678})
+	reported := make(chan error, 1)
+	go func() { reported <- first.report(command{Event: "Stopped", Position: 12345678}) }()
+	// Keep Stopped blocked through the replay assertions, then let the
+	// client finish writing its sync result before TempDir is removed.
+	defer func() {
+		close(release)
+		if err := <-reported; err != nil {
+			t.Error(err)
+		}
+	}()
 	select {
 	case <-waiting:
 	case <-time.After(time.Second):

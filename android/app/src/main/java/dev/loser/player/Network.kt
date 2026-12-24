@@ -185,7 +185,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(note.ifBlank{"选择后自动保存，仅影响本播放器"},Modifier.weight(1f),
-                    color=if(failed)Color(0xffffbf87) else Gray,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    color=if(failed)Warning else Gray,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 if(canStop)Pill("停止"){cancel(key)}
             }
             Strip {
@@ -270,9 +270,9 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     val chosen=node.s("ID")==selected
                     Row(Modifier.fillMaxWidth().action(chosen){select(node.s("ID"))}.padding(horizontal=15.dp,vertical=12.dp),
                         horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text(node.s("Name"),Modifier.weight(1f),color=if(chosen)Lime else Color.White,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(node.s("Name"),Modifier.weight(1f),color=if(chosen)Lime else TextInk,maxLines=1,overflow=TextOverflow.Ellipsis)
                         Text(node.s("Type").uppercase(),fontSize=12.sp,color=Gray)
-                        if(check!=null)Text(check.s("Status"),fontSize=14.sp,color=if(check.b("OK"))Lime else Color(0xffffba91))
+                        if(check!=null)Text(check.s("Status"),fontSize=14.sp,color=if(check.b("OK"))Lime else Warning)
                     }
                 }
             }

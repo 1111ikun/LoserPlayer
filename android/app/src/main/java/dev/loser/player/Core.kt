@@ -291,6 +291,13 @@ internal object Api {
         val alternative:Triple<String,String,String>?,val card:Boolean=false){
         val cacheKey="$loginId/$id/$tag/$kind/$offset/$card"
     }
+    fun logoRequest(item:Json):ArtRequest? {
+        val own=item.obj("ImageTags").s("Logo")
+        val tag=own.ifBlank{item.s("ParentLogoImageTag")}
+        val id=if(own.isBlank())item.s("ParentLogoItemId") else item.s("Id")
+        if(id.isBlank() || tag.isBlank())return null
+        return ArtRequest(login,id,"Logo",tag,5,null)
+    }
     fun imageRequest(item:Json,wide:Boolean,hero:Boolean):ArtRequest? {
         val loginId=login
         val back=item.optJSONArray("BackdropImageTags")?.optString(0).orEmpty().ifBlank{item.optJSONArray("ParentBackdropImageTags")?.optString(0).orEmpty()}
@@ -343,7 +350,7 @@ internal object Api {
                 currentCoroutineContext().ensureActive()
                 val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                 BitmapFactory.decodeByteArray(raw,0,raw.size,opts)
-                val limit=when{offset==2->1440;offset==1->640;BuildConfig.TV->480;else->640}
+                val limit=when{offset==5->800;offset==2->if(tier>2)2048 else 1440;offset==1->640;BuildConfig.TV->480;else->640}
                 opts.inJustDecodeBounds=false
                 opts.inSampleSize=1
                 while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>limit*1.25) opts.inSampleSize*=2

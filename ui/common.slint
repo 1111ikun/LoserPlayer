@@ -1,18 +1,42 @@
+import { Palette } from "std-widgets.slint";
+
+export global Look {
+    // Fluent resolves ColorScheme.unknown against the live OS preference.
+    private property <color> system-surface: Palette.background;
+    out property <bool> night: system-surface.red < 128;
+    out property <color> canvas: night ? #0d0e11 : #f6f7f9;
+    out property <color> panel: night ? #191a1e : #ffffff;
+    out property <color> inset: night ? #111216 : #f0f2f5;
+    out property <color> button: night ? #25262b : #e7e9ed;
+    out property <color> hover: night ? #33353b : #dce0e6;
+    out property <color> edge: night ? #383a41 : #d4d8df;
+    out property <color> text: night ? #f8f9fa : #15171b;
+    out property <color> muted: night ? #b4b7be : #555b66;
+    out property <color> accent: night ? #c1f86a : #416509;
+    out property <color> selected: night ? #2a351f : #dff5bd;
+    out property <color> warning: night ? #ffc598 : #963b0a;
+    out property <color> neon: #c1f86a;
+    out property <color> carbon: #101309;
+}
 export component Label inherits Text {
-    width:100%; color: #b5c2ce; font-size: 14px; vertical-alignment:center; overflow:elide;
+    width:100%; color:Look.muted; font-size:14px; vertical-alignment:center; overflow:elide;
 }
 export component Action inherits Rectangle {
     in property <string> label;
     in property <bool> strong;
     in property <bool> active;
     in property <bool> enabled: true;
+    in property <bool> on-art;
     callback tapped();
-    height: 36px; border-radius: 8px;
-    background: strong ? (tap.has-hover ? #79dc7f : #60c768) : active ? #334331 : tap.has-hover ? #2c3642 : #202932;
+    height:36px; border-radius:strong || on-art ? self.height/2 : min(11px,self.height/2);
+    background: strong ? (tap.has-hover ? #d4ff93 : Look.neon) : active ? Look.selected :
+        on-art ? (tap.has-hover ? #ffffff48 : #ffffff28) : tap.has-hover ? Look.hover : Look.button;
     opacity: !enabled ? 0.48 : tap.pressed ? 0.8 : 1;
-    Text { text: root.label; font-weight: 600; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
-        color: root.strong ? #092313 : root.active ? #cdf888 : #e3eaf2; }
-    tap := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => {root.tapped();} }
+    animate background {duration:110ms;}
+    Text { text:root.label; font-weight:600; font-size:14px; horizontal-alignment:center; vertical-alignment:center;
+        width:parent.width - 8px; overflow:elide;
+        color:root.strong ? Look.carbon : root.active ? Look.accent : root.on-art ? white : Look.text; }
+    tap := TouchArea { enabled:root.enabled; mouse-cursor:pointer; clicked => {root.tapped();} }
 }
 export component Field inherits Rectangle {
     in property <string> placeholder;
@@ -22,15 +46,15 @@ export component Field inherits Rectangle {
     in property <length> right-inset:0px;
     callback submit();
     callback edited();
-    height: 46px; border-radius:8px; background:#11181fd9; border-width:1px;
-    border-color: field.has-focus ? #b1de63 : #34414c;
+    height:46px; border-radius:11px; background:Look.inset; border-width:1px;
+    border-color:field.has-focus ? Look.accent : Look.edge;
     forward-focus: field;
-    if root.value == "": Label { x:14px; width:parent.width - 24px; text:root.placeholder; color:#71818e; font-size:14px; }
+    if root.value == "": Label {x:14px;width:parent.width - 24px;text:root.placeholder;color:Look.muted;font-size:14px;}
     field := TextInput {
         enabled:root.enabled;
         x:14px; width:parent.width - 24px - root.right-inset; height:100%;
-        color:#f2f5f9; font-size:15px; vertical-alignment:center;
-        selection-background-color:#638940; single-line:true;
+        color:Look.text; font-size:15px; vertical-alignment:center;
+        selection-background-color:#527229; selection-foreground-color:white; single-line:true;
         input-type: root.secret ? InputType.password : InputType.text;
         accepted => {root.submit();}
         edited => {root.edited();}
@@ -39,11 +63,11 @@ export component Field inherits Rectangle {
 export component Round inherits Rectangle {
     in property<image> icon;
     in property<bool> enabled:true;
+    in property<bool> on-art;
     callback hit();
     height:34px;width:34px;border-radius:self.width/2;
-    background: area.has-hover ? #ffffff35 : #101419ae;
-    border-width:1px;border-color:#ffffff2b;
-    opacity: root.enabled ? 1 : 0.37;
-    Image {source:root.icon;width:18px;height:18px;}
+    background:on-art ? (area.has-hover ? #ffffff44 : #0e10168c) : area.has-hover ? Look.hover : Look.button;
+    opacity:root.enabled ? 1 : 0.37;
+    Image {source:root.icon;width:18px;height:18px;colorize:root.on-art ? white : Look.text;}
     area:=TouchArea{enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.hit();}}
 }

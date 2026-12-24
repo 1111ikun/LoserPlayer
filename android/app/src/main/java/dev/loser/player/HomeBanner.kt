@@ -1,26 +1,29 @@
 package dev.loser.player
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.input.key.*
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -29,140 +32,225 @@ import kotlinx.coroutines.*
 internal fun bannerIndex(index:Int,delta:Int,count:Int)=if(count<1)0 else ((index%count)+count+delta)%count
 
 internal fun Json.metadata():String=listOfNotNull(
-    n("ProductionYear").takeIf{it>0}?.toString(),
     optDouble("CommunityRating").takeIf{it>0}?.let{"★ %.1f".format(it)},
-    n("RunTimeTicks").takeIf{it>0 && s("Type")!="Series"}?.let{duration(it/10000)},
-    optJSONArray("Genres").strings().take(3).joinToString(" / ").ifBlank{null}
+    n("ProductionYear").takeIf{it>0}?.toString(),
+    optJSONArray("Genres").strings().take(2).joinToString(" / ").ifBlank{null},
+    n("RunTimeTicks").takeIf{it>0 && s("Type")!="Series"}?.let{
+        val mins=it/600000000
+        when{mins>=60->"${mins/60} 小时 ${mins%60} 分"; mins>0->"$mins 分钟";else->duration(it/10000)}
+    }
 ).joinToString("   ·   ")
 
-@Composable internal fun HomeBanner(r:Router,items:List<Json>,resumeError:Boolean=false){
+@Composable internal fun TitleArt(item:Json,center:Boolean=false,large:Boolean=false){
+    val request=remember(item,Api.login){Api.logoRequest(item)}
+    val bitmap=remember(request){mutableStateOf(request?.let{Api.cached(it)})}
+    if(request!=null && bitmap.value==null)LaunchedEffect(request){
+        val logo=runCatching{Api.poster(request)}.getOrNull()
+        ensureActive()
+        bitmap.value=logo
+    }
+    val logo=bitmap.value
+    val title=if(item.s("Type")=="Episode")item.s("SeriesName").ifBlank{item.s("Name")} else item.s("Name")
+    if(logo!=null){
+        val align=if(center)Alignment.BottomCenter else Alignment.BottomStart
+        Image(logo.asImageBitmap(),null,Modifier.width(if(large)304.dp else 228.dp)
+            .height(if(tv)54.dp else if(large)74.dp else 60.dp),contentScale=ContentScale.Fit,alignment=align)
+        Spacer(Modifier.height(8.dp))
+    }
+    val size=when{logo!=null->if(large)20 else 17;large->35;else->27}
+    Text(title,fontSize=size.sp,lineHeight=(size+6).sp,color=Color.White,fontWeight=FontWeight.Bold,
+        maxLines=if(logo==null)2 else 1,overflow=TextOverflow.Ellipsis)
+}
+
+@Composable internal fun Backdrop(item:Json,portrait:Boolean,modifier:Modifier,fade:Color=Bg){
+    Box(modifier.background(Color(0xff191c21))){
+        Poster(item,true,true,Modifier.matchParentSize())
+        if(!portrait)Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+            0f to Color(0xef07090b),.32f to Color(0xb3090a0d),.8f to Color.Transparent)))
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            0f to Color(0x99090a0c),.24f to Color.Transparent,
+            (if(portrait).45f else .55f) to Color(0x16000000),
+            (if(portrait).66f else .84f) to Color(if(portrait)0xde0d0e11 else 0x880d0e11),
+            .90f to Color(0xf00d0e11),1f to fade)))
+    }
+}
+
+private val glass=Color(0x55000000)
+@Composable internal fun OverlayIcon(icon:ImageVector,title:String,run:()->Unit){
+    Box(Modifier.size(44.dp).clip(CircleShape).background(glass).clickable(onClick=run),contentAlignment=Alignment.Center){
+        Icon(icon,title,tint=Color.White,modifier=Modifier.size(21.dp))
+    }
+}
+@Composable internal fun HomeTools(r:Router){
+    Row(Modifier.fillMaxWidth().padding(horizontal=Inset,vertical=10.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Box(Modifier.weight(1f)){
+            Row(Modifier.height(44.dp).clip(CircleShape).background(glass)
+                .clickable{r.go(Page("accounts","服务器与账号"))}.padding(horizontal=10.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                Image(painterResource(R.drawable.launcher),"Loser Player",Modifier.size(24.dp))
+                val host=remember(Api.server){android.net.Uri.parse(Api.server).host.orEmpty()}
+                Text(host.ifBlank{"Loser Player"},Modifier.widthIn(max=142.dp),color=Color.White,fontWeight=FontWeight.Medium,
+                    fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Icon(Icons.Default.ArrowDropDown,null,tint=Color.White,modifier=Modifier.size(17.dp))
+            }
+        }
+        OverlayIcon(Icons.Default.Search,"搜索"){r.go(Page("search","搜索"))}
+        OverlayIcon(Icons.Default.Settings,"设置"){r.go(Page("more","我的"))}
+    }
+}
+
+@Composable private fun SlideButton(label:String,icon:ImageVector,primary:Boolean,modifier:Modifier=Modifier,run:()->Unit){
+    var focused by remember{mutableStateOf(false)}
+    Row(modifier.heightIn(min=if(tv)42.dp else 46.dp).onFocusChanged{focused=it.isFocused}
+        .clip(CircleShape).background(if(primary)Neon else Color(0x33ffffff))
+        .then(if(focused)Modifier.border(3.dp,Color.White,CircleShape)else Modifier)
+        .clickable(onClick=run).padding(horizontal=if(primary)20.dp else 15.dp,vertical=9.dp),
+        horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically){
+        val ink=if(primary)Carbon else Color.White
+        Icon(icon,null,tint=ink,modifier=Modifier.size(if(primary)21.dp else 17.dp))
+        Text(label,fontSize=14.sp,fontWeight=FontWeight.Bold,color=ink)
+    }
+}
+
+@Composable internal fun HomeBanner(r:Router,items:List<Json>,resumeError:Boolean=false,homeScroll:LazyListState?=null){
     if(items.isEmpty())return
+    val phone=!tv && currentPad==PadLayout.Compact
+    val big=tv || currentPad==PadLayout.Split
     var index by rememberSaveable{mutableIntStateOf(0)}
     val current=index%items.size
     val slide=items[current]
     var held by remember{mutableStateOf(false)}
     var manual by remember{mutableStateOf(false)}
     fun move(delta:Int){manual=true;index=bannerIndex(current,delta,items.size)}
+    val latestMove by rememberUpdatedState<(Int)->Unit>{move(it)}
     LaunchedEffect(items,current){
-        if (items.size < 2) return@LaunchedEffect
-        // On small sticks keep the visible slide and only the next one warm.
-        if (Api.tier == 1) delay(350)
-        val directions = if (Api.tier == 1 || items.size == 2) listOf(1) else listOf(1,-1)
-        directions.forEach { direction ->
-            val pos = bannerIndex(current,direction,items.size)
-            launch { runCatching { Api.poster(items[pos],true,true) } }
-        }
+        if(items.size<2)return@LaunchedEffect
+        delay(if(Api.tier<=2)650 else 260)
+        val pos=bannerIndex(current,1,items.size)
+        runCatching{Api.poster(items[pos],true,true)}
     }
     LaunchedEffect(items,current,held,manual){
         if((!held || !manual) && items.size>1){delay(6500);index=bannerIndex(current,1,items.size)}
     }
-    if(currentPad!=PadLayout.Compact){
-        PadBanner(r,slide,current,items.size,::move)
-        return
-    }
-    if(!tv){
-        Box(Modifier.padding(horizontal=Inset).fillMaxWidth().height(212.dp).action{r.open(slide)}){
-            Crossfade(slide,label="hero"){Poster(it,true,true,Modifier.fillMaxSize())}
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xe5091117)))))
-            Column(Modifier.align(Alignment.BottomStart).padding(17.dp).fillMaxWidth(.88f)){
-                Text("最近添加",color=Lime,fontWeight=FontWeight.Bold,fontSize=13.sp)
-                Text(slide.display(),fontSize=21.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
-            }
-            if(items.size>1)Row(Modifier.align(Alignment.TopEnd).padding(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                Pill("‹"){move(-1)}
-                Pill("›"){move(1)}
-            }
-        }
-        return
-    }
     val input=LocalInputModeManager.current
-    val focus=remember{FocusRequester()}
+    val focus=r.heroFocus
     var entered by rememberSaveable{mutableStateOf(false)}
-    LaunchedEffect(Unit){
+    if(tv)LaunchedEffect(Unit){
         if(!entered && r.returnToResume.isEmpty()){
             entered=true
             input.requestInputMode(InputMode.Keyboard)
-            focus.requestFocus()
+            runCatching{focus.requestFocus()}
         }
     }
-    val shape=RoundedCornerShape(19.dp)
-    val base=Color(0xff142933)
-    Box(Modifier.padding(horizontal=Inset).fillMaxWidth().height(224.dp)
-        .focusRequester(focus).onFocusChanged{held=it.isFocused}
-        .onPreviewKeyEvent{event->
-            if(event.key==Key.DirectionDown && event.type==KeyEventType.KeyDown && (Api.resumeRows.isNotEmpty() || resumeError)){
-                val moved=runCatching{r.resumeFirst.requestFocus()}.getOrDefault(false)
-                if(moved)return@onPreviewKeyEvent true
-            }
-            val direction=when(event.key){
-                Key.DirectionLeft->-1
-                Key.DirectionRight->1
-                else->0
-            }
-            if(direction==0 || items.size==1)false
-            else{
-                if(event.type==KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount%4==0)move(direction)
-                true
-            }
-        }.clip(shape).background(Brush.horizontalGradient(listOf(Color(0xff18353b),base,base)))
-        .then(if(held)Modifier.border(2.dp,Lime,shape)else Modifier)
-        .clickable{r.open(slide)}
-    ){
-        Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().aspectRatio(16/9f)){
-            Poster(slide,true,true,Modifier.fillMaxSize(),fit=true)
-            Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-                0f to base,.23f to Color.Transparent,1f to Color.Transparent)))
+    // A small focused button alone only scrolls to the edge of the viewport,
+    // behind the fixed TV navigation. Reveal the full feature on return.
+    if(tv)LaunchedEffect(held,homeScroll){
+        if(held && homeScroll!=null && homeScroll.canScrollBackward)homeScroll.animateScrollToItem(0)
+    }
+    val conf=LocalConfiguration.current
+    val height=when{
+        phone->(conf.screenWidthDp.dp*1.09f).coerceIn(370.dp,490.dp)
+        tv->(conf.screenHeightDp.dp*.62f).coerceIn(339.dp,470.dp)
+        big->(conf.screenHeightDp.dp*.54f).coerceIn(365.dp,485.dp)
+        else->340.dp
+    }
+    val gestures=if(tv)Modifier.onFocusChanged{held=it.hasFocus}.onPreviewKeyEvent{event->
+        if(event.key==Key.DirectionUp && event.type==KeyEventType.KeyDown){
+            if(runCatching{r.tvHomeTab.requestFocus()}.getOrDefault(false))return@onPreviewKeyEvent true
         }
-        Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(.49f).padding(start=25.dp,end=7.dp)){
-            Text("最近添加    /    "+when(slide.s("Type")){"Series","Episode"->"剧集";else->"电影"},
-                color=Lime,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Text(slide.display(),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=28.sp,fontWeight=FontWeight.Bold)
-            Text(slide.metadata(),color=Color(0xffd1e0e1),fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-            if(slide.s("Overview").isNotBlank()){
-                Spacer(Modifier.height(7.dp))
-                Text(slide.s("Overview"),color=Gray,maxLines=2,lineHeight=20.sp,fontSize=14.sp,overflow=TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                Text("查看详情",Modifier.background(if(held)Lime else Panel,CircleShape).padding(horizontal=18.dp,vertical=9.dp),
-                    color=if(held)Bg else Color.White,fontWeight=FontWeight.Bold,fontSize=14.sp)
-                if(items.size>1){
-                    // Pointer support without extra focusable children on TV.
-                    val change by rememberUpdatedState<(Int)->Unit>{move(it)}
-                    for(dir in listOf(-1,1))Box(Modifier.size(37.dp).background(Color(0x24ffffff),CircleShape)
-                        .pointerInput(dir){detectTapGestures{change(dir)}},contentAlignment=Alignment.Center){
-                        Icon(if(dir<0)Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            if(dir<0)"上一张" else "下一张",tint=Color.White)
-                    }
-                    Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                        repeat(items.size){pos->
-                            Box(Modifier.width(if(pos==current)20.dp else 5.dp).height(5.dp)
-                                .background(if(pos==current)Lime else Color(0x55ffffff),CircleShape))
+        if(event.key==Key.DirectionDown && event.type==KeyEventType.KeyDown && (Api.resumeRows.isNotEmpty() || resumeError)){
+            if(runCatching{r.resumeFirst.requestFocus()}.getOrDefault(false))return@onPreviewKeyEvent true
+        }
+        val dir=when(event.key){Key.DirectionLeft->-1;Key.DirectionRight->1;else->0}
+        if(dir==0 || items.size==1)false else{
+            if(event.type==KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount%4==0)move(dir)
+            true
+        }
+    }.focusGroup() else Modifier.pointerInput(items.size){
+        var dx=0f
+        detectHorizontalDragGestures(onDragStart={dx=0f;held=true;manual=true},onDragCancel={held=false},
+            onDragEnd={if(kotlin.math.abs(dx)>35.dp.toPx())latestMove(if(dx>0)-1 else 1);held=false}){_,d->dx+=d}
+    }
+    val context=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var saving by remember{mutableStateOf(false)}
+    val favs=remember(items){mutableStateMapOf<String,Boolean>()}
+    val id=slide.s("Id")
+    val favorite=favs[id]?:slide.obj("UserData").b("IsFavorite")
+    val canPlay=slide.s("Type") in listOf("Movie","Video","Episode") && slide.n("LocalPositionTicks")==0L
+    val label=if(!canPlay)"查看详情" else if(resumeTicks(slide)>0)"继续播放" else "立即播放"
+    fun play(){if(!canPlay)r.open(slide) else startPlayback(context,slide,ticks=resumeTicks(slide),quick=true)}
+    Box(Modifier.fillMaxWidth().heightIn(min=height).then(gestures)){
+        if(tv)Backdrop(slide,false,Modifier.matchParentSize())
+        else Crossfade(slide,Modifier.matchParentSize(),animationSpec=tween(320),label="backdrop"){
+            Backdrop(it,phone,Modifier.fillMaxSize())
+        }
+        if(!tv)HomeTools(r)
+        Column(Modifier.align(if(phone)Alignment.BottomCenter else Alignment.BottomStart)
+            .fillMaxWidth(if(phone)1f else if(big).54f else .74f)
+            .padding(start=Inset,end=if(phone)Inset else 6.dp,top=66.dp,bottom=if(phone)49.dp else 47.dp),
+            horizontalAlignment=if(phone)Alignment.CenterHorizontally else Alignment.Start){
+            TitleArt(slide,phone,big)
+            val meta=slide.metadata()
+            if(meta.isNotBlank())Text(meta,Modifier.padding(top=5.dp),fontSize=if(phone)12.sp else 13.sp,
+                color=Color(0xfff2f2f1),maxLines=1,overflow=TextOverflow.Ellipsis)
+            if(big && slide.s("Overview").isNotBlank())Text(slide.s("Overview"),Modifier.padding(top=9.dp),
+                maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=20.sp,fontSize=14.sp,color=Color(0xffe3e4e5))
+            Spacer(Modifier.height(if(phone)16.dp else 18.dp))
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
+                if(tv){
+                    // A single remote stop keeps Left/Right reserved for changing the
+                    // feature. OK always opens the version and track selection screen.
+                    SlideButton("查看详情",Icons.Default.PlayArrow,true,Modifier.focusRequester(focus)
+                        .onPreviewKeyEvent{event->
+                            if(canPlay && event.key==Key.MediaPlay){
+                                if(event.type==KeyEventType.KeyUp)play()
+                                true
+                            }else false
+                        }){r.open(slide)}
+                    if(items.size>1)Text("‹   ${current+1} / ${items.size}   ›",color=Color.White,fontSize=13.sp)
+                }else{
+                    SlideButton(label,Icons.Default.PlayArrow,true){play()}
+                    if(canPlay)SlideButton("详情",Icons.Default.Info,false){r.open(slide)}
+                    OverlayIcon(if(favorite)Icons.Default.Favorite else Icons.Default.FavoriteBorder,if(favorite)"取消收藏" else "收藏"){
+                        if(!saving){
+                            saving=true
+                            scope.launch{
+                                try{
+                                    Api.call("favorite","ID" to id,"Offset" to if(favorite)0 else 1)
+                                    favs[id]=!favorite
+                                }catch(e:CancellationException){throw e}
+                                catch(e:Exception){android.widget.Toast.makeText(context,e.explain(),android.widget.Toast.LENGTH_SHORT).show()}
+                                finally{saving=false}
+                            }
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable internal fun TelevisionHeader(item:Json){
-    val episode=item.s("Type")=="Episode"
-    Box(Modifier.fillMaxWidth().height(213.dp).padding(horizontal=Inset).clip(Shape)
-        .background(Brush.horizontalGradient(listOf(Panel,Color(0xff10232c))))){
-        Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().aspectRatio(16/9f)){
-            Poster(item,true,true,Modifier.fillMaxSize(),fit=true)
-            Box(Modifier.matchParentSize().background(Brush.horizontalGradient(0f to Color(0xff14242d),.18f to Color.Transparent)))
-        }
-        Row(Modifier.fillMaxHeight().fillMaxWidth(.54f).padding(14.dp),verticalAlignment=Alignment.CenterVertically,
-            horizontalArrangement=Arrangement.spacedBy(18.dp)){
-            if(!episode)Poster(item,modifier=Modifier.fillMaxHeight().aspectRatio(2f/3f).clip(RoundedCornerShape(9.dp)),fit=true)
-            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text(when(item.s("Type")){"Episode"->item.episodeCode();"Series"->"电视剧";else->"电影"},
-                    color=Lime,fontSize=14.sp,fontWeight=FontWeight.Bold)
-                Text(item.display(),maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold,fontSize=24.sp,lineHeight=30.sp)
-                Text(item.metadata(),maxLines=2,fontSize=14.sp,lineHeight=21.sp,color=Gray,overflow=TextOverflow.Ellipsis)
+        if(items.size>1 && (phone || !big)){
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).background(Color(0xbb0d0e11),CircleShape).padding(horizontal=6.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+                items.indices.forEach{i->
+                    Box(Modifier.size(if(i==current)27.dp else 15.dp,23.dp).clickable{move(i-current)},contentAlignment=Alignment.Center){
+                        Box(Modifier.size(if(i==current)21.dp else 6.dp,5.dp).background(if(i==current)Neon else Color.White.copy(.54f),CircleShape))
+                    }
+                }
+            }
+        }else if(items.size>1){
+            Row(Modifier.align(Alignment.BottomEnd).padding(end=Inset,bottom=44.dp),
+                horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+                val width=(conf.screenWidthDp.dp*.068f).coerceIn(43.dp,98.dp)
+                val edge=RoundedCornerShape(7.dp)
+                items.forEachIndexed{i,it->
+                    val selected=i==current
+                    val pick=if(tv)Modifier.focusProperties{canFocus=false} else Modifier
+                    Box(pick.width(if(selected)width*1.17f else width).aspectRatio(1.74f).clip(edge)
+                        .border(if(selected)2.dp else 0.dp,if(selected)Color.White else Color.Transparent,edge).clickable{move(i-current)}){
+                        Poster(it,true,modifier=Modifier.matchParentSize())
+                        if(!selected)Box(Modifier.matchParentSize().background(Color(0x53000000)))
+                    }
+                }
             }
         }
     }

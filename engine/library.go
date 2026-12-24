@@ -71,6 +71,7 @@ type item struct {
 	Id, Name, Type                                        string
 	SeriesName, Overview                                  string            `json:",omitempty"`
 	SeriesId, SeriesPrimaryImageTag                       string            `json:",omitempty"`
+	ParentLogoItemId, ParentLogoImageTag                  string            `json:",omitempty"`
 	ParentBackdropItemId, ParentThumbItemId               string            `json:",omitempty"`
 	ImageTags                                             map[string]string `json:",omitempty"`
 	BackdropImageTags, ParentBackdropImageTags, Genres    []string          `json:",omitempty"`

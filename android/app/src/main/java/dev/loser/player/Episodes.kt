@@ -268,11 +268,11 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
             Poster(ep,true,modifier=Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xbb000000)))))
             Text("第 "+ep.n("IndexNumber")+" 集",Modifier.align(Alignment.BottomStart).padding(9.dp),
-                color=if(selected)Lime else Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                color=if(selected)Neon else Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
             val d=ep.n("RunTimeTicks")
-            if(d>0)Text(duration(d/10000),Modifier.align(Alignment.BottomEnd).padding(9.dp),fontSize=11.sp)
+            if(d>0)Text(duration(d/10000),Modifier.align(Alignment.BottomEnd).padding(9.dp),color=Color.White,fontSize=11.sp)
             if(ep.obj("UserData").b("Played"))Text("已看",Modifier.align(Alignment.TopEnd).padding(7.dp).background(Bg.copy(.72f),Shape).padding(4.dp),fontSize=11.sp)
-            if(ep.progress()>0 && d>0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/d).coerceIn(.01f,1f)).height(3.dp).background(Lime))
+            if(ep.progress()>0 && d>0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/d).coerceIn(.01f,1f)).height(3.dp).background(Neon))
         }
         val title=ep.episodeTitle()
         if(title.isNotBlank())Text(title,Modifier.padding(5.dp),fontSize=13.sp, maxLines=1,overflow=TextOverflow.Ellipsis,color=if(selected)Lime else Gray)
@@ -291,7 +291,31 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
             LaunchedEffect(feed.initialId){
                 if(feed.initialId.isNotEmpty())state.scrollToItem(feed.initialIndex())
             }
-            LazyRow(Modifier.fillMaxWidth(),state=state,contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+            if(!tv){
+                // Bounded viewport keeps long seasons lazy, even in the two-pane layout.
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max=if(currentPad==PadLayout.Split)540.dp else 370.dp),
+                    state=state,contentPadding=PaddingValues(horizontal=Inset),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(feed.before>0)item{EarlierEpisodes(feed)}
+                    items(feed.rows,key={it.s("Id")}){ep->
+                        val on=ep.s("Id")==selected
+                        Row(Modifier.fillMaxWidth().action(on,color=Color.Transparent){select(ep)}.padding(6.dp),
+                            horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
+                            Box(Modifier.fillMaxWidth(.42f).aspectRatio(16/9f).clip(Shape)){
+                                Poster(ep,true,modifier=Modifier.matchParentSize())
+                                val ticks=ep.n("RunTimeTicks")
+                                if(ticks>0 && ep.progress()>0)Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/ticks).coerceIn(0f,1f)).height(3.dp).background(Neon))
+                            }
+                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                                Text("第 "+ep.n("IndexNumber")+" 集",color=if(on)Lime else TextInk,fontSize=15.sp,fontWeight=FontWeight.Bold)
+                                Text(ep.episodeTitle(),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
+                                val ticks=ep.n("RunTimeTicks")
+                                if(ticks>0)Text((if(ep.obj("UserData").b("Played"))"已看  ·  " else "")+duration(ticks/10000),color=Gray,fontSize=12.sp)
+                            }
+                        }
+                    }
+                    if(!feed.finished)item{EpisodeEnd(feed)}
+                }
+            }else LazyRow(Modifier.fillMaxWidth(),state=state,contentPadding=PaddingValues(horizontal=Inset-4.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 if(feed.before>0)item{EarlierEpisodes(feed)}
                 items(feed.rows,key={it.s("Id")}){ep->
                     EpisodeCard(ep,ep.s("Id")==selected,Modifier.width(if(tv || pad)213.dp else 164.dp)){select(ep)}

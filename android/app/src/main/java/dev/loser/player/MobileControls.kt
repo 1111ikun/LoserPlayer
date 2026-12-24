@@ -63,10 +63,10 @@ private fun DrawScope.symbol(name:String,tint:Color) {
 @Composable private fun Transport(icon:String,step:Long=0,run:()->Unit){
     val main=step==0L
     Box(Modifier.size(if(main)68.dp else 54.dp).clip(CircleShape)
-        .background(if(main)Color.White.copy(.94f) else Color.Black.copy(.36f))
+        .background(Color.Black.copy(if(main).27f else .22f))
         .semantics{contentDescription=if(main)icon else icon+step+"秒"}.clickable(onClick=run),
         contentAlignment=Alignment.Center){
-        Glyph(icon,if(main)35.dp else 39.dp,if(main)Bg else Color.White)
+        Glyph(icon,if(main)35.dp else 39.dp,Color.White)
         if(!main)Text(step.toString(),Modifier.padding(top=2.dp),fontWeight=FontWeight.SemiBold,fontSize=12.sp)
     }
 }
@@ -78,14 +78,14 @@ private fun DrawScope.symbol(name:String,tint:Color) {
         fun bar(end:Float,color:Color){
             if(end>0)drawLine(color,Offset(0f,y),Offset(size.width*end.coerceIn(0f,1f),y),height,StrokeCap.Round)
         }
-        bar(1f,Color.White.copy(.28f));bar(buffered,Ice.copy(.9f));bar(played,Lime)
+        bar(1f,Color.White.copy(.28f));bar(buffered,Ice.copy(.9f));bar(played,Neon)
         if(length>0 && chapters.size<=120)for(chapter in chapters){
             val x=size.width*chapter.at/length
             if(x>4.dp.toPx() && x<size.width-4.dp.toPx())drawLine(Shade,Offset(x,y-height*.75f),Offset(x,y+height*.75f),2.dp.toPx())
         }
         val thumb=Offset(played.coerceIn(0f,1f)*size.width,y)
-        drawCircle(Lime.copy(.23f),if(drag)16.dp.toPx() else 10.dp.toPx(),thumb)
-        drawCircle(Lime,if(drag)9.dp.toPx() else 6.dp.toPx(),thumb)
+        drawCircle(Neon.copy(.23f),if(drag)16.dp.toPx() else 10.dp.toPx(),thumb)
+        drawCircle(Neon,if(drag)9.dp.toPx() else 6.dp.toPx(),thumb)
     }
 }
 
@@ -116,14 +116,14 @@ private fun DrawScope.symbol(name:String,tint:Color) {
         Transport("快进",jump){act("快进")}
     }
     if(drag!=null)Column(Modifier.align(Alignment.Center).background(Shade,Shape).padding(horizontal=24.dp,vertical=10.dp),horizontalAlignment=Alignment.CenterHorizontally){
-        Text(duration(preview),color=Lime,fontSize=26.sp,fontWeight=FontWeight.SemiBold)
+        Text(duration(preview),color=Neon,fontSize=26.sp,fontWeight=FontWeight.SemiBold)
         Text(chapters.lastOrNull{it.at<=preview}?.let{it.display(chapters.indexOf(it))}?:("共 "+duration(length)),maxLines=1,fontSize=13.sp)
     }
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.53f),Shade)))
         .safeDrawingPadding().padding(horizontal=25.dp).padding(top=30.dp,bottom=7.dp)){
         if(length>0){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Text(duration(preview),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=Lime)
+            Text(duration(preview),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=Neon)
             Text("/  "+duration(length),fontSize=13.sp,color=Color.White.copy(.85f))
             Spacer(Modifier.weight(1f))
             if(rate>0)Text(bytes(rate)+"/s   ",fontSize=12.sp)

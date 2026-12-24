@@ -1,4 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#[cfg(windows)]
+mod frame;
 mod installer;
 mod mpv;
 mod net;

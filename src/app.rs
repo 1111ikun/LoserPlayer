@@ -79,6 +79,7 @@ struct Page {
     series: String,
     search: String,
     offset: i32,
+    person_tag: String,
 }
 #[derive(Clone)]
 struct DetailPoint {
@@ -151,6 +152,7 @@ fn dispatch(w: &WindowUI, q: Value, f: impl FnOnce(&WindowUI, Value) + Send + 's
 
 fn card(it: &Value) -> Card {
     let mut c = Card::default();
+    c.liked = it["UserData"]["IsFavorite"] == true;
     c.playable = matches!(text(it, "Type").as_str(), "Movie" | "Episode" | "Video");
     if c.playable || it["Type"] == "Series" {
         c.item_id = text(it, "Id").into();
@@ -229,7 +231,10 @@ fn card(it: &Value) -> Card {
         c.score = format!("{r:.1}").into()
     }
     if position(it) > 0 {
-        c.elapsed = time(position(it) as f64 / 1e7).into()
+        c.elapsed = time(position(it) as f64 / 1e7).into();
+        if duration > position(it) {
+            c.remaining = format!("剩余 {}", time((duration - position(it)) as f64 / 1e7)).into();
+        }
     }
     if duration > 0 {
         c.fraction = (position(it) as f32 / duration as f32).clamp(0., 1.)
@@ -237,6 +242,7 @@ fn card(it: &Value) -> Card {
     c
 }
 mod accounts;
+mod appearance;
 mod art;
 mod detail;
 mod episodes;
@@ -403,7 +409,7 @@ fn show_banners(ui: &WindowUI, rows: Vec<Value>) {
         }
         s.rows
             .get(selected)
-            .and_then(|old| rows.iter().take(10).position(|r| r["Id"] == old["Id"]))
+            .and_then(|old| rows.iter().take(5).position(|r| r["Id"] == old["Id"]))
             .unwrap_or(0)
     });
     ui.set_slide(index as i32);
@@ -411,7 +417,7 @@ fn show_banners(ui: &WindowUI, rows: Vec<Value>) {
     let visible = if state(|s| s.rails.fallback) {
         rows.clone()
     } else if ui.get_shelves().row_count() == 0 {
-        rows.iter().take(10).cloned().collect()
+        rows.iter().take(5).cloned().collect()
     } else {
         Vec::new()
     };
@@ -582,6 +588,23 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
         ui.set_drawer(false);
         ui.set_wide(matches!(p.kind.as_str(), "season" | "resume" | "views"));
         ui.set_tab(p.kind.clone().into());
+        ui.set_library_id(p.id.clone().into());
+        ui.set_person_art(Image::default());
+        if p.kind == "person" {
+            ui.set_person_name(p.title.trim_end_matches(" · 参演作品").into());
+            if !p.id.is_empty() {
+                let epoch = state(|s| s.epoch.clone());
+                let ticket = epoch.load(Ordering::Relaxed);
+                art::request(
+                    ui,
+                    &json!({"Type":"Person","Id":p.id,"ImageTags":{"Primary":p.person_tag}}),
+                    4,
+                    0,
+                    move || epoch.load(Ordering::Relaxed) == ticket,
+                    |ui, img| ui.set_person_art(img.unwrap_or_default()),
+                );
+            }
+        }
         ui.set_scroll(0.);
         ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
         art::posters(ui, &rows, if ui.get_wide() { 3 } else { 0 });
@@ -603,6 +626,76 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
     });
 }
 
+fn open_library(ui: &WindowUI, index: i32) {
+    if let Some(row) = ui.get_libraries().row_data(index.max(0) as usize) {
+        load(
+            ui,
+            Page {
+                kind: "library".into(),
+                id: row.item_id.to_string(),
+                title: row.title.to_string(),
+                ..Default::default()
+            },
+            "reset",
+        );
+    }
+}
+
+fn libraries(ui: &WindowUI) {
+    dispatch(
+        ui,
+        json!({"op":"browse","kind":"views"}),
+        |ui, mut response| {
+            let rows = take_items(&mut response);
+            let model = rows
+                .iter()
+                .map(|lib| Card {
+                    title: text(lib, "Name").into(),
+                    item_id: text(lib, "Id").into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>();
+            ui.set_libraries(Rc::new(VecModel::from(model)).into());
+            ui.set_library_start(0);
+            if rows.is_empty() {
+                load(
+                    ui,
+                    Page {
+                        kind: "views".into(),
+                        title: "媒体库".into(),
+                        ..Default::default()
+                    },
+                    "reset",
+                );
+                return;
+            }
+            let login = state(|s| s.login);
+            for (i, lib) in rows.iter().enumerate() {
+                let id = text(lib, "Id");
+                art::request(
+                    ui,
+                    lib,
+                    3,
+                    if i < 5 { 1 } else { 3 },
+                    || true,
+                    move |ui, img| {
+                        let list = ui.get_libraries();
+                        if let Some(mut c) = list
+                            .row_data(i)
+                            .filter(|c| state(|s| s.login) == login && c.item_id.as_str() == id)
+                        {
+                            c.has_art = img.is_some();
+                            c.art = img.unwrap_or_default();
+                            list.set_row_data(i, c);
+                        }
+                    },
+                );
+            }
+            open_library(ui, 0);
+        },
+    );
+}
+
 fn navigate(w: &WindowUI, kind: &str) {
     if w.get_busy() {
         if !state(|s| s.loading) {
@@ -622,7 +715,7 @@ fn navigate(w: &WindowUI, kind: &str) {
     p.title = match kind {
         "resume" => "继续观看".to_string(),
         "favorites" => "收藏夹".to_string(),
-        "views" => "媒体库".to_string(),
+        "views" => return libraries(w),
         "latest" => "最近添加".to_string(),
         "search" => {
             p.search = w.get_query().trim().to_string();
@@ -730,6 +823,7 @@ fn person_page(it: &Value) -> Page {
     let name = text(it, "Name").trim().to_owned();
     Page {
         kind: "person".into(),
+        person_tag: text(&it["ImageTags"], "Primary"),
         title: format!("{name} · 参演作品"),
         search: if id.is_empty() { name } else { String::new() },
         id,
@@ -1206,6 +1300,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let _ = net::api();
         mpv::warm()
     });
+    appearance::init(&ui);
     detail::init(&ui);
     episodes::init(&ui);
     settings::init(&ui);
@@ -1239,6 +1334,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     let w = ui.as_weak();
     ui.on_slide_to(move |idx| art::slide(&w.unwrap(), idx));
+    let w = ui.as_weak();
+    ui.on_pick_library(move |index| open_library(&w.unwrap(), index));
     let w = ui.as_weak();
     ui.on_quick_play(move |i| {
         let ui = w.unwrap();
@@ -1295,7 +1392,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    ui.run()
+    ui.show()?;
+    // winit creates the native window when the event loop resumes. At show()
+    // there may be no HWND yet, even when the saved theme is already active.
+    #[cfg(windows)]
+    let _ = ui
+        .as_weak()
+        .upgrade_in_event_loop(|ui| appearance::refresh(&ui));
+    slint::run_event_loop()
 }
 thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
 

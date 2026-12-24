@@ -191,7 +191,6 @@ pub(super) fn reset(ui: &WindowUI) {
     });
     ui.set_shelves(ModelRc::default());
     ui.set_details(ModelRc::default());
-    ui.set_portrait(Image::default());
     ui.set_backdrop(Image::default());
     ui.set_can_play(false);
 }
@@ -373,7 +372,6 @@ pub(super) fn preview(ui: &WindowUI, it: &Value, autoplay: bool) {
     ui.set_can_play(true);
     ui.set_detail_scroll(0.);
     ui.set_backdrop(Image::default());
-    ui.set_portrait(Image::default());
     state(|s| s.detail = it.clone());
     header(ui, it);
     ui.set_drawer(true);
@@ -413,7 +411,8 @@ fn header(ui: &WindowUI, meta: &Value) -> (Arc<AtomicUsize>, usize) {
         s.rails.revision.clone()
     });
     let ticket = gen.fetch_add(1, Ordering::Relaxed) + 1;
-    for mode in [0, 2] {
+    ui.set_detail_logo(Image::default());
+    for mode in [2, 5] {
         let guard = gen.clone();
         art::request(
             ui,
@@ -423,8 +422,8 @@ fn header(ui: &WindowUI, meta: &Value) -> (Arc<AtomicUsize>, usize) {
             move || guard.load(Ordering::Relaxed) == ticket,
             move |ui, img| {
                 if let Some(img) = img {
-                    if mode == 0 {
-                        ui.set_portrait(img)
+                    if mode == 5 {
+                        ui.set_detail_logo(img)
                     } else {
                         ui.set_backdrop(img)
                     }
@@ -633,45 +632,70 @@ pub(super) fn init(ui: &WindowUI) {
     let w = ui.as_weak();
     ui.on_toggle_fav(move || {
         let ui = w.unwrap();
-        if ui.get_busy() || ui.get_favorite_pending() {
-            return;
+        let id = state(|s| text(&s.detail, "Id"));
+        set_favorite(&ui, id, !ui.get_favorite());
+    });
+    let w = ui.as_weak();
+    ui.on_like_slide(move |idx| {
+        let ui = w.unwrap();
+        if let Some(row) = ui.get_cards().row_data(idx.max(0) as usize) {
+            set_favorite(&ui, row.item_id.to_string(), !row.liked);
         }
-        let on = !ui.get_favorite();
-        let (id, login) = state(|s| {
-            let id = text(&s.detail, "Id");
-            s.pending_favorites.insert(id.clone(), on);
-            (id, s.login)
-        });
+    });
+}
+
+fn show_favorite(ui: &WindowUI, id: &str, on: bool, pending: bool) {
+    let (selected, idx) = state(|s| {
+        let selected = s.detail["Id"] == id;
+        if selected && !pending {
+            s.detail["UserData"]["IsFavorite"] = json!(on);
+        }
+        let idx = s.rows.iter().position(|row| row["Id"] == id);
+        if let Some(i) = idx {
+            if !pending {
+                s.rows[i]["UserData"]["IsFavorite"] = json!(on);
+            }
+        }
+        (selected, idx)
+    });
+    if selected {
+        ui.set_favorite_pending(pending);
         ui.set_favorite(on);
-        ui.set_favorite_pending(true);
-        let weak = ui.as_weak();
-        thread::spawn(move || {
-            let result = net::request(
-                json!({"op":"favorite","loginID":login,"id":id,"offset":if on{1}else{0}}),
-            );
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                if state(|s| s.login) != login {
-                    return;
-                }
-                let confirmed = if result.is_ok() { on } else { !on };
-                let selected = state(|s| {
-                    s.pending_favorites.remove(&id);
-                    if s.detail["Id"] != id {
-                        return false;
-                    }
-                    s.detail["UserData"]["IsFavorite"] = json!(confirmed);
-                    true
-                });
-                if selected {
-                    ui.set_favorite_pending(false);
-                    ui.set_favorite(confirmed);
-                }
-                if let Err(e) = result {
-                    ui.set_status(format!("收藏同步失败，已还原  ·  {e}").into())
-                } else {
-                    refresh_favorites(&ui);
-                }
-            });
+    }
+    if let Some(i) = idx {
+        let cards = ui.get_cards();
+        if let Some(mut row) = cards.row_data(i) {
+            row.liked = on;
+            cards.set_row_data(i, row);
+        }
+    }
+}
+
+fn set_favorite(ui: &WindowUI, id: String, on: bool) {
+    if ui.get_busy() || id.is_empty() || state(|s| s.pending_favorites.contains_key(&id)) {
+        return;
+    }
+    let login = state(|s| {
+        s.pending_favorites.insert(id.clone(), on);
+        s.login
+    });
+    show_favorite(ui, &id, on, true);
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let result =
+            net::request(json!({"op":"favorite","loginID":login,"id":id,"offset":if on{1}else{0}}));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if state(|s| s.login) != login {
+                return;
+            }
+            let confirmed = if result.is_ok() { on } else { !on };
+            state(|s| s.pending_favorites.remove(&id));
+            show_favorite(&ui, &id, confirmed, false);
+            if let Err(e) = result {
+                ui.set_status(format!("收藏同步失败，已还原  ·  {e}").into())
+            } else {
+                refresh_favorites(&ui);
+            }
         });
     });
 }

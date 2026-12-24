@@ -47,6 +47,13 @@ func (c *client) artwork(q command) ([]byte, error) {
 	}
 	switch q.Kind {
 	case "Primary", "Thumb", "Backdrop":
+	case "Logo":
+		// Only ask for logos advertised by this library. Preserve the alpha
+		// channel so title artwork can be composited over the backdrop.
+		if q.Text == "" {
+			return nil, errors.New("缺少片名图标记")
+		}
+		width, limit = 800, 2*mib
 	case "Chapter":
 		if q.Offset < 0 || q.Offset > 100000 || q.Text == "" {
 			return nil, errors.New("无效章节")
@@ -60,6 +67,9 @@ func (c *client) artwork(q command) ([]byte, error) {
 		return nil, errors.New("无效图片 ID")
 	}
 	params := url.Values{"MaxWidth": {strconv.Itoa(width)}, "Format": {"jpg"}, "Quality": {"90"}}
+	if q.Kind == "Logo" {
+		params.Set("Format", "png")
+	}
 	if q.Text != "" {
 		params.Set("Tag", q.Text)
 	}

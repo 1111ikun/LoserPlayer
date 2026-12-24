@@ -20,7 +20,7 @@ local function episode_index(i)
 end
 local last_move, tip, expires, seek_target = mp.get_time(), "", 0, nil
 local drawn, pending_click, hovered, sub_pos = false, nil, nil, 100
-local white, dim, green, bg = "FAFAFC", "B8C4CF", "83DF87", "10161F"
+local white, dim, green, bg = "FAFAFC", "B6B6BE", "C1F86A", "101114"
 
 local function clamp(n,l,h) return max(l,min(h,n)) end
 local function clock(n)
@@ -50,6 +50,17 @@ local function box(x,y,w,h,c,r,alpha)
     a:new_event(); a:an(7); a:pos(0,0); a:append(ink(c,alpha)); a:draw_start()
     a:round_rect_cw(x,y,x+w,y+h,min(r or 0,h/2,w/2)); a:draw_stop()
 end
+-- Taper the control scrims into the video. All hit regions stay unchanged.
+local function scrim(top,depth)
+    local bands=20
+    for i=0,bands-1 do
+        local y=floor(depth*i/bands)
+        local end_y=floor(depth*(i+1)/bands)
+        local fade=i/(bands-1)
+        box(0,top and y or H-end_y,W,end_y-y,"08090C",0,
+            floor(34+221*fade*fade))
+    end
+end
 local function playicon(x,y,paused)
     if paused then
         a:new_event(); a:an(7); a:pos(0,0); a:append(ink(bg)); a:draw_start()
@@ -65,7 +76,7 @@ local function hit(x,y,w,h,fn,info)
 end
 local function button(cx,cy,w,str,fn,on,info)
     local over=hit(cx-w/2,cy-18,w,36,fn,info)
-    if on or over then box(cx-w/2,cy-18,w,36,on and "244535" or "36404B",8) end
+    if on or over then box(cx-w/2,cy-18,w,36,on and "303B23" or "35373D",16) end
     label(cx,cy,str,18,(on or over) and green or white,5)
 end
 local function toggle(which)
@@ -647,7 +658,7 @@ local function update()
         if drag=="seek" then seek_target=ratio()*dur end
         local progress=clamp((seek_target or pos)/max(.001,dur),0,1)
         local cached=clamp((pos+buffer)/max(.001,dur),0,1)
-        box(18,15,W-36,54,bg,14,40)
+        scrim(true,116)
         box(39,33,4,19,green,2)
         label(57,42,clean(data.title or "原画播放",floor((W-520)/21)),21)
         button(W-398,42,76,"章节",open_chapters,menu=="章节")
@@ -657,7 +668,7 @@ local function update()
         else label(W-190,42,"原画直放",16,green,6) end
         button(W-141,42,68,"信息",function() toggle("信息") end,menu=="信息")
         button(W-66,42,74,"结束",function() mp.commandv("stop") end,false,"结束播放")
-        box(18,H-112,W-36,98,bg,17,19)
+        scrim(false,176)
         hit(18,H-112,W-36,98,function() end)
         local over=hit(x0-3,sy-14,x1-x0+6,27,"seek")
         local knob=x0+(x1-x0)*progress
@@ -665,7 +676,8 @@ local function update()
         box(x0,sy-thick/2,x1-x0,thick,"3B464F",4)
         box(x0,sy-thick/2,(x1-x0)*cached,thick,"73818E",4)
         box(x0,sy-thick/2,knob-x0,thick,green,4)
-        box(knob-7,sy-7,14,14,white,7)
+        box(knob-11,sy-11,22,22,green,11,186)
+        box(knob-6,sy-6,12,12,green,6)
         if over or drag=="seek" then
             local cx=clamp(mx,x0+35,x1-35)
             box(cx-47,sy-65,94,35,bg,8)

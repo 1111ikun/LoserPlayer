@@ -160,8 +160,7 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
         retry=""
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(14.dp)){
-        Brand()
-        Hint(deviceName+"   ·   当前版本 "+BuildConfig.VERSION_NAME)
+        Identity(deviceName+"   ·   当前版本 "+BuildConfig.VERSION_NAME)
         Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             if(note.isNotBlank())Text(note,color=Lime,fontWeight=FontWeight.Bold,fontSize=18.sp)
             Notice(error)

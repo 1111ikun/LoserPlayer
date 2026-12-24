@@ -212,32 +212,47 @@ impl Player {
     // Only manipulate mpv's own HWND. Fall back to normal teardown on
     // backends without window-id, foreign handles or a destroyed window.
     #[cfg(windows)]
-    pub fn visible(&self, show: bool) -> bool {
+    pub fn sync_frame(&self) {
+        if let Some(hwnd) = self.root_window() {
+            crate::frame::apply(hwnd)
+        }
+    }
+    #[cfg(windows)]
+    fn root_window(&self) -> Option<isize> {
         #[link(name = "user32")]
         extern "system" {
             fn GetAncestor(hwnd: isize, flags: u32) -> isize;
-            fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
             fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        }
+        let id = self.property("window-id");
+        let raw = id
+            .parse::<isize>()
+            .or_else(|_| isize::from_str_radix(id.trim_start_matches("0x"), 16))
+            .ok()?;
+        let mut pid = 0;
+        unsafe {
+            let hwnd = GetAncestor(raw, 2);
+            (hwnd != 0
+                && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid == std::process::id())
+            .then_some(hwnd)
+        }
+    }
+    #[cfg(windows)]
+    pub fn visible(&self, show: bool) -> bool {
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
             fn SetForegroundWindow(hwnd: isize) -> i32;
             fn IsWindowVisible(hwnd: isize) -> i32;
         }
-        let id = self.property("window-id");
-        let Ok(hwnd) = id
-            .parse::<isize>()
-            .or_else(|_| isize::from_str_radix(id.trim_start_matches("0x"), 16))
-        else {
+        let Some(hwnd) = self.root_window() else {
             return false;
         };
-        let mut pid = 0;
+        if show {
+            crate::frame::apply(hwnd);
+        }
         unsafe {
-            // GPU backends may expose the render child. Only its root owns a taskbar window.
-            let hwnd = GetAncestor(hwnd, 2);
-            if hwnd == 0
-                || GetWindowThreadProcessId(hwnd, &mut pid) == 0
-                || pid != std::process::id()
-            {
-                return false;
-            }
             if !show && IsWindowVisible(hwnd) == 0 {
                 return true;
             }

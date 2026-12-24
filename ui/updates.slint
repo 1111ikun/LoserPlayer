@@ -1,4 +1,4 @@
-import { Label, Action, Field, Round } from "common.slint";
+import { Look, Label, Action, Field, Round } from "common.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
 export global UpdateUI {
@@ -28,18 +28,18 @@ export component TransferPicker inherits Rectangle {
     background:#03070bb8;
     TouchArea {}
     Rectangle {
-        width:546px;height:494px;background:#182029;border-width:1px;border-color:#34414c;border-radius:16px;
-        Label{x:26px;y:18px;width:425px;height:38px;color:#f4f8f7;font-size:21px;font-weight:700;
+        width:546px;height:494px;background:Look.panel;border-width:1px;border-color:Look.edge;border-radius:16px;
+        Label{x:26px;y:18px;width:425px;height:38px;color:Look.text;font-size:21px;font-weight:700;
             text:TransferUI.problem==""?"选择本次更新线路":"更换线路重试";}
         Round{x:486px;y:20px;icon:@image-url("close.svg");hit=>{TransferUI.choose(-1);}}
-        Label{x:26px;y:59px;width:494px;height:51px;wrap:word-wrap;color:TransferUI.problem==""?#a4b6c6:#ffc29e;
+        Label{x:26px;y:59px;width:494px;height:51px;wrap:word-wrap;color:TransferUI.problem==""?Look.muted:Look.warning;
             text:TransferUI.problem==""?"只用于本次更新，不改变页面、播放和系统代理。":TransferUI.problem;}
         Field{x:26px;y:116px;width:494px;height:39px;value<=>TransferUI.query;placeholder:TransferUI.player?"搜索线路、加速域名或节点":"搜索节点或订阅名称";edited=>{TransferUI.filter();}}
         ListView{y:167px;x:26px;width:494px;height:239px;horizontal-scrollbar-policy:always-off;
             for title[i] in TransferUI.options: Rectangle{
-                height:46px;width:100%;border-radius:7px;background:tap.has-hover?#2d473a:#202c36;
-                Label{x:15px;width:parent.width - 100px;text:title;color:#eef8f6;}
-                Label{x:parent.width - 78px;width:68px;text:TransferUI.problem==""?"选择  ›":"重试  ›";color:#a6ed9c;}
+                height:46px;width:100%;border-radius:7px;background:tap.has-hover?Look.selected:Look.button;
+                Label{x:15px;width:parent.width - 100px;text:title;color:Look.text;}
+                Label{x:parent.width - 78px;width:68px;text:TransferUI.problem==""?"选择  ›":"重试  ›";color:Look.accent;}
                 tap:=TouchArea{mouse-cursor:pointer;clicked=>{TransferUI.choose(i);}}
             }
         }
@@ -55,25 +55,25 @@ export component UpdateDialog inherits Rectangle {
     background:#05090ed6;
     TouchArea{}
     Rectangle {
-        width:614px;height:root.show-notes ? 432px : 330px;background:#161e25;border-radius:18px;border-width:1px;border-color:#35434e;
-        Image{x:28px;y:30px;width:28px;height:28px;source:@image-url("update.svg");colorize:#a8ed95;}
-        Label{x:70px;y:23px;width:300px;height:42px;text:"播放器更新";color:#f1f7f8;font-size:23px;font-weight:700;}
+        width:614px;height:root.show-notes ? 432px : 330px;background:Look.panel;border-radius:18px;border-width:1px;border-color:Look.edge;
+        Image{x:28px;y:30px;width:28px;height:28px;source:@image-url("update.svg");colorize:Look.accent;}
+        Label{x:70px;y:23px;width:300px;height:42px;text:"播放器更新";color:Look.text;font-size:23px;font-weight:700;}
         Round{x:552px;y:25px;enabled:UpdateUI.step!="install";icon:@image-url("close.svg");hit=>{UpdateUI.action("close");}}
         Label{x:29px;y:75px;height:24px;width:258px;text:"Windows x64   ·   当前版本 "+UpdateUI.current;}
-        Rectangle{x:288px;y:67px;width:296px;height:39px;border-radius:8px;background:pick.has-hover?#32443a:#22302e;
-            Label{x:14px;width:parent.width - 41px;text:"线路   ·   "+UpdateUI.label;color:#b0ecad;}
-            Label{x:parent.width - 22px;width:20px;text:"›";font-size:20px;color:#b0ecad;}
+        Rectangle{x:288px;y:67px;width:296px;height:39px;border-radius:8px;background:pick.has-hover?Look.selected:Look.button;
+            Label{x:14px;width:parent.width - 41px;text:"线路   ·   "+UpdateUI.label;color:Look.accent;}
+            Label{x:parent.width - 22px;width:20px;text:"›";font-size:20px;color:Look.accent;}
             pick:=TouchArea{enabled:!root.busy;mouse-cursor:pointer;clicked=>{UpdateUI.action("route");}}
         }
-        Rectangle{x:28px;y:126px;width:558px;height:parent.height - 258px;background:#10171e;border-radius:11px;
-            Label{x:19px;y:9px;width:520px;height:53px;text:UpdateUI.status;wrap:word-wrap;font-weight:600;font-size:16px;color:UpdateUI.failed?#ffb995:#c4f4b9;}
+        Rectangle{x:28px;y:126px;width:558px;height:parent.height - 258px;background:Look.inset;border-radius:11px;
+            Label{x:19px;y:9px;width:520px;height:53px;text:UpdateUI.status;wrap:word-wrap;font-weight:600;font-size:16px;color:UpdateUI.failed?Look.warning:Look.accent;}
             if root.show-notes: ScrollView{x:19px;y:63px;width:521px;height:95px;horizontal-scrollbar-policy:always-off;
                 content-width:self.visible-width;content-height:max(self.visible-height,notes.preferred-height);
-                notes:=Text{width:488px;height:self.preferred-height;text:UpdateUI.notes;wrap:word-wrap;font-size:14px;color:#abbaca;line-height-factor:1.28;}
+                notes:=Text{width:488px;height:self.preferred-height;text:UpdateUI.notes;wrap:word-wrap;font-size:14px;color:Look.muted;line-height-factor:1.28;}
             }
         }
-        if UpdateUI.step=="download": Rectangle{x:29px;y:parent.height - 110px;width:385px;height:7px;border-radius:4px;background:#33414a;
-            Rectangle{x:0;width:parent.width*UpdateUI.progress;border-radius:4px;background:#a0e88b;}
+        if UpdateUI.step=="download": Rectangle{x:29px;y:parent.height - 110px;width:385px;height:7px;border-radius:4px;background:Look.edge;
+            Rectangle{x:0;width:parent.width*UpdateUI.progress;border-radius:4px;background:Look.accent;}
         }
         Label{x:29px;y:parent.height - 126px;width:556px;height:40px;horizontal-alignment:UpdateUI.step=="download"?right:left;
             text:UpdateUI.step=="download"?UpdateUI.size:"更新后将保留账号、设置和视频缓存。";}

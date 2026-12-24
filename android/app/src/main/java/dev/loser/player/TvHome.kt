@@ -55,6 +55,8 @@ private class TvPrefetch:LazyListPrefetchStrategy {
 // Focus only changes the frame. Keep artwork, text measurement and the other
 // cards out of the recomposition path on each D-pad movement.
 @Composable internal fun Modifier.tvCard(item:Json,click:()->Unit):Modifier {
+    val frame=TextInk
+    val fill=Selection
     var focused by remember(item){mutableStateOf(false)}
     val scope=rememberCoroutineScope()
     val warm=remember(item){mutableStateOf<Job?>(null)}
@@ -68,11 +70,11 @@ private class TvPrefetch:LazyListPrefetchStrategy {
             }
         }
     }.drawWithContent{
-        if(focused)drawRoundRect(Color(0xff344b3d),cornerRadius=CornerRadius(14.dp.toPx()))
+        if(focused)drawRoundRect(fill,cornerRadius=CornerRadius(14.dp.toPx()))
         drawContent()
         if(focused){
             val inset=1.dp.toPx()
-            drawRoundRect(Lime,Offset(inset,inset),Size(size.width-2*inset,size.height-2*inset),
+            drawRoundRect(frame,Offset(inset,inset),Size(size.width-2*inset,size.height-2*inset),
                 CornerRadius(13.dp.toPx()),Stroke(2*inset))
         }
     }.clickable(interactionSource=null,indication=null,onClick=click)
@@ -100,6 +102,7 @@ internal fun tvThumbnail(art:Bitmap,density:Float):Bitmap {
 
 
 @Composable internal fun TvPoster(req:Api.ArtRequest?,name:String,modifier:Modifier,corner:Dp=0.dp){
+    val placeholder=Panel
     val initial=remember(req){req?.let{Api.cached(it)}}
     val image=remember(req){mutableStateOf(initial)}
     if(req!=null && initial==null)LaunchedEffect(req){
@@ -123,7 +126,7 @@ internal fun tvThumbnail(art:Bitmap,density:Float):Bitmap {
         }
         onDrawBehind{
             if(prepared)drawContext.canvas.nativeCanvas.drawBitmap(art,null,bounds,null)
-            else if(brush==null)drawRoundRect(Panel,cornerRadius=CornerRadius(radius))
+            else if(brush==null)drawRoundRect(placeholder,cornerRadius=CornerRadius(radius))
             else drawContext.canvas.nativeCanvas.drawRoundRect(0f,0f,size.width,size.height,radius,radius,brush)
         }
     })
@@ -171,11 +174,16 @@ private class TvSection(library:Json){
     var items by mutableStateOf<List<Json>?>(null)
 }
 
-@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,retry:()->Unit){
+@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,overlay:(Boolean)->Unit,retry:()->Unit){
     val sections=remember(libs.map{it.s("Id") to it.s("Name")}){libs.distinctBy{it.s("Id")}.take(14).map{TvSection(it)}}
     val state=rememberLazyListState(prefetchStrategy=remember{TvPrefetch()})
-    val banners=remember(latest){latest.take(6)}
-    val cards=((LocalConfiguration.current.screenWidthDp-56)/151+1).coerceIn(3,10)
+    val banners=remember(latest){latest.take(5)}
+    val onOverlay by rememberUpdatedState(overlay)
+    LaunchedEffect(state,banners.isNotEmpty(),error){
+        snapshotFlow{banners.isNotEmpty() && error.isEmpty() && state.firstVisibleItemIndex==0 && state.firstVisibleItemScrollOffset<35}
+            .collect{onOverlay(it)}
+    }
+    val cards=((LocalConfiguration.current.screenWidthDp-72)/151+1).coerceIn(3,10)
     val first=(if(resumeError.isNotEmpty())1 else 0)+(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
         (if(latest.isEmpty())0 else 1)+(if(libs.isEmpty())0 else 1)+
         (if(error.isEmpty())0 else 1)+(if(loading && latest.isEmpty())1 else 0)
@@ -219,10 +227,10 @@ private class TvSection(library:Json){
             }
         }
     }
-    LazyColumn(Modifier.fillMaxSize(),state=state,verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(bottom=22.dp)){
+    LazyColumn(Modifier.fillMaxSize(),state=state,verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(top=if(banners.isEmpty() || error.isNotEmpty())68.dp else 0.dp,bottom=90.dp)){
         if(loading && latest.isEmpty())item("loading","loading"){Box(Modifier.padding(Inset)){androidx.compose.material3.CircularProgressIndicator()}}
         if(error.isNotEmpty())item("error","error"){Column(Modifier.padding(horizontal=Inset)){Notice(error);Pill("重试"){r.refresh++}}}
-        if(banners.isNotEmpty())item("hero","hero"){HomeBanner(r,banners,resumeError.isNotEmpty())}
+        if(banners.isNotEmpty())item("hero","hero"){HomeBanner(r,banners,resumeError.isNotEmpty(),state)}
         if(resumeError.isNotEmpty())item("resumeError","error"){ResumeError(resumeError,retry,if(resume.isEmpty())Modifier.focusRequester(r.resumeFirst) else Modifier)}
         if(resume.isNotEmpty())item("resume","resume"){Shelf(r,"继续观看",resume,true)}
         if(latest.isNotEmpty())item("latest","shelf"){Shelf(r,"最近添加",latest)}

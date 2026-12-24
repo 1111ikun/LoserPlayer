@@ -7,6 +7,12 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
@@ -14,13 +20,31 @@ import androidx.compose.ui.unit.*
 import java.io.File
 import kotlinx.coroutines.*
 
+@Composable internal fun Identity(subtitle:String){
+    Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Selection,Panel)),Shape)
+        .padding(19.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+        Brand()
+        Text(subtitle,color=Gray,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+    }
+}
+
 @Composable internal fun SettingsIndex(r:Router,signOut:()->Unit){
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(13.dp)){
-        Brand()
-        Hint(Api.server)
+        Identity(Api.server)
+        AppearancePicker()
         for ((kind,title) in listOf("history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
-            Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network")Api.server else ""))}.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                Text(title);Text("›",color=Lime)
+            Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network")Api.server else ""))}.padding(horizontal=17.dp,vertical=15.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                Icon(when(kind){
+                    "history"->Icons.AutoMirrored.Filled.List
+                    "settings"->Icons.Default.PlayArrow
+                    "network"->Icons.Default.Settings
+                    "accounts"->Icons.Default.Person
+                    "backup"->Icons.Default.Lock
+                    else->Icons.Default.Refresh
+                },null,Modifier.size(21.dp),tint=Gray)
+                Text(title,Modifier.weight(1f),fontWeight=FontWeight.Medium)
+                Text("›",color=Gray,fontSize=18.sp)
             }
         }
         Pill("退出登录",click=signOut)
@@ -105,6 +129,7 @@ import kotlinx.coroutines.*
     }
     Column(Modifier.fillMaxSize().padding(horizontal=Inset)){
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){
+            AppearancePicker()
             Heading("播放内核")
             Strip{listOf("mpv" to "兼容 mpv","auto" to "自动","exo" to "系统 Exo").forEach{(id,title)->Pill(title,core==id){core=id}}}
             Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")

@@ -72,13 +72,15 @@ internal fun Json.tracksOf(kind:String)=list("MediaStreams").filter{
     it.s("Type").equals(kind,true) && it.optInt("Index",-1)>=0
 }.distinctBy{it.n("Index")}
 
-@Composable private fun ChoiceLine(name:String,value:String,action:(()->Unit)?){
-    val m=if(action==null)Modifier else Modifier.action(color=Color.Transparent,run=action)
-    Row(Modifier.fillMaxWidth().then(m).heightIn(min=46.dp).padding(horizontal=13.dp,vertical=7.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-        Text(name,color=Gray,fontSize=13.sp)
-        Text(value,Modifier.weight(1f),fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-        if(action!=null)Text("›",fontSize=21.sp,color=Lime)
+@Composable private fun RowScope.Choice(name:String,value:String,action:(()->Unit)?){
+    val control=if(action==null)Modifier.background(Panel,Shape) else Modifier.action(run=action)
+    Column(Modifier.weight(1f).then(control).heightIn(min=66.dp).padding(horizontal=11.dp,vertical=9.dp),
+        verticalArrangement=Arrangement.spacedBy(3.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+            Text(name,color=Gray,fontSize=12.sp)
+            if(action!=null)Text("⌄",fontSize=14.sp,color=Gray)
+        }
+        Text(value,fontSize=13.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
 
@@ -172,13 +174,15 @@ internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=it
                 if(resume>0L)Pill("从头播放"){play(0)}
                 extra()
             }
-            if(src!=null)Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(3.dp)){
-                ChoiceLine("版本",src.s("Name").ifBlank{"原画"},if(sources.size>1){{dialog="版本"}}else null)
-                Text(selected.specs(ticks),Modifier.padding(start=13.dp,end=11.dp,bottom=10.dp),fontSize=12.sp,lineHeight=18.sp,color=Lime)
-                HorizontalDivider(color=Gray.copy(alpha=.13f))
-                ChoiceLine("音轨",label(audioList,audio,"DefaultAudioStreamIndex"),if(audioList.isNotEmpty()){{dialog="音轨"}}else null)
-                ChoiceLine("字幕",label(subList,subtitle,"DefaultSubtitleStreamIndex")){dialog="字幕"}
-                if(meta.isNotEmpty())Text(meta,Modifier.clickable{attempt++}.padding(13.dp),fontSize=13.sp,color=Gray)
+            if(src!=null){
+                Row(Modifier.widthIn(max=740.dp).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Choice("版本",src.s("Name").ifBlank{"原画"}){dialog="版本"}
+                    Choice("音轨",label(audioList,audio,"DefaultAudioStreamIndex"),if(audioList.isNotEmpty()){{dialog="音轨"}}else null)
+                    Choice("字幕",label(subList,subtitle,"DefaultSubtitleStreamIndex")){dialog="字幕"}
+                }
+                val specs=selected.specs(ticks)
+                if(specs.isNotBlank())Text(specs,fontSize=12.sp,lineHeight=18.sp,color=Gray)
+                if(meta.isNotEmpty())Text(meta,Modifier.action{attempt++}.padding(13.dp),fontSize=13.sp,color=Gray)
             }
         }
         if(dialog.isNotBlank()){
@@ -188,7 +192,7 @@ internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=it
             AlertDialog(onDismissRequest={dialog=""},title={Heading("选择"+dialog)},confirmButton={Pill("收起"){dialog=""}},text={
                 @Composable fun option(text:String,checked:Boolean,run:()->Unit){
                     Text(text,Modifier.fillMaxWidth().action(checked,run=run).padding(14.dp),
-                        fontSize=14.sp,lineHeight=21.sp,color=if(checked)Lime else Color.White)
+                        fontSize=14.sp,lineHeight=21.sp,color=if(checked)Lime else TextInk)
                 }
                 LazyColumn(Modifier.heightIn(max=390.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                     if(dialog=="版本"){

@@ -20,6 +20,8 @@ fn dv_profile(track: &Value) -> u8 {
 
 #[derive(Clone)]
 pub enum Control {
+    #[cfg(windows)]
+    Frame,
     Toggle,
     Jump(i32),
     Stop,
@@ -275,6 +277,21 @@ pub fn run(
     let p = player.as_mut().ok_or("播放器初始化失败")?;
     p.attach(key, size)?;
     if !headless {
+        #[cfg(windows)]
+        p.sync_frame();
+        // Keep the native title useful in Alt+Tab even when mpv is reused.
+        let name = args["title"]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let caption = if name.is_empty() {
+            "Loser Player".to_owned()
+        } else {
+            format!("Loser Player · {name}")
+        };
+        let _ = p.command(&["set", "title", &caption]);
         let _ = p.command(&["script-message", "lp-reset"]);
         let _ = p.command(&["set", "pause", "no"]);
         let _ = p.command(&["set", "sub-visibility", "yes"]);
@@ -441,6 +458,11 @@ pub fn run(
         }
         for ctl in pending.take().into_iter().chain(controls.try_iter()) {
             let result = match ctl {
+                #[cfg(windows)]
+                Control::Frame => {
+                    p.sync_frame();
+                    Ok(())
+                }
                 Control::Stop => break 'player,
                 Control::Toggle => p.command(&["cycle", "pause"]),
                 Control::Jump(delta) => p.command(&["seek", &delta.to_string(), "relative+exact"]),
@@ -504,6 +526,10 @@ pub fn run(
                 break;
             }
             Signal::Loaded => {
+                #[cfg(windows)]
+                if !headless {
+                    p.sync_frame();
+                }
                 if let Ok(n) = p
                     .property("current-tracks/video/dolby-vision-profile")
                     .parse::<u8>()

@@ -3,7 +3,7 @@ package dev.loser.player
 import java.util.Locale
 import kotlin.math.abs
 
-internal data class Chapter(val at:Long,val name:String,val type:String="Chapter",val end:Long=0) {
+internal data class Chapter(val at:Long,val name:String,val type:String="Chapter",val end:Long=0,val tag:String="",val imageIndex:Int=-1) {
     val marker get()=type.lowercase(Locale.ROOT).replace("_","").replace("-","").replace(" ","")
     val label get()=when(marker){
         "introstart"->"片头开始"
@@ -27,9 +27,12 @@ internal data class Chapter(val at:Long,val name:String,val type:String="Chapter
         }
     }
 }
-internal fun Json.chapters()=list("Chapters").filter{it.has("StartPositionTicks") && it.n("StartPositionTicks")>=0}.map {
+internal fun Json.chapters()=list("Chapters").mapIndexedNotNull { i,it->
+    if(!it.has("StartPositionTicks") || it.n("StartPositionTicks")<0)return@mapIndexedNotNull null
+    val tag=it.s("ImageTag")
     Chapter(it.n("StartPositionTicks")/10000,sequenceOf("Name","Title","DisplayTitle").map{key->it.s(key).trim()}
-        .firstOrNull{value->value.isNotEmpty() && !numbered.matches(value) && !value.equals(it.s("MarkerType"),true)}.orEmpty(),it.s("MarkerType"),it.n("EndPositionTicks")/10000)
+        .firstOrNull{value->value.isNotEmpty() && !numbered.matches(value) && !value.equals(it.s("MarkerType"),true)}.orEmpty(),it.s("MarkerType"),it.n("EndPositionTicks")/10000,
+        tag,if(tag.isEmpty())-1 else it.optInt("ChapterIndex",i))
 }
 
 internal data class Window(val start:Long,val end:Long,val explicit:Boolean) {
@@ -92,7 +95,8 @@ internal fun timeline(server:List<Chapter>,file:List<Chapter>,d:Long,head:Long,t
         else {
             val best=if(rank(r)>rank(prev))r else prev
             val other=if(best===r)prev else r
-            points[points.lastIndex]=best.copy(name=best.title.ifBlank{other.title})
+            val art=if(best.tag.isNotBlank())best else other
+            points[points.lastIndex]=best.copy(name=best.title.ifBlank{other.title},tag=art.tag,imageIndex=art.imageIndex)
         }
     }
     if(d<=0)return Timeline(points,null,null)

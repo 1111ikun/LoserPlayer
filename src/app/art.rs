@@ -1,5 +1,5 @@
 use super::*;
-use slint::{Rgb8Pixel, SharedPixelBuffer};
+use slint::{Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Condvar, Mutex, OnceLock},
@@ -7,7 +7,18 @@ use std::{
 };
 
 type Job = Box<dyn FnOnce() + Send>;
-type Pixels = SharedPixelBuffer<Rgb8Pixel>;
+enum Pixels {
+    Photo(SharedPixelBuffer<Rgb8Pixel>),
+    Logo(SharedPixelBuffer<Rgba8Pixel>),
+}
+impl Pixels {
+    fn into_image(self) -> Image {
+        match self {
+            Self::Photo(rgb) => Image::from_rgb8(rgb),
+            Self::Logo(rgba) => Image::from_rgba8(rgba),
+        }
+    }
+}
 type Paint = Box<dyn FnOnce(&WindowUI) + Send>;
 type Lanes = [VecDeque<Job>; 4];
 
@@ -91,7 +102,7 @@ impl Decoded {
     }
     fn put(&mut self, key: String, image: Image) {
         let size = image.size();
-        let bytes = (size.width * size.height * 3) as usize;
+        let bytes = (size.width * size.height * 4) as usize;
         if let Some((_, old, _)) = self.items.insert(key, (image, bytes, Instant::now())) {
             self.bytes -= old;
         }
@@ -112,6 +123,19 @@ impl Decoded {
 
 fn sources(it: &Value, mode: i32) -> Vec<Value> {
     let id = text(it, "Id");
+    if mode == 5 {
+        let tag = text(&it["ImageTags"], "Logo");
+        let (id, tag) = if tag.is_empty() {
+            (text(it, "ParentLogoItemId"), text(it, "ParentLogoImageTag"))
+        } else {
+            (id, tag)
+        };
+        return if id.is_empty() || tag.is_empty() {
+            vec![]
+        } else {
+            vec![json!({"id":id,"kind":"Logo","text":tag,"offset":5})]
+        };
+    }
     let series = text(it, "SeriesId");
     let parent = text(it, "ParentBackdropItemId");
     let parent_thumb = text(it, "ParentThumbItemId");
@@ -170,6 +194,19 @@ fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
     if img.width() < 8 || img.height() < 8 {
         return None;
     }
+    if mode == 5 {
+        let logo = if img.width() > 800 || img.height() > 420 {
+            img.resize(800, 420, image::imageops::FilterType::CatmullRom)
+        } else {
+            img
+        }
+        .into_rgba8();
+        return Some(Pixels::Logo(SharedPixelBuffer::clone_from_slice(
+            logo.as_raw(),
+            logo.width(),
+            logo.height(),
+        )));
+    }
     let (width, height) = match mode {
         4 => (256, 384),
         2 => (2048, 1280),
@@ -183,11 +220,11 @@ fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
     } else {
         img.into_rgb8()
     };
-    Some(SharedPixelBuffer::clone_from_slice(
+    Some(Pixels::Photo(SharedPixelBuffer::clone_from_slice(
         rgb.as_raw(),
         rgb.width(),
         rgb.height(),
-    ))
+    )))
 }
 
 pub(super) fn request(
@@ -227,7 +264,7 @@ pub(super) fn request(
                         if !check() || state(|s| s.login) != login {
                             return;
                         }
-                        let img = pixels.map(Image::from_rgb8);
+                        let img = pixels.map(Pixels::into_image);
                         if let Some(ref img) = img {
                             state(|s| s.decoded.put(key, img.clone()));
                         }
@@ -302,7 +339,29 @@ pub(super) fn posters(w: &WindowUI, rows: &[Value], mode: i32) {
 // promote any image immediately, including while its neighbors are pending.
 pub(super) fn prepare_slides(ui: &WindowUI) {
     slide(ui, ui.get_slide());
-    let (epoch, n) = state(|s| (s.banners.clone(), s.rows.len().min(10)));
+    let previews = state(|s| s.rows.iter().take(5).cloned().collect::<Vec<_>>());
+    let epoch = state(|s| s.epoch.clone());
+    let generation = epoch.load(Ordering::Relaxed);
+    ui.set_thumbs(Rc::new(VecModel::from(vec![Image::default(); previews.len()])).into());
+    for (i, it) in previews.iter().enumerate() {
+        let guard = epoch.clone();
+        let id = text(it, "Id");
+        request(
+            ui,
+            it,
+            1,
+            2,
+            move || guard.load(Ordering::Relaxed) == generation,
+            move |ui, img| {
+                if let Some(img) =
+                    img.filter(|_| state(|s| s.rows.get(i).is_some_and(|r| r["Id"] == id)))
+                {
+                    ui.get_thumbs().set_row_data(i, img);
+                }
+            },
+        )
+    }
+    let (epoch, n) = state(|s| (s.banners.clone(), s.rows.len().min(5)));
     let ticket = epoch.fetch_add(1, Ordering::Relaxed) + 1;
     if n == 0 {
         state(|s| s.slide.fetch_add(1, Ordering::Relaxed));
@@ -345,7 +404,7 @@ fn prefetch(ui: &WindowUI, epoch: Arc<AtomicUsize>, ticket: usize, mut indices: 
         ui,
         &it,
         2,
-        if (ui.get_slide() - i as i32).abs() == 1 || i == 9 {
+        if (ui.get_slide() - i as i32).abs() == 1 || i == 4 {
             1
         } else {
             2
@@ -373,6 +432,10 @@ pub(super) fn slide(w: &WindowUI, index: i32) {
     };
     // Index, text and click target are committed before starting any I/O.
     w.set_slide(index);
+    w.set_title_art(Image::default());
+    request(w, &item, 5, 1, valid.clone(), |ui, img| {
+        ui.set_title_art(img.unwrap_or_default())
+    });
     // A history tile may already contain the same backdrop at 704px.
     // Show it while waiting for the large asset on a cold manual selection.
     let key = sources(&item, 2).into_iter().next();
@@ -419,4 +482,36 @@ fn display(ui: &WindowUI, image: Image) {
     }
     ui.set_swap(swap);
     ui.set_hero_ready(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_declared_logos_are_fetched() {
+        let mut row = json!({"Type":"Episode","Id":"episode","ParentLogoItemId":"series"});
+        assert!(sources(&row, 5).is_empty());
+        row["ParentLogoImageTag"] = json!("parent");
+        assert_eq!(sources(&row, 5)[0]["id"], "series");
+        row["ImageTags"] = json!({"Logo":"own"});
+        assert_eq!(
+            sources(&row, 5),
+            vec![json!({"kind":"Logo","id":"episode","text":"own","offset":5})]
+        );
+    }
+
+    #[test]
+    fn logos_preserve_alpha_without_inflating_photos() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(11, 10)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data = png.into_inner();
+        assert!(matches!(decode(data.clone(), 0), Some(Pixels::Photo(_))));
+        let Some(Pixels::Logo(buf)) = decode(data, 5) else {
+            panic!("not a transparent logo")
+        };
+        assert_eq!(buf.as_bytes()[3], 0);
+    }
 }

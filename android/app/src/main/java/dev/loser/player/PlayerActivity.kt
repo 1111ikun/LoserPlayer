@@ -168,7 +168,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         aspect=AspectRatioFrameLayout(this).apply{addView(view,FrameLayout.LayoutParams(-1,-1))}
         caption=SubtitleView(this)
         val layer=FrameLayout(this).apply{addView(aspect,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));addView(caption,FrameLayout.LayoutParams(-1,-1))}
-        setContent {Theme{ Screen(layer) }}
+        setContent {Theme(playback=true){ Screen(layer) }}
         val extras=savedInstanceState?:intent.extras
         fun choice(name:String)=extras?.takeIf{it.containsKey(name)}?.getInt(name)
         load(savedInstanceState?.getString("item")?:intent.getStringExtra("id").orEmpty(),
@@ -755,7 +755,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     if(detail.s("Type")=="Episode")Pill("选集"){menu="选集"}
                     Pill("信息"){menu="信息"}
                 }
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xe7081016),Bg))).safeDrawingPadding().padding(horizontal=Inset,vertical=9.dp)){
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xd9090a0e),Bg))).safeDrawingPadding().padding(horizontal=Inset,vertical=9.dp)){
                     if(length>0)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                         Text(duration(sliding?.let{(it*length).toLong()}?:position),fontSize=13.sp)
                         Slider(value=sliding?:(position.toFloat()/length.coerceAtLeast(1)).coerceIn(0f,1f),onValueChange={controls();sliding=it},
@@ -799,8 +799,14 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     if(hasNext)Lead("播放下一集",target(3)){advance()}
                 }
             }
-            if(menu.isNotEmpty() && error.isEmpty())Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(max=if(tv)410.dp else 356.dp).fillMaxWidth()
-                .background(Bg.copy(alpha=.96f)).safeDrawingPadding().padding(horizontal=20.dp,vertical=10.dp)){
+            if(tv && menu=="章节" && error.isEmpty()){
+                Box(Modifier.align(Alignment.BottomCenter)){
+                    ChapterStrip(media,detail,timeline.points,position,length,{seek(it)}){menu="";controls()}
+                }
+            }else if(menu.isNotEmpty() && error.isEmpty())Box(Modifier.align(Alignment.CenterEnd)
+                .padding(if(pad || tv)22.dp else 6.dp).fillMaxHeight().widthIn(max=if(tv)410.dp else 348.dp).fillMaxWidth()
+                .background(Bg.copy(alpha=.92f),Shape).border(1.dp,Color.White.copy(.13f),Shape)
+                .safeDrawingPadding().padding(horizontal=16.dp,vertical=10.dp)){
                 PanelContent()
             }
             if(note.isNotEmpty() && error.isEmpty())Box(Modifier.align(Alignment.TopCenter).padding(top=68.dp).background(Panel,Shape).padding(10.dp)){Notice(note)}

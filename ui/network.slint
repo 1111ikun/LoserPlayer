@@ -1,5 +1,5 @@
 import { CheckBox, ListView, ComboBox } from "std-widgets.slint";
-import { Label, Action, Field, Round } from "common.slint";
+import { Look, Label, Action, Field, Round } from "common.slint";
 
 export struct ProxyLabel { id: string, name: string, group: string, protocol: string, health: string, usable: bool }
 export struct EdgeRow { ip: string, colo: string, delay: string, samples: string, payload: string, rate: string }
@@ -38,16 +38,16 @@ export global NetworkUI {
 component RouteBox inherits Rectangle {
     in property<bool> video;
     height:104px;
-    background:#212a32;
+    background:Look.button;
     border-radius:12px;
-    Label{x:20px;y:12px;height:26px;width:100px;font-size:16px;font-weight:700;color:#f1f6f8;text:root.video?"播放线路":"页面线路";}
+    Label{x:20px;y:12px;height:26px;width:100px;font-size:16px;font-weight:700;color:Look.text;text:root.video?"播放线路":"页面线路";}
     Label{x:110px;y:13px;height:24px;width:parent.width - 134px;text:root.video?"视频、分段、跳转和外挂字幕，默认跟随页面线路":"登录、媒体库、图片、播放信息和进度上报";}
     choice:=Rectangle {
         x:18px;y:46px;width:parent.width - 154px;height:42px;
-        background:choose.has-hover?#192823:#131b22;border-width:1px;border-color:choose.has-hover?#73c686:#394550;border-radius:8px;
+        background:choose.has-hover?Look.panel:Look.inset;border-width:1px;border-color:choose.has-hover?Look.accent:Look.edge;border-radius:8px;
         Label{x:14px;width:parent.width - 100px;property<string> pin:root.video?NetworkUI.video-ip:NetworkUI.page-ip;
-            text:(root.video?NetworkUI.video:NetworkUI.page)+(self.pin!=""?"    ·    CF  "+self.pin:"");color:#e4eef3;font-size:15px;}
-        Label{x:parent.width - 72px;width:65px;text:"选择   ›";color:#8cde97;font-weight:600;}
+            text:(root.video?NetworkUI.video:NetworkUI.page)+(self.pin!=""?"    ·    CF  "+self.pin:"");color:Look.text;font-size:15px;}
+        Label{x:parent.width - 72px;width:65px;text:"选择   ›";color:Look.accent;font-weight:600;}
         choose:=TouchArea {enabled:!NetworkUI.busy;mouse-cursor:pointer;clicked=>{NetworkUI.action("pick",root.video?1:0);}}
     }
     Action{x:parent.width - 122px;y:46px;width:104px;height:42px;label:"测试连接";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("probe",root.video?1:0);}}
@@ -58,11 +58,11 @@ component RoutesTab inherits Rectangle {
     RouteBox{y:116px;video:true;}
     CheckBox{x:0;y:229px;height:33px;checked<=>NetworkUI.same-entry;enabled:!NetworkUI.busy;text:"仅跨域时切换播放线路";}
     Label{x:215px;y:229px;height:33px;width:parent.width - 220px;text:NetworkUI.same-entry?"同域入口沿用页面线路，跳到独立播放域名后切换。":"即使域名、端口相同，视频也能单独指定代理。";}
-    Rectangle{y:272px;height:60px;border-radius:10px;background:#18312b;
-        Image{x:16px;y:19px;height:22px;width:22px;colorize:#80df9e;source:@image-url("network.svg");}
-        Label{x:52px;y:7px;height:23px;width:parent.width - 62px;color:#b4ecc8;font-weight:600;
+    Rectangle{y:272px;height:60px;border-radius:10px;background:Look.panel;
+        Image{x:16px;y:19px;height:22px;width:22px;colorize:Look.accent;source:@image-url("network.svg");}
+        Label{x:52px;y:7px;height:23px;width:parent.width - 62px;color:Look.accent;font-weight:600;
             text:"仅对这台服务器生效，不修改系统代理、DNS 或路由表。";}
-        Label{x:52px;y:30px;height:22px;width:parent.width - 62px;color:#98b8aa;
+        Label{x:52px;y:30px;height:22px;width:parent.width - 62px;color:Look.accent;
             text:NetworkUI.last-url!=""?"最近播放地址    "+NetworkUI.last-url:"可在“订阅与节点”添加自己的节点，或使用已运行的代理客户端。";}
     }
 }
@@ -77,20 +77,20 @@ component SourceTab inherits Rectangle {
         submit=>{NetworkUI.action("import",0);}}
     Action{x:parent.width - 102px;y:51px;width:102px;height:43px;label:NetworkUI.manual?"添加节点":"导入订阅";enabled:!NetworkUI.busy && NetworkUI.link!="";strong:true;tapped=>{NetworkUI.action("import",0);}}
     Label{x:0;y:102px;width:480px;height:36px;text:"订阅加密保存。更新失败时可选 CF 优选或已有节点重试。";}
-    Rectangle{x:parent.width - 298px;y:102px;width:298px;height:36px;border-radius:8px;background:pick.has-hover?#32443a:#22302e;
-        Label{x:13px;width:parent.width - 36px;text:"本次订阅线路  ·  "+NetworkUI.transfer;color:#b0ecad;}
-        Label{x:parent.width - 20px;width:20px;text:"›";font-size:20px;color:#b0ecad;}
+    Rectangle{x:parent.width - 298px;y:102px;width:298px;height:36px;border-radius:8px;background:pick.has-hover?Look.selected:Look.button;
+        Label{x:13px;width:parent.width - 36px;text:"本次订阅线路  ·  "+NetworkUI.transfer;color:Look.accent;}
+        Label{x:parent.width - 20px;width:20px;text:"›";font-size:20px;color:Look.accent;}
         pick:=TouchArea{enabled:!NetworkUI.busy;mouse-cursor:pointer;clicked=>{NetworkUI.action("transfer",0);}}
     }
-    Rectangle{y:144px;height:1px;background:#303a43;}
-    Label{y:159px;height:28px;color:#e0ecef;text:"已添加的订阅与节点";font-size:16px;font-weight:700;}
+    Rectangle{y:144px;height:1px;background:Look.edge;}
+    Label{y:159px;height:28px;color:Look.text;text:"已添加的订阅与节点";font-size:16px;font-weight:700;}
     if NetworkUI.sources.length>0: Rectangle{y:200px;height:46px;
         ComboBox{x:0;y:0;width:parent.width - 324px;height:42px;enabled:!NetworkUI.busy;model:NetworkUI.sources;current-index<=>NetworkUI.source-index;selected(v)=>{NetworkUI.action("source",self.current-index);}}
         Action{x:parent.width - 312px;width:98px;height:42px;label:"测试节点";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("test-nodes",0);}}
         Action{x:parent.width - 206px;width:98px;height:42px;label:"更新订阅";enabled:!NetworkUI.busy && NetworkUI.remote;tapped=>{NetworkUI.action("refresh",0);}}
         Action{x:parent.width - 98px;width:98px;height:42px;label:NetworkUI.confirm?"确认移除":"移除";active:NetworkUI.confirm;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("remove",0);}}
     }
-    if NetworkUI.sources.length==0: Rectangle {y:198px;height:63px;border-radius:10px;background:#202a32;
+    if NetworkUI.sources.length==0: Rectangle {y:198px;height:63px;border-radius:10px;background:Look.button;
         Label{horizontal-alignment:center;text:"尚未添加节点。添加后即可分别设置页面与播放线路。";}}
     Label{y:273px;height:55px;vertical-alignment:top;wrap:word-wrap;
         text:"支持 HTTP(S)、SOCKS5、SS / SSR、VMess、VLESS、Trojan、Hysteria / Hysteria2、TUIC、AnyTLS 和 Snell。请只使用可信来源，确认节点可用后再登录。";}
@@ -101,30 +101,30 @@ component EdgeTab inherits Rectangle {
     property<string> pin:video?NetworkUI.video-ip:NetworkUI.page-ip;
     Action{x:0;y:0;width:107px;height:39px;label:"页面域名";active:!root.video;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("target",0);}}
     Action{x:115px;y:0;width:107px;height:39px;label:"播放域名";active:root.video;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("target",1);}}
-    if !root.video: Label{x:238px;y:0;height:39px;width:parent.width - 368px;text:NetworkUI.origin;color:#d2dfe6;font-size:15px;}
+    if !root.video: Label{x:238px;y:0;height:39px;width:parent.width - 368px;text:NetworkUI.origin;color:Look.text;font-size:15px;}
     if root.video: Field{x:235px;y:0;height:39px;width:parent.width - 365px;placeholder:"播放地址（含协议和域名）";enabled:!NetworkUI.busy;value<=>NetworkUI.video-url;edited=>{NetworkUI.action("edit-host",0);}}
     Action{x:parent.width - 119px;y:0;width:119px;height:39px;label:"开始优选";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("edges",0);}}
     property<bool> direct: root.video ? (NetworkUI.video-id=="direct" || (NetworkUI.video-id=="" && NetworkUI.page-id=="")) : NetworkUI.page-id=="";
-    Label{x:0;y:49px;height:35px;width:root.pin==""?354px:249px;color:root.pin==""?#aabaca:#89dc9c;
+    Label{x:0;y:49px;height:35px;width:root.pin==""?354px:249px;color:root.pin==""?Look.muted:Look.accent;
         text:root.pin!=""?"已选    "+root.pin:root.direct?"直连测速    ·    仅 IPv4":"通过所选代理测速    ·    仅 IPv4";}
     if root.pin!="": Action{x:253px;y:51px;width:95px;height:31px;label:"清除优选";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("unpin",0);}}
     Field{x:365px;y:48px;width:parent.width - 365px;height:36px;enabled:!NetworkUI.busy;value<=>NetworkUI.test-file;
         placeholder:"可选填公开 HTTPS 文件，留空用 Cloudflare 测速";
         edited=>{NetworkUI.action("edit-test-file",0);}}
-    Rectangle{y:96px;height:34px;background:#222d36;border-radius:6px;
+    Rectangle{y:96px;height:34px;background:Look.button;border-radius:6px;
         for title[i] in ["边缘 IPv4","机房","延迟","握手","已下载","下载速度 ↓"]: Label{x:[14px,193px,267px,360px,438px,551px][i];width:112px;text:title;font-size:13px;}}
     if NetworkUI.edges.length==0: Rectangle{y:141px;height:151px;
-        Label{y:24px;height:42px;font-size:17px;color:#dde9ef;font-weight:600;horizontal-alignment:center;text:NetworkUI.busy?"正在优选 IPv4，实测结果会陆续出现":root.direct?"从 Cloudflare 官方网段动态抽取 256 个 IPv4 地址":"使用所选代理验证域名并逐个测试下载速度";}
+        Label{y:24px;height:42px;font-size:17px;color:Look.text;font-weight:600;horizontal-alignment:center;text:NetworkUI.busy?"正在优选 IPv4，实测结果会陆续出现":root.direct?"从 Cloudflare 官方网段动态抽取 256 个 IPv4 地址":"使用所选代理验证域名并逐个测试下载速度";}
         Label{y:68px;height:32px;horizontal-alignment:center;text:"仅显示有实际下载速度的 IP。选中后点击“保存线路”，只对目标域名和端口生效。";}}
     if NetworkUI.edges.length>0: ListView{y:130px;height:172px;
         for row[i] in NetworkUI.edges: Rectangle{
-            height:43px;width:100%;background:row.ip==root.pin?#203c2e:transparent;
-            Label{x:14px;width:176px;color:#ebf1f6;text:row.ip;}
+            height:43px;width:100%;background:row.ip==root.pin?Look.selected:transparent;
+            Label{x:14px;width:176px;color:Look.text;text:row.ip;}
             Label{x:193px;width:66px;text:row.colo;}
-            Label{x:267px;width:88px;text:row.delay;color:#86e097;}
+            Label{x:267px;width:88px;text:row.delay;color:Look.accent;}
             Label{x:360px;width:71px;text:row.samples;}
             Label{x:438px;width:109px;text:row.payload;}
-            Label{x:551px;width:129px;text:row.rate;color:i==0?#86e097:#d9e7f4;font-weight:600;}
+            Label{x:551px;width:129px;text:row.rate;color:i==0?Look.accent:Look.text;font-weight:600;}
             Action{x:parent.width - 91px;y:6px;width:82px;height:31px;enabled:!NetworkUI.busy;active:row.ip==root.pin;label:self.active?"已选中":"使用";tapped=>{NetworkUI.action("pin",i);}}
         }
     }
@@ -133,17 +133,17 @@ component EdgeTab inherits Rectangle {
 
 component NodePicker inherits Rectangle {
     Action{x:0;y:0;width:88px;height:40px;label:"‹  返回";tapped=>{NetworkUI.action("tab",0);}}
-    Label{x:108px;y:0;width:218px;height:40px;text:NetworkUI.video-mode?"选择播放线路":"选择页面线路";font-size:17px;color:#e2e9ef;font-weight:700;}
+    Label{x:108px;y:0;width:218px;height:40px;text:NetworkUI.video-mode?"选择播放线路":"选择页面线路";font-size:17px;color:Look.text;font-weight:700;}
     Field{x:parent.width - 370px;y:0;width:370px;height:40px;value<=>NetworkUI.search;placeholder:"搜索节点、协议或订阅名称";edited=>{NetworkUI.action("search",0);}}
     ListView{y:54px;height:326px;
         for node[i] in NetworkUI.nodes: Rectangle{
             property<bool> selected:node.id==(NetworkUI.video-mode?NetworkUI.video-id:NetworkUI.page-id);
-            height:50px;width:100%;background:self.selected?#213b2d:tap.has-hover?#23303b:#1d262e;border-radius:7px;
-            Label{x:16px;width:265px;text:node.name;color:#e4eef5;font-size:15px;}
+            height:50px;width:100%;background:self.selected?Look.selected:tap.has-hover?Look.button:Look.panel;border-radius:7px;
+            Label{x:16px;width:265px;text:node.name;color:Look.text;font-size:15px;}
             Label{x:286px;width:156px;text:node.group;}
-            Label{x:447px;width:100px;text:node.protocol;color:#99b0c9;}
-            Label{x:551px;width:106px;text:node.health;color:node.usable?#84e5bb:#ffb59c;}
-            Label{x:parent.width - 87px;width:77px;text:parent.selected?"当前线路":"选择   ›";color:#92dc96;}
+            Label{x:447px;width:100px;text:node.protocol;color:Look.muted;}
+            Label{x:551px;width:106px;text:node.health;color:node.usable?Look.accent:Look.warning;}
+            Label{x:parent.width - 87px;width:77px;text:parent.selected?"当前线路":"选择   ›";color:Look.accent;}
             tap:=TouchArea{mouse-cursor:pointer;clicked=>{NetworkUI.action("choose",i);}}
         }
     }
@@ -154,22 +154,22 @@ export component NetworkDialog inherits Rectangle {
     background:#05090ed6;
     TouchArea{}
     Rectangle {
-        width:844px;height:586px;border-radius:18px;background:#161e25;border-width:1px;border-color:#35434e;
-        Image{x:28px;y:25px;width:27px;height:27px;source:@image-url("network.svg");colorize:#89dfa0;}
-        Label{x:68px;y:16px;height:43px;width:174px;text:"网络与代理";color:#f1f7f8;font-size:23px;font-weight:700;}
-        Label{x:248px;y:18px;height:42px;width:515px;horizontal-alignment:right;text:NetworkUI.tab<0?"":NetworkUI.server;color:#9cb2c4;}
+        width:844px;height:586px;border-radius:18px;background:Look.panel;border-width:1px;border-color:Look.edge;
+        Image{x:28px;y:25px;width:27px;height:27px;source:@image-url("network.svg");colorize:Look.accent;}
+        Label{x:68px;y:16px;height:43px;width:174px;text:"网络与代理";color:Look.text;font-size:23px;font-weight:700;}
+        Label{x:248px;y:18px;height:42px;width:515px;horizontal-alignment:right;text:NetworkUI.tab<0?"":NetworkUI.server;color:Look.muted;}
         Round{x:781px;y:21px;icon:@image-url("close.svg");hit=>{NetworkUI.action("close",0);}}
         if NetworkUI.tab==-1: Rectangle{x:50px;y:155px;width:parent.width - 100px;height:180px;
-            Label{x:0;y:0;height:37px;font-size:20px;font-weight:700;color:#e4ecf4;text:"为哪台服务器设置网络？";}
+            Label{x:0;y:0;height:37px;font-size:20px;font-weight:700;color:Look.text;text:"为哪台服务器设置网络？";}
             Label{y:46px;height:24px;text:"请输入服务器根地址，稍后在登录页填写账号和密码。";}
             Field{x:0;y:89px;height:46px;width:parent.width - 131px;enabled:!NetworkUI.busy;value<=>NetworkUI.server;placeholder:"输入完整服务器地址";submit=>{NetworkUI.action("get",0);}}
             Action{x:parent.width - 118px;y:89px;height:46px;width:118px;label:"继续";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("get",0);}}
         }
-        if NetworkUI.tab>=0 && NetworkUI.tab<3: Rectangle{x:28px;y:78px;width:parent.width - 56px;height:46px;background:#0f171e;border-radius:10px;
+        if NetworkUI.tab>=0 && NetworkUI.tab<3: Rectangle{x:28px;y:78px;width:parent.width - 56px;height:46px;background:Look.inset;border-radius:10px;
             for title[i] in ["服务器线路","订阅与节点","Cloudflare 优选"]: Rectangle{
                 x:4px+i*(parent.width - 8px)/3;y:4px;width:(parent.width - 8px)/3;height:38px;border-radius:8px;
-                background:NetworkUI.tab==i?#294235:tab-hit.has-hover?#27303a:transparent;
-                Label{text:title;font-size:15px;font-weight:600;color:NetworkUI.tab==i?#91e49d:#acbdcc;horizontal-alignment:center;}
+                background:NetworkUI.tab==i?Look.selected:tab-hit.has-hover?Look.button:transparent;
+                Label{text:title;font-size:15px;font-weight:600;color:NetworkUI.tab==i?Look.accent:Look.muted;horizontal-alignment:center;}
                 tab-hit:=TouchArea{mouse-cursor:pointer;enabled:!NetworkUI.busy;clicked=>{NetworkUI.action("tab",i);}}
             }
         }
@@ -177,8 +177,8 @@ export component NetworkDialog inherits Rectangle {
         if NetworkUI.tab==1: SourceTab{x:28px;y:146px;width:parent.width - 56px;height:332px;}
         if NetworkUI.tab==2: EdgeTab{x:28px;y:146px;width:parent.width - 56px;height:332px;}
         if NetworkUI.tab==3: NodePicker{x:28px;y:83px;width:parent.width - 56px;height:418px;}
-        Rectangle{y:498px;height:1px;background:#2d3944;}
-        Label{x:28px;y:510px;width:535px;height:59px;wrap:word-wrap;color:NetworkUI.error?#ffb792:#a8cfb7;
+        Rectangle{y:498px;height:1px;background:Look.button;}
+        Label{x:28px;y:510px;width:535px;height:59px;wrap:word-wrap;color:NetworkUI.error?Look.warning:Look.accent;
             text:NetworkUI.status!=""?NetworkUI.status:NetworkUI.tab==1?"订阅和节点单独保存，选中的线路需点击保存才能生效。":NetworkUI.tab<0?"":"代理只在播放器内生效。系统已有的 VPN 或 TUN 仍可能接管连接。";}
         Action{x:parent.width - 254px;y:520px;width:104px;height:42px;label:NetworkUI.busy?(NetworkUI.tab==2?"停止测速":"取消操作"):"关闭";tapped=>{NetworkUI.action(NetworkUI.busy?"cancel":"close",0);}}
         if NetworkUI.tab>=0 && NetworkUI.tab!=3: Action{x:parent.width - 139px;y:520px;width:111px;height:42px;label:"保存线路";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("apply",0);}}

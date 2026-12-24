@@ -241,6 +241,7 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
             } else {
                 "播放"
             };
+            ui.set_suggested_episode(chosen as i32);
             ui.set_episode_label(format!("{action} · 第 {} 集", number(chosen)).into());
             let cards: Vec<_> = rows
                 .iter()

@@ -21,6 +21,11 @@ fn clear(ui: &WindowUI) {
     ui.set_has_run(false);
     ui.set_query("".into());
     ui.set_cards(ModelRc::default());
+    ui.set_libraries(ModelRc::default());
+    ui.set_thumbs(ModelRc::default());
+    ui.set_title_art(Image::default());
+    ui.set_detail_logo(Image::default());
+    ui.set_person_art(Image::default());
     ui.set_description("".into());
     ui.set_status("".into());
     ui.set_account("".into());
