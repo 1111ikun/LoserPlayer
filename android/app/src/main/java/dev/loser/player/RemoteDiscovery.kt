@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import java.net.Inet4Address
 
 private const val REMOTE_SERVICE="_loserplayer._tcp."
+private const val SAVED_SERVICE="_lpremote._tcp."
 internal data class NearbyTV(val name:String,val address:String,val pin:String)
 internal fun localAddress(ctx:Context,peer:String?=null):String?=runCatching{
     val cm=ctx.getSystemService(ConnectivityManager::class.java)
@@ -42,9 +43,9 @@ private fun Context.multicast()=runCatching{
     applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("LoserPlayer.remote").apply{acquire()}
 }.getOrNull()
 
-@Composable internal fun AnnounceTV(address:String,pin:String,failed:()->Unit){
+@Composable internal fun AnnounceTV(address:String,pin:String,trusted:Boolean=false,failed:()->Unit){
     val ctx=LocalContext.current
-    DisposableEffect(address,pin){
+    DisposableEffect(address,pin,trusted){
         val manager=ctx.getSystemService(NsdManager::class.java)
         val lock=ctx.multicast()
         val ui=Handler(Looper.getMainLooper())
@@ -58,7 +59,7 @@ private fun Context.multicast()=runCatching{
         val registered=runCatching{
             val info=NsdServiceInfo().apply{
                 serviceName="Loser TV · "+android.os.Build.MODEL.take(22)
-                serviceType=REMOTE_SERVICE
+                serviceType=if(trusted)SAVED_SERVICE else REMOTE_SERVICE
                 port=address.substringAfter(':').toInt()
                 setAttribute("fp",pin)
             }
@@ -73,9 +74,9 @@ private fun Context.multicast()=runCatching{
     }
 }
 
-@Composable internal fun NearbyDevices(refresh:Int,onChange:(List<NearbyTV>)->Unit,failed:()->Unit){
+@Composable internal fun NearbyDevices(refresh:Int,onChange:(List<NearbyTV>)->Unit,trusted:Boolean=false,failed:()->Unit){
     val ctx=LocalContext.current
-    DisposableEffect(refresh,ctx){
+    DisposableEffect(refresh,ctx,trusted){
         val manager=ctx.getSystemService(NsdManager::class.java)
         val lock=ctx.multicast()
         val ui=Handler(Looper.getMainLooper())
@@ -137,7 +138,7 @@ private fun Context.multicast()=runCatching{
                 }
             }
         }
-        val started=runCatching{manager.discoverServices(REMOTE_SERVICE,NsdManager.PROTOCOL_DNS_SD,listener)}.isSuccess
+        val started=runCatching{manager.discoverServices(if(trusted)SAVED_SERVICE else REMOTE_SERVICE,NsdManager.PROTOCOL_DNS_SD,listener)}.isSuccess
         if(!started)failed()
         onDispose{
             open=false

@@ -239,9 +239,14 @@ class MainActivity:ComponentActivity(){
         return super.dispatchKeyEvent(event)
     }
     private var resumed=false
+    private fun openRemote(){
+        if(!tv && router.page.kind!="remote")router.go(Page("remote","电视遥控"))
+        if(!tv && !SavedRemote.paused)SavedRemote.allow(true)
+    }
     override fun onNewIntent(intent:android.content.Intent){
         super.onNewIntent(intent)
         if(intent.action==FollowAlerts.OPEN)router.openAlerts=true
+        if(intent.action==REMOTE_SHORTCUT)openRemote()
     }
     internal fun remoteAction(msg:Json){
         when(msg.s("Action")){
@@ -249,10 +254,11 @@ class MainActivity:ComponentActivity(){
             "search"->router.go(Page("search","搜索",id=msg.s("Value")))
         }
     }
-    override fun onPause(){if(TVRemote.main===this)TVRemote.main=null;super.onPause()}
-    override fun onResume(){super.onResume();if(tv)TVRemote.main=this;if(resumed)router.refresh++;resumed=true}
+    override fun onPause(){SavedRemote.mainVisible=false;if(TVRemote.main===this)TVRemote.main=null;super.onPause()}
+    override fun onResume(){super.onResume();SavedRemote.mainVisible=true;if(tv)TVRemote.main=this;if(resumed)router.refresh++;resumed=true}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        if(intent.action==REMOTE_SHORTCUT)openRemote()
         if(savedInstanceState==null && intent.action==FollowAlerts.OPEN)router.openAlerts=true
         if(tv)window.setBackgroundDrawable(null)
         enableEdgeToEdge()
@@ -261,7 +267,9 @@ class MainActivity:ComponentActivity(){
             isAppearanceLightNavigationBars=false
             if(tv)hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
-        setContent { Theme { RemoteFocusHost(this@MainActivity){
+        setContent { Theme {
+            RememberedRemotes()
+            RemoteFocusHost(this@MainActivity){
             if(tv)TVBrowserDisplay(displayScale){Browser(router)} else Browser(router)
         } } }
     }

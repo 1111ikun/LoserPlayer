@@ -86,6 +86,7 @@ internal val appScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
 class App:Application(){
     override fun onCreate(){
         super.onCreate()
+        SavedRemote.start(this)
         Api.ready=appScope.async {
             val manager=getSystemService(ActivityManager::class.java)
             val info=ActivityManager.MemoryInfo().also{manager.getMemoryInfo(it)}

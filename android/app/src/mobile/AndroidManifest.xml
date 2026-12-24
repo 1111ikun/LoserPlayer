@@ -2,7 +2,10 @@
     <uses-feature android:name="android.software.leanback" android:required="false"/>
     <application>
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui"/>
+        <activity android:name=".RemoteShortcutActivity" android:theme="@android:style/Theme.NoDisplay"
+            android:exported="true" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"/>
         <activity android:name=".MainActivity">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/remote_shortcuts"/>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

@@ -32,6 +32,10 @@ import kotlinx.coroutines.*
     var scanning by remember{mutableStateOf(false)}
     var checking by remember{mutableStateOf("")}
     var waiting by remember{mutableStateOf<Job?>(null)}
+    DisposableEffect(mode,busy,scanning){
+        SavedRemote.pairing=mode!="nearby" || busy || scanning
+        onDispose{SavedRemote.pairing=false}
+    }
     fun request(block:suspend ()->Unit){
         if(busy)return
         TVRemote.note="";error="";busy=true
@@ -45,7 +49,7 @@ import kotlinx.coroutines.*
     fun pair(device:NearbyTV)=request{
         val local=localAddress(ctx,device.address)?:error("请将手机和电视连接到同一局域网")
         val result=withContext(NonCancellable){
-            Api.call("lan-remote","Kind" to "dial","Server" to device.address,"Via" to device.pin,
+            Api.call("lan-remote","Kind" to "dial","Save" to true,"Title" to remoteName,"Server" to device.address,"Via" to device.pin,
                 "Source" to local,"LoginID" to owner)
         }
         val key=TVLink(result.s("ID"),owner,device.name,true)
@@ -53,8 +57,9 @@ import kotlinx.coroutines.*
         try{
             checking=result.s("Code")
             while(currentCoroutineContext().isActive){
-                if(key.call("status").b("Active")){
-                    TVRemote.connect(key)
+                val state=key.call("status")
+                if(state.b("Active")){
+                    TVRemote.connect(key.trusted(state))
                     connected=true
                     break
                 }
@@ -102,7 +107,7 @@ import kotlinx.coroutines.*
     }
     if(mode=="nearby" && !busy && !scanning){
         DisposableEffect(refresh){onDispose{nearby=emptyList()}}
-        NearbyDevices(refresh,{nearby=it},{unavailable=true})
+        NearbyDevices(refresh,{nearby=it}){unavailable=true}
     }
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter){
         Column(Modifier.widthIn(max=540.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(Inset),
@@ -119,7 +124,7 @@ import kotlinx.coroutines.*
                     if(checking.isNotEmpty()){
                         Heading("请核对电视上的配对码")
                         Text(checking,style=MaterialTheme.typography.displayMedium,color=Lime)
-                        Hint("两边数字相同后，在电视上选择「允许遥控」")
+                        Hint("核对数字后在电视上允许遥控。两端均更新后，下次打开应用会自动连接。")
                     }else{
                         CircularProgressIndicator(color=Lime)
                         Hint("正在连接…")
@@ -134,7 +139,8 @@ import kotlinx.coroutines.*
                     }
                     when(mode){
                         "nearby"->{
-                            Heading("局域网直连")
+                            SavedDeviceList()
+                            Heading(if(SavedRemote.saved.isEmpty())"局域网直连" else "添加其他电视")
                             Hint("电视在登录页或「我的 → 电视配对与遥控」开启直连。只需同一局域网，切换服务器不必重连。")
                             nearby.forEach{device->Pill(device.name,true,Modifier.fillMaxWidth()){pair(device)}}
                             if(nearby.isEmpty())Hint(if(unavailable)"当前网络无法发现设备，请扫码配对" else "正在搜索附近的电视…")

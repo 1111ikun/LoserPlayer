@@ -23,17 +23,18 @@ import (
 	"time"
 )
 
-// Only listen while the TV's pairing page is open. The pin is advertised
+// Only accept NEW devices on the pairing page. Its invitation pin is advertised
 // over NSD/QR. Approval on the TV also binds the displayed number to this
 // specific TLS session, since multicast discovery is not trusted.
 type lanDevice struct {
 	lan     atomic.Pointer[lanSession]
+	store   lanStore
 	account func() *client
 }
 
 // Device authorization is independent of the current media account. No media
 // client, proxy transport or server connection owns the lifetime of the link.
-var localDevice = lanDevice{account: current.Load}
+var localDevice = lanDevice{account: current.Load, store: lanStore{crypt: localCrypt}}
 
 type lanMessage struct {
 	tvEvent
@@ -42,6 +43,12 @@ type lanMessage struct {
 }
 
 type lanSession struct {
+	store           *lanStore
+	auto            bool
+	identity        tls.Certificate
+	peer            lanPeer
+	addr            string
+	port            uint16
 	account         func() *client
 	id              string
 	tv              bool
@@ -55,14 +62,18 @@ type lanSession struct {
 	pairTimeout     *time.Timer
 }
 type lanInfo struct {
-	ID, Address, Pin, Code string
-	Active                 bool
+	ID, Address, Pin, Code, Name string
+	Remembered                   bool
+	Active                       bool
 }
 
 var errLAN = errors.New("局域网遥控已结束，请重新配对")
 
 func (c *lanDevice) lanCommand(q command) (any, error) {
-	if q.Kind == "listen" || q.Kind == "dial" {
+	switch q.Kind {
+	case "devices", "forget", "select":
+		return c.devices(q)
+	case "listen", "dial", "host", "resume":
 		return c.openLAN(q)
 	}
 	s := c.lan.Load()
@@ -75,17 +86,17 @@ func (c *lanDevice) lanCommand(q command) (any, error) {
 		return true, nil
 	case "status":
 		ch := s.active
-		if s.tv {
+		if s.tv && !s.auto {
 			ch = s.pending
 		}
 		select {
 		case <-s.ctx.Done():
 			return nil, errLAN
 		case <-ch:
-			if s.tv {
-				return lanInfo{Code: s.code}, nil
+			if s.tv && !s.auto {
+				return lanInfo{Code: s.code, Name: s.peer.name(), Remembered: len(s.peer.Cert) > 0}, nil
 			}
-			return lanInfo{Active: true}, nil
+			return s.info(), nil
 		case <-time.After(time.Second):
 			return lanInfo{}, nil
 		}
@@ -97,18 +108,26 @@ func (c *lanDevice) lanCommand(q command) (any, error) {
 			return true, nil
 		}
 	case "accept":
-		if s.tv {
+		if s.tv && !s.auto {
 			select {
 			case <-s.pending:
 				if q.Text != s.code || !s.pairTimeout.Stop() {
 					return nil, errLAN
 				}
+				var cert string
+				if len(s.peer.Cert) > 0 {
+					if err := s.store.savePeer(s.peer, s.port, false); err != nil {
+						s.cancel()
+						return nil, err
+					}
+					cert = base64.RawStdEncoding.EncodeToString(s.identity.Certificate[0])
+				}
 				_ = s.conn.SetReadDeadline(time.Now().Add(45 * time.Second))
 				close(s.active)
-				if !s.send(tvEvent{Action: "ready"}) {
+				if !s.send(tvEvent{Action: "ready", Value: cert}) {
 					return nil, errLAN
 				}
-				return true, nil
+				return s.info(), nil
 			default:
 			}
 		}
@@ -183,13 +202,36 @@ func lanCertificate(ip netip.Addr) (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 func (c *lanDevice) openLAN(q command) (lanInfo, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	s := &lanSession{account: c.account, id: rand.Text(), tv: q.Kind == "listen", ctx: ctx, cancel: cancel, events: make(chan timedTVEvent, 4), pending: make(chan struct{}), active: make(chan struct{})}
-	s.pairTimeout = time.AfterFunc(120*time.Second, cancel)
-	if old := c.lan.Swap(s); old != nil {
-		old.cancel()
+	auto := q.Kind == "host" || q.Kind == "resume"
+	var identity tls.Certificate
+	var stored lanTrustData
+	if q.Save || auto {
+		var err error
+		identity, stored, err = c.store.identity(q.Title)
+		if err != nil {
+			return lanInfo{}, err
+		}
 	}
-	context.AfterFunc(ctx, func() { s.pairTimeout.Stop(); c.lan.CompareAndSwap(s, nil) })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &lanSession{store: &c.store, auto: auto, identity: identity, addr: q.Server, account: c.account, id: rand.Text(), tv: q.Kind == "listen" || q.Kind == "host", ctx: ctx, cancel: cancel, events: make(chan timedTVEvent, 4), pending: make(chan struct{}), active: make(chan struct{})}
+	if auto {
+		old := c.lan.Load()
+		if (old != nil && old.ctx.Err() == nil) || !c.lan.CompareAndSwap(old, s) {
+			cancel()
+			return lanInfo{}, errLAN
+		}
+	} else {
+		s.pairTimeout = time.AfterFunc(120*time.Second, cancel)
+		if old := c.lan.Swap(s); old != nil {
+			old.cancel()
+		}
+	}
+	context.AfterFunc(ctx, func() {
+		if s.pairTimeout != nil {
+			s.pairTimeout.Stop()
+		}
+		c.lan.CompareAndSwap(s, nil)
+	})
 	ready := false
 	defer func() {
 		if !ready {
@@ -202,19 +244,43 @@ func (c *lanDevice) openLAN(q command) (lanInfo, error) {
 		if err != nil || !lanIP(ip) {
 			return lanInfo{}, errors.New("请连接 Wi-Fi 或有线局域网")
 		}
-		cert, err := lanCertificate(ip)
+		var cfg *tls.Config
+		if auto {
+			cfg, err = trustedConfig(identity, stored.Peers, true)
+		} else {
+			var cert tls.Certificate
+			cert, err = lanCertificate(ip)
+			cfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+			if q.Save {
+				cfg.ClientAuth = tls.RequestClientCert
+			}
+		}
 		if err != nil {
 			return lanInfo{}, errLAN
 		}
-		l, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+		port := stored.Port
+		if port < 1024 {
+			port = 0
+		}
+		l, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(ip, port)))
+		if err != nil && port != 0 {
+			l, err = net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+		}
 		if err != nil {
 			return lanInfo{}, errors.New("无法开启局域网配对，请检查网络权限")
 		}
 		context.AfterFunc(ctx, func() { l.Close() })
 		info.Address = l.Addr().String()
-		info.Pin = lanPin(cert.Certificate[0])
+		s.port = l.Addr().(*net.TCPAddr).AddrPort().Port()
+		info.Pin = lanPin(cfg.Certificates[0].Certificate[0])
+		if auto && s.port != stored.Port {
+			_, err = c.store.update(func(d *lanTrustData) error { d.Port = s.port; return nil })
+			if err != nil {
+				return lanInfo{}, err
+			}
+		}
 		ready = true
-		go s.accept(l, cert)
+		go s.accept(l, cfg)
 		return info, nil
 	}
 	address, err := netip.ParseAddrPort(q.Server)
@@ -230,7 +296,18 @@ func (c *lanDevice) openLAN(q command) (lanInfo, error) {
 			}
 			return nil
 		}}
+	if auto {
+		cfg, err = s.resumeClient(q, stored)
+		if err != nil {
+			return lanInfo{}, err
+		}
+	} else if q.Save {
+		cfg.Certificates = []tls.Certificate{identity}
+	}
 	network := &net.Dialer{Timeout: 4 * time.Second}
+	if auto {
+		network.Timeout = 1800 * time.Millisecond
+	}
 	if q.Source != "" {
 		local, e := netip.ParseAddr(q.Source)
 		if e != nil || !lanIP(local) {
@@ -246,6 +323,13 @@ func (c *lanDevice) openLAN(q command) (lanInfo, error) {
 	conn := raw.(*tls.Conn)
 	context.AfterFunc(ctx, func() { conn.NetConn().Close() })
 	scan := lanFrames(conn)
+	if auto {
+		s.conn = conn
+		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		ready = true
+		go s.read(scan)
+		return info, nil
+	}
 	code, proof, err := lanBinding(conn)
 	if err != nil {
 		return lanInfo{}, errLAN
@@ -297,7 +381,16 @@ func lanFrames(conn *tls.Conn) *bufio.Scanner {
 	sc.Buffer(make([]byte, 4096), 4096)
 	return sc
 }
-func (s *lanSession) accept(l *net.TCPListener, cert tls.Certificate) {
+func (s *lanSession) info() lanInfo {
+	i := lanInfo{ID: s.id, Active: true, Remembered: len(s.peer.Cert) > 0}
+	if i.Remembered {
+		i.Name = s.peer.name()
+		i.Pin = s.peer.pin()
+	}
+	return i
+}
+
+func (s *lanSession) accept(l *net.TCPListener, cfg *tls.Config) {
 	defer l.Close()
 	for {
 		raw, err := l.AcceptTCP()
@@ -309,9 +402,34 @@ func (s *lanSession) accept(l *net.TCPListener, cert tls.Certificate) {
 			raw.Close()
 			continue
 		}
-		conn := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
+		conn := tls.Server(raw, cfg)
 		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+		if conn.HandshakeContext(s.ctx) != nil {
+			raw.Close()
+			continue
+		}
 		scan := lanFrames(conn)
+		var peer lanPeer
+		if certs := conn.ConnectionState().PeerCertificates; len(certs) == 1 && len(s.identity.Certificate) > 0 {
+			peer.Cert = certs[0].Raw
+		}
+		if s.auto {
+			d, e := s.store.update(nil)
+			if e != nil || d.find(peer.pin()) == nil {
+				raw.Close()
+				continue
+			}
+			s.conn = conn
+			s.peer = peer
+			context.AfterFunc(s.ctx, func() { raw.Close() })
+			_ = conn.SetDeadline(time.Time{})
+			if !s.send(tvEvent{Action: "ready"}) {
+				return
+			}
+			close(s.active)
+			go s.read(scan)
+			return
+		}
 		if !scan.Scan() {
 			raw.Close()
 			continue
@@ -328,6 +446,7 @@ func (s *lanSession) accept(l *net.TCPListener, cert tls.Certificate) {
 		}
 		_ = conn.SetDeadline(time.Time{})
 		s.conn = conn
+		s.peer = peer
 		s.code = code
 		context.AfterFunc(s.ctx, func() { raw.Close() })
 		close(s.pending)
@@ -358,8 +477,28 @@ func (s *lanSession) read(scan *bufio.Scanner) {
 			return
 		}
 		var msg tvEvent
-		if json.Unmarshal(scan.Bytes(), &msg) != nil || msg.Action != "ready" || !s.pairTimeout.Stop() {
+		if json.Unmarshal(scan.Bytes(), &msg) != nil || msg.Action != "ready" {
 			return
+		}
+		if !s.auto {
+			if !s.pairTimeout.Stop() {
+				return
+			}
+			if msg.Value != "" && len(s.identity.Certificate) > 0 {
+				der, err := base64.RawStdEncoding.DecodeString(msg.Value)
+				if err != nil {
+					return
+				}
+				s.peer = lanPeer{Cert: der, Address: s.addr}
+				if s.store.savePeer(s.peer, 0, false) != nil {
+					return
+				}
+			}
+		} else if s.peer.Address != s.addr {
+			s.peer.Address = s.addr
+			if s.store.savePeer(s.peer, 0, true) != nil {
+				return
+			}
 		}
 		close(s.active)
 		go func() {

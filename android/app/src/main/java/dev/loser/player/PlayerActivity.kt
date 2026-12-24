@@ -642,8 +642,8 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             "search"->say("请先停止播放再搜索")
         }
     }
-    override fun onPause(){if(TVRemote.player===this)TVRemote.player=null;super.onPause()}
-    override fun onResume(){super.onResume();if(tv)TVRemote.player=this;inForeground=true;hideBars();if(::view.isInitialized)startBackend()}
+    override fun onPause(){SavedRemote.playerVisible=false;if(TVRemote.player===this)TVRemote.player=null;super.onPause()}
+    override fun onResume(){super.onResume();SavedRemote.playerVisible=true;if(tv)TVRemote.player=this;inForeground=true;hideBars();if(::view.isInitialized)startBackend()}
     override fun finish(){
         // The previous Activity can resume before our onStop callback.
         if(!closed){

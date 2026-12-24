@@ -20,7 +20,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 
 internal data class TVLink(
-    val code:String, val owner:Long, val name:String="", val lan:Boolean=false
+    val code:String, val owner:Long, val name:String="", val lan:Boolean=false, val peer:String=""
 ){
     fun valid()=lan || owner==Api.login
     suspend fun call(op:String,action:String="",value:String="",pos:Long=0,title:String="")=
@@ -174,6 +174,7 @@ internal object TVRemote{
         close()
         if(!grant.valid()){appScope.launch{runCatching{grant.call("leave")}};return}
         link=grant
+        if(grant.lan && grant.peer.isNotEmpty())SavedRemote.connected()
         val queue=Channel<RemotePress>(4,BufferOverflow.DROP_OLDEST)
         presses=queue
         receiver=appScope.launch(Dispatchers.Main.immediate){
@@ -214,7 +215,10 @@ internal object TVRemote{
                     }
                 }
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){if(link===grant){close();note=e.explain()}}
+            catch(e:Exception){if(link===grant){
+                close()
+                note=if(grant.lan && grant.peer.isNotEmpty())"连接中断，正在尝试恢复…" else e.explain()
+            }}
         }
     }
     fun send(action:String,value:String="",pos:Long=0,title:String=""){

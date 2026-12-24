@@ -1,0 +1,7 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="remote" android:enabled="true" android:icon="@drawable/remote_shortcut"
+        android:shortcutShortLabel="@string/remote_shortcut_label">
+        <intent android:action="dev.loser.player.REMOTE" android:targetPackage="dev.loser.player.mobile"
+            android:targetClass="dev.loser.player.RemoteShortcutActivity"/>
+    </shortcut>
+</shortcuts>
