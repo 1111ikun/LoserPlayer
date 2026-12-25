@@ -108,7 +108,11 @@ func dispatch(q command) (any, error) {
 	case "clear-cache":
 		return clearCache()
 	case "trim-images":
-		clearImageMemory()
+		if q.Kind == "tray" {
+			trimTrayImages(q.LoginID)
+		} else {
+			clearImageMemory()
+		}
 		return true, nil
 	case "cache-info":
 		if err := q.Settings.validate(); err != nil {
@@ -124,6 +128,9 @@ func dispatch(q command) (any, error) {
 		return captions(q.Caption)
 	case "follow-check":
 		return checkFollowing(q)
+	case "window-options":
+		v, _ := readSettings()
+		return map[string]bool{"ExitOnClose": v.ExitOnClose}, nil
 	case "settings":
 		v, err := readSettings()
 		var notice string
@@ -213,6 +220,9 @@ func dispatch(q command) (any, error) {
 	c := current.Load()
 	if c == nil || q.LoginID != 0 && c.loginID != q.LoginID {
 		return nil, errors.New("请先登录")
+	}
+	if q.Op == "follow-sync" {
+		return c.shareCommand(q)
 	}
 	if q.Op == "explore" {
 		return c.explore(q)

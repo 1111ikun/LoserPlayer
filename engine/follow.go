@@ -29,9 +29,11 @@ type followed struct {
 	Last                             string
 	Added, Updated, Watched, Checked int64
 	Muted, Pinned, Read              bool
+	PinnedAt, MutedAt, ReadAt        int64 `json:",omitempty"`
 }
 type followFile struct {
 	Shows                       map[string]*followed
+	Removed                     map[string]int64 `json:",omitempty"`
 	ShowSpoilers, Quiet, System bool
 	Sort                        int
 	Checked                     int64
@@ -60,7 +62,15 @@ var followSlots = make(chan struct{}, 2)
 func followPath(c *client) string {
 	return filepath.Join(filepath.Dir(displayPath(c)), "following-"+ownerID(c)+".json")
 }
-func dropFollowing(c *client) { followMu.Lock(); defer followMu.Unlock(); _ = os.Remove(followPath(c)) }
+func dropFollowing(c *client) {
+	if a := current.Load(); a != nil && ownerID(a) == ownerID(c) {
+		a.stopSharing()
+	}
+	followMu.Lock()
+	defer followMu.Unlock()
+	_ = os.Remove(followPath(c))
+	_ = os.Remove(sharePath(c))
+}
 func readFollowing(c *client) (followFile, error) {
 	f := followFile{Shows: map[string]*followed{}}
 	b, e := os.ReadFile(followPath(c))
@@ -80,6 +90,9 @@ func writeFollowing(c *client, f followFile) error {
 	path := followPath(c)
 	if os.MkdirAll(filepath.Dir(path), 0700) != nil || atomicSave(path, b) != nil {
 		return errors.New("追剧记录保存失败")
+	}
+	if s := c.sharing.Load(); s != nil {
+		s.wake()
 	}
 	return nil
 }
@@ -259,6 +272,7 @@ func (t *followed) merge(rows []episodeState, now int64) {
 		} else if len(old) > 0 && !r.Played {
 			rows[j].New = true
 			t.Read = false
+			t.ReadAt = now
 			t.Updated = now
 		}
 	}
@@ -305,6 +319,7 @@ func (c *client) fetchSeries(id string, initial bool) error {
 		if !initial {
 			return nil
 		}
+		now = max(now, f.Removed[id]+1)
 		t = &followed{Added: now, Read: true}
 		f.Shows[id] = t
 	}
@@ -516,21 +531,31 @@ func (c *client) follow(q command) (any, error) {
 		f.markNotified("")
 		for _, s := range f.Shows {
 			s.Read = true
+			s.ReadAt = max(time.Now().UnixMilli(), s.ReadAt+1)
 		}
 	case "remove":
-		delete(f.Shows, q.ID)
+		if t != nil {
+			if f.Removed == nil {
+				f.Removed = map[string]int64{}
+			}
+			f.Removed[q.ID] = max(time.Now().UnixMilli(), t.Added+1)
+			delete(f.Shows, q.ID)
+		}
 	case "pin", "mute", "read":
 		if t == nil {
 			return nil, errors.New("该剧没有加入追剧")
 		}
 		if q.Kind == "pin" {
 			t.Pinned = !t.Pinned
+			t.PinnedAt = max(time.Now().UnixMilli(), t.PinnedAt+1)
 		} else if q.Kind == "mute" {
 			f.markNotified(q.ID)
 			t.Muted = !t.Muted
+			t.MutedAt = max(time.Now().UnixMilli(), t.MutedAt+1)
 		} else {
 			f.markNotified(q.ID)
 			t.Read = true
+			t.ReadAt = max(time.Now().UnixMilli(), t.ReadAt+1)
 		}
 	default:
 		return nil, errors.New("未知追剧操作")

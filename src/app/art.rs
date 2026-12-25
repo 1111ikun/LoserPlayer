@@ -90,6 +90,60 @@ fn schedule(weak: slint::Weak<WindowUI>) {
 pub(super) struct Decoded {
     items: HashMap<String, (Image, usize, Instant)>,
     bytes: usize,
+    pending: HashMap<String, Flight>,
+    until_prune: usize,
+}
+
+// Each view has its own lifetime, but identical image requests share a decode.
+// A worker holds only a weak ticket, never a WindowUI or a pixel buffer cache.
+type Delivery = Box<dyn FnOnce(&WindowUI, Option<Image>)>;
+struct Viewer {
+    valid: Box<dyn Fn() -> bool>,
+    apply: Delivery,
+}
+struct Flight {
+    ticket: Arc<()>,
+    viewers: Vec<Viewer>,
+}
+impl Decoded {
+    fn subscribe(&mut self, key: &str, viewer: Viewer) -> Option<std::sync::Weak<()>> {
+        if let Some(flight) = self.pending.get_mut(key) {
+            flight.viewers.retain(|v| (v.valid)());
+            flight.viewers.push(viewer);
+            return None;
+        }
+        // Expire old page requests in batches. Traversing all pending
+        // requests per tile makes a new grid increasingly expensive.
+        if self.until_prune == 0 {
+            self.pending.retain(|_, flight| {
+                flight.viewers.retain(|v| (v.valid)());
+                !flight.viewers.is_empty()
+            });
+            self.until_prune = 16;
+        }
+        self.until_prune -= 1;
+        let ticket = Arc::new(());
+        let worker = Arc::downgrade(&ticket);
+        self.pending.insert(
+            key.to_owned(),
+            Flight {
+                ticket,
+                viewers: vec![viewer],
+            },
+        );
+        Some(worker)
+    }
+
+    fn finish(&mut self, key: &str, ticket: &std::sync::Weak<()>) -> Vec<Viewer> {
+        if !self
+            .pending
+            .get(key)
+            .is_some_and(|f| ticket.ptr_eq(&Arc::downgrade(&f.ticket)))
+        {
+            return Vec::new();
+        }
+        self.pending.remove(key).unwrap().viewers
+    }
 }
 impl Decoded {
     fn get(&mut self, key: &str) -> Option<Image> {
@@ -107,7 +161,7 @@ impl Decoded {
             self.bytes -= old;
         }
         self.bytes += bytes;
-        while self.bytes > 128 * 1024 * 1024 {
+        while self.bytes > 48 * 1024 * 1024 {
             let Some(k) = self
                 .items
                 .iter()
@@ -257,7 +311,31 @@ fn sources(it: &Value, mode: i32) -> Vec<Value> {
         json!({"id":key,"kind":kind,"text":tag,"offset":if mode==3 {1}else{mode}})
     }).collect()
 }
-fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
+// Size for the physical display, including Windows DPI scaling and hover zoom.
+// Keep the original file in the disk tier for a larger window or another monitor.
+fn bounds(mode: i32, physical_width: u32) -> (u32, u32) {
+    let w = physical_width.clamp(960, 8192);
+    let tier = |n: u32| n.div_ceil(128) * 128;
+    let poster = tier(w / 4).clamp(384, 640);
+    match mode {
+        4 => (256, 384),
+        5 => (800, 420),
+        2 | 6 => {
+            let width = tier(w).clamp(1536, 2048);
+            (width, width * 5 / 8)
+        }
+        7 => {
+            let width = tier(w * 4 / 5).clamp(1536, 3840);
+            (width, width * 9 / 16)
+        }
+        1 | 3 | 8 => {
+            let width = tier(w / 2).clamp(640, 960);
+            (width, width * 2 / 3)
+        }
+        _ => (poster, poster * 3 / 2),
+    }
+}
+fn decode(bytes: Vec<u8>, mode: i32, size: (u32, u32)) -> Option<Pixels> {
     let Ok(mut r) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
     else {
         return None;
@@ -287,14 +365,7 @@ fn decode(bytes: Vec<u8>, mode: i32) -> Option<Pixels> {
             logo.height(),
         )));
     }
-    let (width, height) = match mode {
-        4 => (256, 384),
-        2 | 6 => (2048, 1280),
-        7 => (3840, 2160),
-        1 | 3 | 8 => (960, 640),
-        _ => (640, 960),
-    };
-
+    let (width, height) = size;
     let rgb = if img.width() > width || img.height() > height {
         img.resize(width, height, image::imageops::FilterType::CatmullRom)
             .into_rgb8()
@@ -313,66 +384,95 @@ pub(super) fn request(
     it: &Value,
     mode: i32,
     priority: usize,
-    valid: impl Fn() -> bool + Sync + Send + 'static,
-    apply: impl FnOnce(&WindowUI, Option<Image>) + Send + 'static,
+    valid: impl Fn() -> bool + 'static,
+    apply: impl FnOnce(&WindowUI, Option<Image>) + 'static,
 ) {
-    let valid = Arc::new(valid);
+    if ui.get_art_suspended() || !valid() {
+        return;
+    }
     let choices = sources(it, mode);
-    let Some(first) = choices.first() else {
+    if choices.is_empty() {
         apply(ui, None);
         return;
     };
-    let key = if mode == 6 || mode == 7 {
-        format!("{mode}:{choices:?}")
-    } else {
-        first.to_string()
-    };
+    let size = bounds(mode, ui.window().size().width);
+    let key = format!(
+        "{}x{}:{}:{choices:?}",
+        size.0,
+        size.1,
+        matches!(mode, 6..=8)
+    );
     if let Some(img) = state(|s| s.decoded.get(&key)) {
-        if valid() {
-            apply(ui, Some(img))
-        }
+        apply(ui, Some(img));
         return;
     }
+    let viewer = Viewer {
+        valid: Box::new(valid),
+        apply: Box::new(apply),
+    };
+    let Some(ticket) = state(|s| s.decoded.subscribe(&key, viewer)) else {
+        return;
+    };
     let weak = ui.as_weak();
     let login = state(|s| s.login);
     LOCAL
-        .get_or_init(|| Pool::start(3))
+        .get_or_init(|| Pool::start(2))
         .push(priority, move || {
-            if !valid() {
+            let active = || ticket.strong_count() > 0;
+            if !active() {
                 return;
             }
-            let check = valid.clone();
+            let check = ticket.clone();
             let complete = move |pixels: Option<Pixels>| {
+                if check.strong_count() == 0 {
+                    return;
+                }
                 paint(
                     weak,
                     Box::new(move |ui| {
-                        if !check() || state(|s| s.login) != login {
+                        let viewers = state(|s| s.decoded.finish(&key, &check));
+                        if viewers.is_empty()
+                            || state(|s| s.login) != login
+                            || ui.get_art_suspended()
+                        {
+                            return;
+                        }
+                        let mut viewers = viewers.into_iter().filter(|v| (v.valid)()).peekable();
+                        if viewers.peek().is_none() {
                             return;
                         }
                         let img = pixels.map(Pixels::into_image);
                         if let Some(ref img) = img {
-                            state(|s| s.decoded.put(key, img.clone()));
+                            state(|s| s.decoded.put(key, img.clone()))
                         }
-                        apply(ui, img);
+                        for v in viewers {
+                            (v.apply)(ui, img.clone());
+                        }
                     }),
                 );
             };
             let mut first = choices[0].clone();
             first["localOnly"] = json!(true);
             first["loginID"] = json!(login);
-            if let Some(buf) = net::image(first).and_then(|b| decode(b, mode)) {
+            if let Some(buf) = net::image(first)
+                .filter(|_| active())
+                .and_then(|b| decode(b, mode, size))
+            {
                 complete(Some(buf));
                 return;
             }
             NETWORK
-                .get_or_init(|| Pool::start(8))
+                .get_or_init(|| Pool::start(5))
                 .push(priority, move || {
                     for mut q in choices {
-                        if !valid() {
+                        if ticket.strong_count() == 0 {
                             return;
                         }
                         q["loginID"] = json!(login);
-                        if let Some(buf) = net::image(q).and_then(|b| decode(b, mode)) {
+                        if let Some(buf) = net::image(q)
+                            .filter(|_| ticket.strong_count() > 0)
+                            .and_then(|b| decode(b, mode, size))
+                        {
                             complete(Some(buf));
                             return;
                         }
@@ -397,7 +497,11 @@ pub(super) fn warm_grid(
         epoch: Arc<AtomicUsize>,
         ticket: usize,
     ) {
-        if ui.get_drawer() || ui.get_playing() || epoch.load(Ordering::Relaxed) != ticket {
+        if ui.get_in_tray()
+            || ui.get_drawer()
+            || ui.get_playing()
+            || epoch.load(Ordering::Relaxed) != ticket
+        {
             return;
         }
         let Some(item) = queue.pop_front() else {
@@ -463,6 +567,9 @@ pub(super) fn posters(w: &WindowUI, rows: &[Value], mode: i32) {
 // Keep at most two low priority backdrop requests in flight. A click can
 // promote any image immediately, including while its neighbors are pending.
 pub(super) fn prepare_slides(ui: &WindowUI) {
+    if ui.get_no_banner() || ui.get_art_suspended() {
+        return;
+    }
     slide(ui, ui.get_slide());
     let previews = state(|s| s.rows.iter().take(5).cloned().collect::<Vec<_>>());
     let epoch = state(|s| s.epoch.clone());
@@ -517,7 +624,12 @@ pub(super) fn prepare_slides(ui: &WindowUI) {
     });
 }
 fn prefetch(ui: &WindowUI, epoch: Arc<AtomicUsize>, ticket: usize, mut indices: VecDeque<usize>) {
-    if ui.get_playing() {
+    if ui.get_playing()
+        || ui.get_in_tray()
+        || ui.get_drawer()
+        || ui.get_no_banner()
+        || !ui.global::<crate::LibraryUI>().get_page().is_empty()
+    {
         return;
     }
     let Some(i) = indices.pop_front() else { return };
@@ -561,6 +673,7 @@ pub(super) fn slide(w: &WindowUI, index: i32) {
     state(|s| s.motion.take());
     w.set_transition_progress(1.);
     w.set_slide_shift(0.);
+    w.set_outgoing(Image::default());
     if old != index && count > 1 {
         w.set_outgoing(if !w.get_hero_ready() {
             Image::default()
@@ -644,11 +757,55 @@ fn display(ui: &WindowUI, image: Image) {
     }
     ui.set_swap(swap);
     ui.set_hero_ready(true);
+    let seq = state(|s| s.slide.clone());
+    let ticket = seq.load(Ordering::Relaxed);
+    let weak = ui.as_weak();
+    // Release the hidden half of the cross-fade once its transition has finished.
+    slint::Timer::single_shot(Duration::from_millis(350), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if seq.load(Ordering::Relaxed) == ticket && ui.get_swap() == swap {
+            if swap {
+                ui.set_frame_b(Image::default())
+            } else {
+                ui.set_frame_a(Image::default())
+            }
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_art_for_the_display_and_keep_high_dpi_detail() {
+        assert_eq!(bounds(0, 1320), (384, 576));
+        assert_eq!(bounds(0, 3840), (640, 960));
+        assert_eq!(bounds(7, 1320), (1536, 864));
+        assert!(bounds(7, 3840).0 >= 3072);
+        assert_eq!(bounds(7, u32::MAX), (3840, 2160));
+        assert_eq!(bounds(5, 0), (800, 420));
+    }
+
+    #[test]
+    fn share_one_decode_and_discard_stale_completions_after_suspension() {
+        let mut cache = Decoded::default();
+        let viewer = |valid| Viewer {
+            valid: Box::new(move || valid),
+            apply: Box::new(|_, _| unreachable!()),
+        };
+        let old = cache.subscribe("a", viewer(true)).unwrap();
+        assert!(cache.subscribe("a", viewer(true)).is_none());
+        assert_eq!(cache.finish("a", &old).len(), 2);
+        assert!(cache.finish("a", &old).is_empty());
+        let old = cache.subscribe("a", viewer(true)).unwrap();
+        cache = Decoded::default();
+        assert!(old.upgrade().is_none());
+        let fresh = cache.subscribe("a", viewer(false)).unwrap();
+        assert!(cache.subscribe("a", viewer(true)).is_none());
+        assert!(cache.finish("a", &old).is_empty());
+        assert_eq!(cache.finish("a", &fresh).len(), 1);
+    }
 
     #[test]
     fn banner_never_uses_the_episode_image_or_provider_id() {
@@ -688,7 +845,7 @@ mod tests {
         image::DynamicImage::new_rgba8(13, 20)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        assert!(decode(png.into_inner(), 6).is_none())
+        assert!(decode(png.into_inner(), 6, bounds(6, 1920)).is_none())
     }
 
     #[test]
@@ -711,8 +868,11 @@ mod tests {
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
         let data = png.into_inner();
-        assert!(matches!(decode(data.clone(), 0), Some(Pixels::Photo(_))));
-        let Some(Pixels::Logo(buf)) = decode(data, 5) else {
+        assert!(matches!(
+            decode(data.clone(), 0, bounds(0, 1920)),
+            Some(Pixels::Photo(_))
+        ));
+        let Some(Pixels::Logo(buf)) = decode(data, 5, bounds(5, 1920)) else {
             panic!("not a transparent logo")
         };
         assert_eq!(buf.as_bytes()[3], 0);

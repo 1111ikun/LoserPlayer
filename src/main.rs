@@ -39,6 +39,10 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     }
+    #[cfg(windows)]
+    if crate::notifications::restore_hidden() {
+        return Ok(());
+    }
     app::run()
 }
 

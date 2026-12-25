@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -32,6 +34,46 @@ func (a *artworkCache) remove(e *artEntry) {
 	a.order.Remove(e.el)
 	a.bytes -= len(e.data)
 }
+
+// Evict only completed entries. In-flight requests have no element in order
+// and can finish normally even if the window is restored during a trim.
+func (a *artworkCache) trimLocked(maxBytes int) {
+	for a.order.Len() > 1200 || a.bytes > maxBytes {
+		a.remove(a.order.Back().Value.(*artEntry))
+	}
+}
+
+func trimTrayImages(login int64) {
+	c := current.Load()
+	if c == nil || c.loginID != login {
+		return
+	}
+	c.links.Lock()
+	clients := []*client{c}
+	for _, p := range c.links.peers {
+		clients = append(clients, p)
+	}
+	c.links.Unlock()
+	for i, client := range clients {
+		a := &client.art
+		a.Lock()
+		// Keep a small compressed tier for rapid restore and memory-only mode.
+		budget := 8 * mib
+		if i != 0 {
+			budget = 2 * mib
+		}
+		a.trimLocked(budget)
+		a.Unlock()
+	}
+	// This command runs once on a background thread after the browser has
+	// been parked. Avoid forcing a collection during video playback.
+	idle := true
+	live.Range(func(_, _ any) bool { idle = false; return false })
+	if idle {
+		debug.FreeOSMemory()
+	}
+}
+
 func (c *client) artwork(q command) ([]byte, error) {
 	width, limit := 640, 3*mib
 	// Keep the encoded and decoded tiers aligned. A 640x960 portrait
@@ -171,9 +213,14 @@ func (c *client) artwork(q command) ([]byte, error) {
 	}
 	e.el = a.order.PushFront(e)
 	a.bytes += len(data)
-	for a.order.Len() > 1200 || a.bytes > int(cacheDevice.encoded*mib) {
-		a.remove(a.order.Back().Value.(*artEntry))
+	budget := int(cacheDevice.encoded * mib)
+	if runtime.GOOS == "windows" {
+		budget = min(budget, 24*mib)
+		if c.parent != nil {
+			budget = min(budget, 12*mib)
+		}
 	}
+	a.trimLocked(budget)
 	close(e.done)
 	save := record.save && err == nil && file != "" && a.dir == dir
 	a.Unlock()

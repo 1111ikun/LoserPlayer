@@ -100,6 +100,7 @@ struct App {
     motion: Option<slint::Timer>,
     login: i64,
     decoded: art::Decoded,
+    views: Vec<Value>,
     source_rev: usize,
     loading: bool,
     favorite_revision: usize,
@@ -256,6 +257,9 @@ mod history;
 mod library;
 mod network;
 mod settings;
+mod sharing;
+#[cfg(windows)]
+pub(crate) mod tray;
 mod updates;
 use editions::set_tracks;
 
@@ -582,6 +586,7 @@ fn warm_next_page(ui: &WindowUI, p: &Page) {
     slint::Timer::single_shot(std::time::Duration::from_millis(340), move || {
         let Some(ui) = weak.upgrade() else { return };
         if epoch.load(Ordering::Relaxed) != ticket
+            || ui.get_in_tray()
             || ui.get_drawer()
             || ui.get_busy()
             || ui.get_playing()
@@ -662,6 +667,9 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
         ui.set_home_loading(false);
         ui.set_continuing(ModelRc::default());
         ui.set_slide(0);
+        ui.set_title_art(Image::default());
+        ui.set_thumbs(ModelRc::default());
+        ui.set_outgoing(Image::default());
         ui.set_hero_ready(false);
         ui.set_frame_a(Image::default());
         ui.set_frame_b(Image::default());
@@ -670,21 +678,7 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
         ui.set_tab(p.kind.clone().into());
         ui.set_library_id(p.id.clone().into());
         ui.set_person_art(Image::default());
-        if p.kind == "person" {
-            ui.set_person_name(p.title.trim_end_matches(" · 参演作品").into());
-            if !p.id.is_empty() {
-                let epoch = state(|s| s.epoch.clone());
-                let ticket = epoch.load(Ordering::Relaxed);
-                art::request(
-                    ui,
-                    &json!({"Type":"Person","Id":p.id,"ImageTags":{"Primary":p.person_tag}}),
-                    4,
-                    0,
-                    move || epoch.load(Ordering::Relaxed) == ticket,
-                    |ui, img| ui.set_person_art(img.unwrap_or_default()),
-                );
-            }
-        }
+        person_image(ui, &p);
         ui.set_scroll(0.);
         ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
         art::posters(ui, &rows, if ui.get_wide() { 3 } else { 0 });
@@ -707,6 +701,24 @@ fn load(w: &WindowUI, p: Page, mode: &'static str) {
     });
 }
 
+fn person_image(ui: &WindowUI, p: &Page) {
+    if p.kind == "person" {
+        ui.set_person_name(p.title.trim_end_matches(" · 参演作品").into());
+        if !p.id.is_empty() {
+            let epoch = state(|s| s.epoch.clone());
+            let ticket = epoch.load(Ordering::Relaxed);
+            art::request(
+                ui,
+                &json!({"Type":"Person","Id":p.id,"ImageTags":{"Primary":p.person_tag}}),
+                4,
+                0,
+                move || epoch.load(Ordering::Relaxed) == ticket,
+                |ui, img| ui.set_person_art(img.unwrap_or_default()),
+            );
+        }
+    }
+}
+
 fn open_library(ui: &WindowUI, index: i32) {
     if let Some(row) = ui.get_libraries().row_data(index.max(0) as usize) {
         load(
@@ -718,6 +730,31 @@ fn open_library(ui: &WindowUI, index: i32) {
                 ..Default::default()
             },
             "reset",
+        );
+    }
+}
+
+fn library_images(ui: &WindowUI, rows: &[Value]) {
+    let login = state(|s| s.login);
+    for (i, lib) in rows.iter().enumerate() {
+        let id = text(lib, "Id");
+        art::request(
+            ui,
+            lib,
+            3,
+            if i < 5 { 1 } else { 3 },
+            || true,
+            move |ui, img| {
+                let list = ui.get_libraries();
+                if let Some(mut c) = list
+                    .row_data(i)
+                    .filter(|c| state(|s| s.login) == login && c.item_id.as_str() == id)
+                {
+                    c.has_art = img.is_some();
+                    c.art = img.unwrap_or_default();
+                    list.set_row_data(i, c);
+                }
+            },
         );
     }
 }
@@ -750,28 +787,8 @@ fn libraries(ui: &WindowUI) {
                 );
                 return;
             }
-            let login = state(|s| s.login);
-            for (i, lib) in rows.iter().enumerate() {
-                let id = text(lib, "Id");
-                art::request(
-                    ui,
-                    lib,
-                    3,
-                    if i < 5 { 1 } else { 3 },
-                    || true,
-                    move |ui, img| {
-                        let list = ui.get_libraries();
-                        if let Some(mut c) = list
-                            .row_data(i)
-                            .filter(|c| state(|s| s.login) == login && c.item_id.as_str() == id)
-                        {
-                            c.has_art = img.is_some();
-                            c.art = img.unwrap_or_default();
-                            list.set_row_data(i, c);
-                        }
-                    },
-                );
-            }
+            library_images(ui, &rows);
+            state(|s| s.views = rows);
             open_library(ui, 0);
         },
     );
@@ -1503,6 +1520,10 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
         }
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_playing(false);
+            #[cfg(windows)]
+            if ui.get_art_suspended() {
+                tray::release_idle(&ui);
+            }
             if CLOSING.with(|c| c.get()) {
                 let _ = ui.hide();
                 return;
@@ -1533,9 +1554,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_ui_font(crate::ui_font().into());
     thread::spawn(|| {
         let _ = net::api();
-        mpv::warm()
     });
     library::init(&ui);
+    sharing::init(&ui);
     detail::init(&ui);
     episodes::init(&ui);
     settings::init(&ui);
@@ -1698,6 +1719,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let w = ui.as_weak();
     ui.window().on_close_requested(move || {
         let ui = w.unwrap();
+        #[cfg(windows)]
+        if !CLOSING.with(|c| c.get()) && crate::notifications::hide(&ui) {
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
         if ui.get_playing() {
             send(Control::Stop);
             ui.set_status("正在结束播放并保存记录…".into());
@@ -1711,9 +1736,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // winit creates the native window when the event loop resumes. At show()
     // there may be no HWND yet.
     #[cfg(windows)]
-    let _ = ui
-        .as_weak()
-        .upgrade_in_event_loop(|ui| crate::frame::attach(&ui));
+    let _ = ui.as_weak().upgrade_in_event_loop(|ui| {
+        crate::frame::attach(&ui);
+        let enabled =
+            net::request(json!({"op":"window-options"})).map_or(true, |v| v["ExitOnClose"] != true);
+        crate::notifications::configure(&ui, enabled);
+    });
     #[cfg(windows)]
     let _alerts = {
         let timer = slint::Timer::default();
@@ -1731,7 +1759,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
         );
         timer
     };
-    slint::run_event_loop()
+    let result = slint::run_event_loop();
+    #[cfg(windows)]
+    crate::notifications::shutdown();
+    result
+}
+#[cfg(windows)]
+pub(crate) fn exit_tray(ui: &WindowUI) {
+    if ui.get_playing() {
+        if !CLOSING.with(|c| c.replace(true)) {
+            send(Control::Stop);
+        }
+    } else {
+        let _ = slint::quit_event_loop();
+    }
 }
 thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
 

@@ -1,3 +1,5 @@
+import { ShareUI, SharePeer } from "share.slint";
+export { ShareUI, SharePeer }
 import { LibraryUI, LibraryDialog, Feature, Variant, Chapter, SeriesPage, SearchPage, FollowLine } from "library.slint";
 export { LibraryUI, Feature, Variant, Chapter }
 import { UpdateUI, TransferUI, TransferPicker, UpdateDialog } from "updates.slint";
@@ -223,6 +225,8 @@ export component WindowUI inherits Window {
     private property<string> quality:root.has-tracks && root.version-idx>=0 && root.version-idx<root.editions.length ? root.editions[root.version-idx].quality : "";
     private property<bool> detail-open:root.drawer && root.can-play;
     private property<bool> has-tracks:!root.detail-preview && (!root.is-series || root.series-tracks);
+    in property<bool> in-tray;
+    in property<bool> art-suspended;
     in property<image> title-art;
     in property<image> detail-logo;
     in property<[image]> thumbs;
@@ -438,6 +442,7 @@ export component WindowUI inherits Window {
     in-out property<bool> sdr;
     in-out property<bool> disable-dolby-sw;
     in-out property<bool> fullscreen-start;
+    in-out property<bool> close-to-tray:true;
     in property<string> default-dir;
     in property<bool> setting-busy;
     in property<string> setting-note;
@@ -503,7 +508,7 @@ export component WindowUI inherits Window {
                 Rectangle{background:@linear-gradient(180deg,#0d0e1155 0%,#0d0e1100 39%,#0d0e1100 58%,Look.canvas 100%);}
                 banner-hover:=TouchArea{}
                 Timer{
-                    running:stage.count>1 && root.scroll> -25px && root.dialog=="" && !root.drawer && !root.menu-open && !root.playing && !banner-hover.has-hover && !root.busy;
+                    running:!root.in-tray && LibraryUI.page=="" && LibraryUI.modal=="" && stage.count>1 && root.scroll> -25px && root.dialog=="" && !root.drawer && !root.menu-open && !root.playing && !banner-hover.has-hover && !root.busy;
                     interval:7s;
                     triggered=>{root.slide-to(mod(root.slide+1,max(1,stage.count)));}
                 }
@@ -718,13 +723,10 @@ export component WindowUI inherits Window {
                             Rectangle{x:0;width:parent.width*root.progress;height:100%;background:Look.neon;}}
                         if !root.detail-preview: HorizontalLayout{x:0;y:215px;height:46px;spacing:root.width<1120px ? 6px : 12px;
                             if !root.is-series && !root.playing && root.local-resume!="": Action{height:46px;on-art:true;width:root.width<1120px?121px:140px;label:"本机 "+root.local-resume;tapped=>{root.local-play();}}
-                            if !root.playing:Rectangle{width:root.is-series?209px:root.resume==""?158px:root.width<1120px && root.local-resume!=""?192px:212px;height:46px;border-radius:23px;
-                                property<bool> ready:!root.busy && (!root.is-series || root.episode-label!="");
-                                background:go.has-hover?#d7ff93:Look.neon;opacity:ready?1:0.62;
-                                Image{x:21px;width:18px;height:18px;source:@image-url("play.svg");}
-                                Label{x:45px;width:parent.width - 58px;color:Look.carbon;font-size:15px;font-weight:750;horizontal-alignment:center;
-                                    text:root.is-series ? (root.episode-loading?"加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label) : root.resume==""?"立即播放":(root.local-resume==""?"继续播放  ":"服务器  ")+root.resume;}
-                                go:=TouchArea{enabled:parent.ready;mouse-cursor:pointer;clicked=>{if root.is-series{root.open-episode(-1,true);}else{root.play(root.resume!="");}}}
+                            if !root.playing:Action{width:root.is-series?209px:root.resume==""?158px:root.width<1120px && root.local-resume!=""?192px:212px;height:46px;strong:true;play-icon:true;caption-size:15px;
+                                enabled:!root.busy && (!root.is-series || root.episode-label!="");
+                                label:root.is-series ? (root.episode-loading?"加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label) : root.resume==""?"立即播放":(root.local-resume==""?"继续播放  ":"服务器  ")+root.resume;
+                                tapped=>{if root.is-series{root.open-episode(-1,true);}else{root.play(root.resume!="");}}
                             }
                             if !root.playing && (root.is-series || root.resume!=""):Action{height:46px;width:root.width<1120px?86px:94px;on-art:true;label:"从头播放";enabled:!root.busy && (!root.is-series || root.series-tracks);tapped=>{if root.is-series {root.open-episode(-2,true);}else{root.play(false);}}}
                             if !root.playing && (!root.is-series || root.series-tracks): Action{height:46px;width:root.width<1120px?88px:100px;on-art:true;enabled:!root.busy;label:root.watched?"标为未看":"标记已看";tapped=>{if root.watched{LibraryUI.act("unwatch",0);}else{root.change-resume(-1,true);}}}
@@ -733,7 +735,7 @@ export component WindowUI inherits Window {
                             if root.playing: Action{height:46px;on-art:true;width:96px;label:root.paused?"继续":"暂停";strong:true;tapped=>{root.control("pause");}}
                             if root.playing: Action{height:46px;on-art:true;width:94px;label:"前进 "+root.jump-seconds+" 秒";tapped=>{root.control("fwd");}}
                             if root.playing: Action{height:46px;on-art:true;width:70px;label:"结束";tapped=>{root.control("stop");}}
-                            if !root.playing && LibraryUI.trackable:Action{height:46px;width:root.width<1120px?82px:93px;on-art:true;active:LibraryUI.following;enabled:!LibraryUI.working;label:LibraryUI.following?"✓ 已追剧":"＋ 追剧";tapped=>{LibraryUI.act("track",0);}}
+                            if !root.playing && LibraryUI.trackable:Action{height:46px;width:root.width<1120px?80px:84px;on-art:true;active:LibraryUI.following;enabled:!LibraryUI.working;label:LibraryUI.following?"已追剧":"追剧";tapped=>{LibraryUI.act("track",0);}}
                             Action{height:46px;width:root.width<1120px?80px:84px;on-art:true;active:root.favorite;label:root.favorite?"取消收藏":"收藏";enabled:!root.busy && !root.favorite-pending;tapped=>{root.toggle-fav();}}
                             Action{height:46px;width:root.width<1120px?60px:76px;on-art:true;label:"简介";enabled:root.description!="" && (!LibraryUI.masked || LibraryUI.reveal || root.is-series);tapped=>{root.dialog="synopsis";}}
                         }
@@ -759,7 +761,7 @@ export component WindowUI inherits Window {
                         ComboBox{x:64px;y:0;width:118px;height:36px;model:root.season-names;
                             enabled:!root.busy && root.season-names.length>1;current-index<=>root.season-idx;
                             selected(v)=>{root.select-season(self.current-index);}}
-                        Action{x:parent.width - 177px;y:0;width:83px;label:root.episode-reverse ? "↓  倒序" : "↑  正序";
+                        Action{x:parent.width - 177px;y:0;width:83px;marker:root.episode-reverse ? "down" : "up";label:root.episode-reverse ? "倒序" : "正序";
                             enabled:!root.busy && !root.episode-loading;tapped=>{root.reverse-episodes();}}
                         Label{x:202px;y:0;height:36px;width:parent.width - 569px;text:root.episode-note;font-size:14px;}
                         if root.episode-error: Action{x:parent.width - 265px;y:0;width:72px;label:"重试";tapped=>{root.episode-page(0);}}
@@ -859,8 +861,8 @@ export component WindowUI inherits Window {
                 NavItem{name:"播放统计";width:86px;on-art:root.over-art;hit=>{HistoryUI.load(0);}}
             }
             Rectangle{x:parent.width - self.width - root.right-pad - 137px;width:min(330px,root.width - 805px);height:38px;
-                Action{x:0;width:parent.width<226px?61px:84px;label:LibraryUI.across?(parent.width<226px?"全部 ▾":"全部来源 ▾"):"本服 ▾";active:LibraryUI.across;on-art:root.over-art;tapped=>{LibraryUI.act("scope",0);}}
-                Field{x:parent.width<226px?65px:89px;value<=>root.query;placeholder:"搜索";right-inset:30px;width:parent.width - self.x;height:100%;border-radius:19px;submit=>{root.nav("search");}}
+                scope:=Action{x:0;height:parent.height;width:parent.width<226px?56px:78px;border-radius:19px;label:LibraryUI.across?(parent.width<226px?"跨服":"全部来源"):"本服";active:LibraryUI.across;on-art:root.over-art;tapped=>{LibraryUI.act("scope",0);}}
+                Field{x:scope.width+8px;value<=>root.query;placeholder:"搜索";right-inset:30px;width:parent.width - self.x;height:100%;border-radius:19px;submit=>{root.nav("search");}}
                 Rectangle{x:parent.width - 40px;width:38px;height:38px;
                     Image{source:@image-url("search.svg");width:18px;height:18px;colorize:look.has-hover ? Look.accent : Look.muted;}
                     look:=TouchArea{mouse-cursor:pointer;clicked=>{root.nav("search");}}
@@ -1025,7 +1027,8 @@ export component WindowUI inherits Window {
             CheckBox{x:390px;y:185px;height:33px;text:"HDR 自动适配";checked:!root.sdr;toggled=>{root.sdr=!self.checked;}}
             CheckBox{x:540px;y:185px;height:33px;text:"杜比 P5 兼容软解";checked:!root.disable-dolby-sw;toggled=>{root.disable-dolby-sw=!self.checked;}}
             Rectangle{x:32px;y:238px;width:648px;height:1px;background:Look.edge;}
-            Label{x:32px;y:254px;height:24px;text:"剧集与记录";color:Look.accent;font-weight:700;font-size:16px;}
+            Label{x:32px;y:254px;height:24px;text:"剧集与记录";width:320px;color:Look.accent;font-weight:700;font-size:16px;}
+            CheckBox{x:444px;y:249px;height:33px;text:"关闭主窗口时最小化到托盘";checked<=>root.close-to-tray;}
             CheckBox{x:32px;y:290px;height:35px;text:"自动播放下一集";checked<=>root.auto-next;}
             CheckBox{x:217px;y:290px;height:35px;text:"播到 70% 预缓存下一集";checked<=>root.preload-next;}
             CheckBox{x:459px;y:290px;height:35px;text:"缓存优先起播";checked<=>root.instant-resume;}

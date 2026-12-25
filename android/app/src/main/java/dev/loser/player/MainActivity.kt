@@ -276,6 +276,7 @@ class MainActivity:ComponentActivity(){
 }
 
 @Composable private fun Browser(r:Router){
+    ObserveFollowing(r)
     val state=rememberSaveableStateHolder()
     val p=r.page
     LaunchedEffect(r.login,r.refresh,p.nonce){

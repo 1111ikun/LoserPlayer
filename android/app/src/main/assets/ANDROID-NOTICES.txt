@@ -1,4 +1,4 @@
-Loser Player Android 1.0.12
+Loser Player Android 1.0.13
 
 ZXing core 3.5.3 · Apache License 2.0
 https://github.com/zxing/zxing

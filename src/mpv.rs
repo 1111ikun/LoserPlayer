@@ -110,9 +110,10 @@ struct Api {
     set: unsafe extern "C" fn(Ptr, *const c_char, *const c_char) -> i32,
 }
 impl Api {
-    fn instance() -> Result<&'static Self, String> {
-        static MPV: std::sync::OnceLock<Result<Api, String>> = std::sync::OnceLock::new();
-        MPV.get_or_init(|| unsafe {
+    // The Player owns this module until terminate_destroy returns. An idle
+    // player can be reused, but browsing by itself never needs a loaded DLL.
+    fn load() -> Result<Self, String> {
+        unsafe {
             #[cfg(windows)]
             let lib = Library::new(net::beside_exe("libmpv-2.dll")?);
             #[cfg(not(windows))]
@@ -136,21 +137,25 @@ impl Api {
                 set: sym!("set_option_string"),
                 _lib: lib,
             })
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+        }
     }
-}
-pub fn warm() {
-    let _ = Api::instance();
 }
 
 // Keep the same thread and mpv core between consecutive launches.
 // No raw libmpv handle or stream cursor crosses a Rust thread boundary.
 type SessionJob = Box<dyn FnOnce(&mut Option<Player>) + Send>;
+static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<(i64, SessionJob)>> =
+    std::sync::OnceLock::new();
+#[cfg(windows)]
+pub fn release_idle(login: i64) {
+    // Runs on the same thread after the session job returns. This never
+    // interrupts playback, switches the episode or touches a live core.
+    if let Some(queue) = QUEUE.get() {
+        let _ = queue.send((login, Box::new(|p| drop(p.take()))));
+    }
+}
 pub fn session(login: i64, job: impl FnOnce(&mut Option<Player>) + Send + 'static) {
-    use std::sync::{mpsc, OnceLock};
-    static QUEUE: OnceLock<mpsc::Sender<(i64, SessionJob)>> = OnceLock::new();
+    use std::sync::mpsc;
     let q = QUEUE.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<(i64, SessionJob)>();
         std::thread::spawn(move || {
@@ -158,7 +163,7 @@ pub fn session(login: i64, job: impl FnOnce(&mut Option<Player>) + Send + 'stati
             let mut active = 0;
 
             loop {
-                match rx.recv_timeout(std::time::Duration::from_secs(90)) {
+                match rx.recv_timeout(std::time::Duration::from_secs(45)) {
                     Ok((login, job)) => {
                         if active != login {
                             drop(player.take())
@@ -180,7 +185,7 @@ pub fn session(login: i64, job: impl FnOnce(&mut Option<Player>) + Send + 'stati
     }
 }
 pub struct Player {
-    api: &'static Api,
+    api: Api,
     h: Ptr,
     input: Box<Mutex<Input>>,
 }
@@ -275,7 +280,7 @@ impl Player {
         false
     }
     pub fn prepare(headless: bool) -> Result<Self, String> {
-        let api = Api::instance()?;
+        let api = Api::load()?;
         let net = net::api()?;
         let input = Box::new(Mutex::new(Input {
             key: 0,
@@ -371,7 +376,7 @@ impl Player {
                 me.option("ao", "null")?;
             }
         }
-        if unsafe { (api.init)(h) } < 0 {
+        if unsafe { (me.api.init)(h) } < 0 {
             return Err("播放核心初始化失败".into());
         }
         if custom {

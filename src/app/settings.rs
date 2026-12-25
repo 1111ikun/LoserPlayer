@@ -44,7 +44,7 @@ fn values(ui: &WindowUI) -> Result<Value, String> {
         "Jump":number(ui.get_seek_step())?,
         "Software":ui.get_software(),
         "SDR":ui.get_sdr(), "DisableDolbySW":ui.get_disable_dolby_sw(),
-        "Fullscreen":ui.get_fullscreen_start()
+        "Fullscreen":ui.get_fullscreen_start(), "ExitOnClose":!ui.get_close_to_tray()
     }))
 }
 fn populate_caption(ui: &WindowUI, v: &Value) {
@@ -83,6 +83,7 @@ fn populate(ui: &WindowUI, v: &Value) {
     ui.set_sdr(v["SDR"] == true);
     ui.set_disable_dolby_sw(v["DisableDolbySW"] == true);
     ui.set_fullscreen_start(v["Fullscreen"] == true);
+    ui.set_close_to_tray(v["ExitOnClose"] != true);
 }
 
 fn capacity(ui: &WindowUI, v: &Value) {
@@ -177,7 +178,11 @@ pub(super) fn init(ui: &WindowUI) {
                                 ui.set_disk_space("将于起播时检查新目录，至少预留 512 MiB。".into())
                             }
                         }
-                        _ => ui.set_dialog("".into()),
+                        _ => {
+                            #[cfg(windows)]
+                            crate::notifications::configure(&ui,v["ExitOnClose"] != true);
+                            ui.set_dialog("".into())
+                        },
                     },
                 }
             });

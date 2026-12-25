@@ -39,7 +39,7 @@ private fun sameSubnet(local:LinkAddress,target:java.net.InetAddress):Boolean{
     return address(local.address)==address(target)
 }
 
-private fun Context.multicast()=runCatching{
+internal fun Context.multicast()=runCatching{
     applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("LoserPlayer.remote").apply{acquire()}
 }.getOrNull()
 

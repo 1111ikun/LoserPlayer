@@ -35,6 +35,7 @@ type lanTrustData struct {
 	Peers     []lanPeer
 	Selected  string
 	Port      uint16
+	Paused    bool `json:",omitempty"`
 }
 
 type lanStore struct {

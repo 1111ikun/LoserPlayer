@@ -20,6 +20,15 @@ export component Action inherits Rectangle {
     in property <string> label;
     in property <bool> strong;
     in property <bool> play-icon;
+    in property <string> marker;
+    in property <bool> trailing;
+    in property <length> caption-size:14px;
+    property <color> ink:root.strong ? Look.carbon : root.active ? Look.accent : root.on-art ? white : Look.text;
+    property <length> icon-size:root.play-icon || root.marker!="" ? 16px : 0px;
+    property <length> icon-gap:root.play-icon || root.marker=="sort" ? 6px : root.icon-size>0px ? 3px : 0px;
+    property <length> icon-space:root.icon-size+root.icon-gap;
+    property <length> content-width:min(root.width - 8px,action-caption.preferred-width+root.icon-space);
+    property <length> content-x:(root.width - root.content-width)/2;
     in property <bool> active;
     in property <bool> enabled: true;
     in property <bool> on-art;
@@ -29,10 +38,19 @@ export component Action inherits Rectangle {
         on-art ? (tap.has-hover ? #ffffff48 : #ffffff28) : tap.has-hover ? Look.hover : Look.button;
     opacity: !enabled ? 0.48 : tap.pressed ? 0.8 : 1;
     animate background {duration:110ms;}
-    if root.play-icon: Image{x:max(9px,(parent.width - action-caption.preferred-width - 23px)/2);width:16px;height:16px;source:@image-url("play.svg");}
-    action-caption:=Text { text:root.label; font-weight:600; font-size:14px; horizontal-alignment:center; vertical-alignment:center;
-        x:root.play-icon ? 26px : 4px;width:parent.width - (root.play-icon ? 30px : 8px); overflow:elide;
-        color:root.strong ? Look.carbon : root.active ? Look.accent : root.on-art ? white : Look.text; }
+    // Keep each icon next to its caption, even on full-width rows.
+    if root.icon-size>0px:Image{
+        x:root.content-x+(root.trailing ? root.content-width - self.width : 0px);
+        y:(parent.height - self.height)/2; width:root.icon-size; height:root.icon-size;
+        colorize:root.ink;opacity:root.play-icon ? 1 : 0.85;
+        source:root.play-icon?@image-url("play.svg"):root.marker=="sort"?@image-url("sort.svg"):
+            root.marker=="left"?@image-url("prev.svg"):root.marker=="right"?@image-url("next.svg"):
+            root.marker=="up"?@image-url("up.svg"):@image-url("down.svg");
+    }
+    action-caption:=Text { text:root.label; font-weight:600; font-size:root.caption-size; horizontal-alignment:center; vertical-alignment:center;
+        x:root.content-x+(root.trailing ? 0px : root.icon-space);y:0;height:100%;
+        width:max(0px,root.content-width - root.icon-space);overflow:elide;
+        color:root.ink; }
     tap := TouchArea { enabled:root.enabled; mouse-cursor:pointer; clicked => {root.tapped();} }
 }
 export component Field inherits Rectangle {

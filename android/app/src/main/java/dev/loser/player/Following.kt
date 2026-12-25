@@ -11,6 +11,8 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
@@ -45,8 +47,9 @@ internal suspend fun Router.track(op:String,id:String="",offset:Int=0,force:Bool
     return result
 }
 @Composable private fun rememberTrack(r:Router):(String,String,Int)->Unit{
-    val scope=rememberCoroutineScope()
-    val context=LocalContext.current
+    // Closing the menu must not cancel its write before the list is updated.
+    val scope=LocalLifecycleOwner.current.lifecycleScope
+    val context=LocalContext.current.applicationContext
     return {op,id,offset->scope.launch{
         try{
             val v=r.track(op,id,offset,force=op=="refresh")
@@ -245,6 +248,7 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     val current=rows.filter{matchesFollow(it,filter)}
     val h=rows.filter{!it.b("Caught")&&it.n("Total")>0}.maxByOrNull{maxOf(it.n("LastWatch"),it.n("Added"))}
     val order=listOf("最近观看","最近更新","最近加入","剧名排序")
+    if(dialog=="sync")FollowSyncDialog(r){dialog=""}
     if(dialog=="news")NewEpisodes(r){dialog=""}
     if(dialog=="sort")RemoteAlertDialog(onDismissRequest={dialog=""},title={Heading("排序")},text={
         Column{order.forEachIndexed{i,s->Pill(s,state.n("Sort").toInt()==i){choose("sort","",i);dialog=""}}}
@@ -267,6 +271,11 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
                     val count=if(i==0)rows.size else rows.count{matchesFollow(it,i)}
                     Text(t+(if(i<2)" $count" else ""),Modifier.action(filter==i){filter=i}.padding(11.dp,8.dp),fontWeight=FontWeight.Medium,fontSize=13.sp,color=if(filter==i)Lime else Gray)
                 }}
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("局域网同步",Modifier.action{dialog="sync"}.padding(horizontal=13.dp,vertical=10.dp),color=Lime,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                    Spacer(Modifier.width(10.dp))
+                    Text("与其他设备共享追剧进度",color=Gray,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
                 Notice(state.s("Warning"))
             }
         }

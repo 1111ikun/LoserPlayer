@@ -222,7 +222,11 @@ pub(super) fn libraries(ui: &WindowUI) {
             if gen.load(Ordering::Relaxed) != ticket {
                 return;
             }
+            let was_hidden = ui.get_no_banner();
             ui.set_no_banner(v["Home"]["NoBanner"] == true);
+            if was_hidden && !ui.get_no_banner() && ui.get_cards().row_count() > 0 {
+                art::prepare_slides(&ui);
+            }
             ui.set_no_resume(v["Home"]["NoResume"] == true);
             state(|s| s.rails.libraries = libs);
             next_libs(&ui);
@@ -349,7 +353,12 @@ fn next_libs(ui: &WindowUI) {
 }
 
 pub(super) fn warm(ui: &WindowUI, id: String) {
-    if id.is_empty() || ui.get_busy() || ui.get_playing() || !ui.get_dialog().is_empty() {
+    if ui.get_in_tray()
+        || id.is_empty()
+        || ui.get_busy()
+        || ui.get_playing()
+        || !ui.get_dialog().is_empty()
+    {
         return;
     }
     let login = state(|s| s.login);
@@ -417,6 +426,11 @@ fn header(ui: &WindowUI, meta: &Value) -> (Arc<AtomicUsize>, usize) {
         s.rails.revision.clone()
     });
     let ticket = gen.fetch_add(1, Ordering::Relaxed) + 1;
+    header_images(ui, meta, &gen, ticket);
+    (gen, ticket)
+}
+
+fn header_images(ui: &WindowUI, meta: &Value, gen: &Arc<AtomicUsize>, ticket: usize) {
     ui.set_detail_logo(Image::default());
     let photo = if meta["Type"] == "Episode" { 6 } else { 2 };
     ui.set_backdrop(Image::default());
@@ -439,7 +453,38 @@ fn header(ui: &WindowUI, meta: &Value) -> (Arc<AtomicUsize>, usize) {
             },
         );
     }
-    (gen, ticket)
+}
+
+// Restore only the shelf prefixes that had been exposed. Their horizontal
+// offsets and the scroll view itself remain in place while hidden.
+#[cfg(windows)]
+pub(super) fn restore_images(ui: &WindowUI) {
+    let (gen, item) = state(|s| (s.rails.revision.clone(), s.detail.clone()));
+    if ui.get_can_play() && !text(&item, "Id").is_empty() {
+        header_images(ui, &item, &gen, gen.load(Ordering::Relaxed));
+    }
+    for detail in [true, false] {
+        let (tag, counts) = state(|s| {
+            let (tag, groups) = if detail {
+                (s.rails.revision.clone(), &mut s.rails.detail)
+            } else {
+                (s.epoch.clone(), &mut s.rails.home)
+            };
+            (
+                tag,
+                groups
+                    .iter_mut()
+                    .map(|r| std::mem::take(&mut r.queued))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let ticket = tag.load(Ordering::Relaxed);
+        for (idx, count) in counts.into_iter().enumerate() {
+            if count > 0 {
+                load_art(ui, detail, idx, count, tag.clone(), ticket);
+            }
+        }
+    }
 }
 
 fn cast_cards(detail: &Value) -> Vec<Value> {

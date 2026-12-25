@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// Only retain the public numeric identifier used for the home carousel.
+// Keep only canonical public work IDs. Never send arbitrary metadata as a filter.
 // An unexpected provider type must never make the library fail to parse.
 type providerIDs map[string]string
 
@@ -27,20 +27,45 @@ func (ids *providerIDs) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	for name, raw := range fields {
-		if strings.EqualFold(name, "tmdb") {
-			var value json.Number
-			if json.Unmarshal(raw, &value) == nil {
-				if n, err := strconv.ParseUint(value.String(), 10, 32); err == nil && n > 0 {
-					*ids = providerIDs{"Tmdb": strconv.FormatUint(n, 10)}
-					break
-				}
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			var n json.Number
+			if json.Unmarshal(raw, &n) != nil {
+				continue
 			}
+			value = n.String()
 		}
+		value = strings.TrimSpace(value)
+		var key string
+		switch strings.ToLower(name) {
+		case "tmdb", "tvdb":
+			n, err := strconv.ParseUint(value, 10, 32)
+			if err != nil || n == 0 {
+				continue
+			}
+			key = "Tmdb"
+			if strings.EqualFold(name, "tvdb") {
+				key = "Tvdb"
+			}
+			value = strconv.FormatUint(n, 10)
+		case "imdb":
+			if !imdbWork.MatchString(value) {
+				continue
+			}
+			key = "Imdb"
+		default:
+			continue
+		}
+		if *ids == nil {
+			*ids = providerIDs{}
+		}
+		(*ids)[key] = value
 	}
 	return nil
 }
 
 var (
+	imdbWork       = regexp.MustCompile(`^tt[0-9]{6,12}$`)
 	tmdbPath       = regexp.MustCompile(`^/[a-zA-Z0-9_-]{1,100}\.(jpg|png)$`)
 	tmdbCredential = regexp.MustCompile(`^([a-fA-F0-9]{32}|[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$`)
 	errBanner      = errors.New("未能取得高清横图")

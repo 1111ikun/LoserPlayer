@@ -361,6 +361,13 @@ fn load_selected_source(ui: &WindowUI, chosen: usize) {
     });
 }
 
+#[cfg(windows)]
+pub(super) fn restore_images(ui: &WindowUI) {
+    state(|s| s.episodes.images.fill(false));
+    let cols = (ui.window().size().width as f32 / ui.window().scale_factor() / 238.) as usize;
+    load_images(ui, ui.get_episode_pos().max(0) as usize, cols.max(2));
+}
+
 fn load_images(ui: &WindowUI, chosen: usize, cols: usize) {
     let count = ui.get_episode_cards().row_count();
     let first = chosen.min(count.saturating_sub(cols));

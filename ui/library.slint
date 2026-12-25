@@ -1,4 +1,5 @@
 import { ScrollView, ListView, CheckBox } from "std-widgets.slint";
+import { ShareDialog, ShareUI } from "share.slint";
 import { Look, Label, Action, Round } from "common.slint";
 
 export struct Feature {
@@ -11,6 +12,7 @@ export struct Variant {
 }
 export struct Chapter { number:string, done:bool, active:bool }
 export global LibraryUI {
+    callback visible-art(bool, int, int);
     in-out property <string> page;
     in-out property <length> series-scroll;
     in-out property <length> search-scroll;
@@ -105,7 +107,7 @@ export component FollowLine inherits Rectangle {
     property <length> step:(self.width+17px)/self.cols;
     height:(self.step - 17px)*0.5625+122px;clip:true;
     Heading{x:0;y:0;height:33px;text:"正在追剧";font-size:21px;}
-    Action{x:118px;y:0;width:89px;height:32px;label:"全部追剧  ›";tapped=>{LibraryUI.act("following",0);}}
+    Action{x:118px;y:0;width:89px;height:32px;label:"全部追剧";marker:"right";trailing:true;tapped=>{LibraryUI.act("following",0);}}
     Round{x:parent.width - 76px;y:0;width:31px;height:31px;icon:@image-url("prev.svg");enabled:root.start>0;hit=>{root.start=max(0,root.start - root.cols);}}
     Round{x:parent.width - 33px;y:0;width:31px;height:31px;icon:@image-url("next.svg");enabled:root.start+root.cols<LibraryUI.home.length;hit=>{root.start=min(LibraryUI.home.length - root.cols,root.start+root.cols);}}
     for row[i] in LibraryUI.home:ShowTile{compact:true;data:row;x:(i - min(root.start,max(0,LibraryUI.home.length - root.cols)))*root.step;y:47px;width:root.step - 17px;height:root.height - self.y;
@@ -150,12 +152,17 @@ export component SeriesPage inherits Rectangle {
             property<int> cols:max(3,round(self.width/317px));
             property<length> step:(self.width+20px)/self.cols;
             property<length> line-height:(self.step - 20px)*0.5625+80px;
+            property<int> first:max(0,floor((-LibraryUI.series-scroll - self.y - 113px)/self.line-height) - 1)*self.cols;
+            property<int> last:self.first+(ceil(root.height/self.line-height)+3)*self.cols;
+            changed first => {LibraryUI.visible-art(true,self.first,self.last);}
+            changed last => {LibraryUI.visible-art(true,self.first,self.last);}
             height:133px+ceil(LibraryUI.shows.length/self.cols)*self.line-height;
             Heading{x:0;y:0;height:41px;width:228px;text:"我的追剧   "+LibraryUI.total;font-size:26px;}
             HorizontalLayout{x:parent.width - self.width;y:0;width:self.preferred-width;height:36px;spacing:9px;
-                Action{width:118px;active:LibraryUI.unread>0;label:"更新  "+LibraryUI.unread;tapped=>{LibraryUI.act("inbox",0);}}
+                Action{width:106px;label:"局域网同步";tapped=>{ShareUI.action("show","");}}
+                Action{width:110px;active:LibraryUI.unread>0;label:"更新  "+LibraryUI.unread;tapped=>{LibraryUI.act("inbox",0);}}
                 Action{width:106px;active:LibraryUI.protected;label:LibraryUI.protected?"防剧透  开":"防剧透  关";tapped=>{LibraryUI.act("shield",0);}}
-                Action{width:120px;label:"⇅  "+["最近观看","最近更新","最近追剧","剧名排序"][LibraryUI.sort];tapped=>{LibraryUI.act("sort",mod(LibraryUI.sort+1,4));}}
+                Action{width:120px;marker:"sort";label:["最近观看","最近更新","最近追剧","剧名排序"][LibraryUI.sort];tapped=>{LibraryUI.act("sort",mod(LibraryUI.sort+1,4));}}
                 Action{width:78px;label:"刷新";enabled:!LibraryUI.working;tapped=>{LibraryUI.act("refresh",0);}}
             }
             HorizontalLayout{x:0;y:56px;height:35px;spacing:9px;
@@ -163,8 +170,9 @@ export component SeriesPage inherits Rectangle {
                     width:i==1?108px:85px;active:LibraryUI.filter==i;label:name;tapped=>{LibraryUI.act("filter",i);}}
             }
             Label{x:492px;y:56px;height:35px;width:parent.width - 492px;text:LibraryUI.note;horizontal-alignment:right;color:Look.warning;}
-            if LibraryUI.shows.length==0:Label{y:139px;height:50px;text:LibraryUI.total==0?"在剧集详情页点击「＋ 追剧」，从这里接着看":"暂无符合条件的剧集";horizontal-alignment:center;font-size:17px;}
+            if LibraryUI.shows.length==0:Label{y:139px;height:50px;text:LibraryUI.total==0?"在剧集详情页点击「追剧」，从这里接着看":"暂无符合条件的剧集";horizontal-alignment:center;font-size:17px;}
             for show[i] in LibraryUI.shows:ShowTile{
+                visible:i>=grid.first && i<grid.last;
                 x:mod(i,grid.cols)*grid.step;y:113px+floor(i/grid.cols)*grid.line-height;
                 width:grid.step - 20px;height:grid.line-height - 14px;data:show;
                 open=>{LibraryUI.act("show-detail",i);}play=>{LibraryUI.act("show-play",i);}manage=>{LibraryUI.act("show-manage",i);}
@@ -181,6 +189,10 @@ export component SearchPage inherits Rectangle {
             property<int> cols:max(4,round(self.width/205px));
             property<length> step:(self.width+18px)/self.cols;
             property<length> line-height:(self.step - 18px)*1.49+130px;
+            property<int> first:max(0,floor((-LibraryUI.search-scroll - self.y - 80px)/self.line-height) - 1)*self.cols;
+            property<int> last:self.first+(ceil(root.height/self.line-height)+3)*self.cols;
+            changed first => {LibraryUI.visible-art(false,self.first,self.last);}
+            changed last => {LibraryUI.visible-art(false,self.first,self.last);}
             height:112px+ceil(LibraryUI.results.length/self.cols)*self.line-height;
             Heading{x:0;y:0;height:40px;width:parent.width - 523px;text:LibraryUI.note;font-size:25px;}
             Label{x:0;y:42px;height:24px;width:parent.width - 300px;text:LibraryUI.issue;}
@@ -189,6 +201,7 @@ export component SearchPage inherits Rectangle {
                 for title[i] in ["全部","电影","剧集"]:Action{width:70px;label:title;active:LibraryUI.category==i;tapped=>{LibraryUI.act("category",i);}}
             }
             for data[i] in LibraryUI.results:Rectangle{
+                visible:i>=grid.first && i<grid.last;
                 x:mod(i,grid.cols)*grid.step;y:80px+floor(i/grid.cols)*grid.line-height;width:grid.step - 18px;height:grid.line-height - 20px;
                 image:=Thumbnail{width:100%;y:0;height:parent.width*1.49;picture:data.art;title:data.title;zoom:tap.has-hover;}
                 Heading{x:0;y:image.height+9px;height:23px;text:data.title;font-size:16px;}
@@ -216,7 +229,7 @@ component SourcePanel inherits Rectangle {
     poster:=Rectangle{x:0;y:0;width:min(431px,parent.width*0.32);height:100%;background:Look.panel;clip:true;
         if LibraryUI.movie.art.width>0:Image{width:100%;height:100%;source:LibraryUI.movie.art;image-fit:cover;}
         Rectangle{background:@linear-gradient(180deg,#0c101425 0%,#0d101311 25%,#101317ee 65%,#101317 83%);}
-        Action{x:29px;y:31px;width:119px;label:"‹   返回";tapped=>{LibraryUI.act("close",0);}}
+        Action{x:29px;y:31px;width:119px;marker:"left";label:"返回";tapped=>{LibraryUI.act("close",0);}}
         VerticalLayout{x:30px;y:parent.height - 319px;width:parent.width - 59px;height:280px;spacing:5px;
             Heading{height:59px;text:LibraryUI.movie.title;font-size:32px;}
             Label{height:25px;text:LibraryUI.movie.info;font-size:15px;}
@@ -236,7 +249,7 @@ component SourcePanel inherits Rectangle {
         HorizontalLayout{x:0;y:85px;height:34px;spacing:7px;
             for label[i] in ["全部","4K","国语","中文字幕","≤ 20 Mbps"]:Action{width:i<3?56px:i==3?83px:97px;label:label;active:i==LibraryUI.quality;tapped=>{LibraryUI.act("quality",i);}}
         }
-        Action{x:parent.width - 125px;y:85px;width:125px;height:34px;label:["⇅   默认顺序","↓   码率优先","↑   节省流量"][LibraryUI.order];tapped=>{LibraryUI.act("order",mod(LibraryUI.order+1,3));}}
+        Action{x:parent.width - 125px;y:85px;width:125px;height:34px;marker:["sort","down","up"][LibraryUI.order];label:["默认顺序","码率优先","节省流量"][LibraryUI.order];tapped=>{LibraryUI.act("order",mod(LibraryUI.order+1,3));}}
         Rectangle{x:0;y:132px;width:parent.width - 16px;height:33px;
             Label{x:15px;width:parent.width*0.23;text:"服务器";}
             Label{x:parent.width*0.265;width:parent.width*0.19;text:"画面 / 编码";}
@@ -267,7 +280,7 @@ component SourcePanel inherits Rectangle {
             }
         }
         if LibraryUI.variants.length==0:Label{y:184px;height:60px;text:LibraryUI.unrated>0?"暂无可比版本，展开下方列表可手动选择":"暂无符合条件的版本";horizontal-alignment:center;}
-        if LibraryUI.unrated>0:Action{y:parent.height - 143px;width:100%;height:33px;label:"未提供码率  ·  "+LibraryUI.unrated+" 个版本       "+(LibraryUI.expanded?"收起  ↑":"展开  ↓");tapped=>{LibraryUI.act("expand",0);}}
+        if LibraryUI.unrated>0:Action{y:parent.height - 143px;width:100%;height:33px;label:"未提供码率  ·  "+LibraryUI.unrated+" 个版本  ·  "+(LibraryUI.expanded?"收起":"展开");trailing:true;marker:LibraryUI.expanded?"up":"down";tapped=>{LibraryUI.act("expand",0);}}
         if LibraryUI.can-sync:CheckBox{x:0;y:parent.height - 106px;height:30px;checked<=>LibraryUI.sync;text:"同步本集到当前服的追剧进度";}
         Rectangle{y:parent.height - 74px;width:100%;height:1px;background:Look.edge;}
         Heading{x:0;y:parent.height - 65px;width:parent.width - 317px;height:25px;text:LibraryUI.selected;font-size:16px;}
@@ -279,6 +292,7 @@ component SourcePanel inherits Rectangle {
 export component LibraryDialog inherits Rectangle {
     background:#000000a8;
     TouchArea{clicked=>{LibraryUI.act("close",0);}}
+    if LibraryUI.modal=="sync":ShareDialog{}
     if LibraryUI.modal=="versions":SourcePanel{}
     if LibraryUI.modal=="manage":Rectangle{width:412px;height:386px;border-radius:23px;background:Look.panel;TouchArea{}
         VerticalLayout{padding:26px;spacing:10px;

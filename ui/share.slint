@@ -1,0 +1,74 @@
+import { Look, Label, Action, Field } from "common.slint";
+import { ScrollView } from "std-widgets.slint";
+export struct SharePeer {name:string, pin:string, address:string, online:bool}
+export global ShareUI {
+    in-out property<[SharePeer]> devices;
+    in-out property<[SharePeer]> nearby;
+    in-out property<string> code;
+    in-out property<string> request;
+    in-out property<string> status;
+    in-out property<string> address;
+    in-out property<string> entry;
+    in-out property<string> removing;
+    in-out property<bool> paused;
+    in-out property<bool> approved;
+    in-out property<bool> inviting;
+    in-out property<int> seconds;
+    callback action(string,string);
+}
+component PeerRow inherits Rectangle {
+    in property<SharePeer> device;
+    in property<bool> new-device;
+    height:56px; background:Look.inset; border-radius:10px;
+    Rectangle{x:17px;width:8px;height:8px;border-radius:4px;background:root.new-device||root.device.online?Look.neon:Look.edge;}
+    Label{x:37px;y:6px;height:22px;width:parent.width - 216px;text:root.device.name;color:Look.text;font-weight:650;}
+    Label{x:37px;y:28px;height:21px;width:parent.width - 216px;font-size:12px;text:root.new-device?root.device.address:(root.device.online?"在线":"离线")+"    "+root.device.address;}
+    if root.new-device: Action{x:parent.width - 99px;width:87px;height:33px;active:true;label:"连接";tapped=>{ShareUI.action("connect",root.device.pin);}}
+    if !root.new-device && ShareUI.removing!=root.device.pin: Action{x:parent.width - 99px;width:87px;height:33px;label:"移除";tapped=>{ShareUI.removing=root.device.pin;}}
+    if !root.new-device && ShareUI.removing==root.device.pin: HorizontalLayout{x:parent.width - 186px;width:174px;height:33px;spacing:6px;
+        Action{label:"取消";tapped=>{ShareUI.removing="";}}
+        Action{width:94px;label:"确认移除";tapped=>{ShareUI.action("forget",root.device.pin);ShareUI.removing="";}}
+    }
+}
+export component ShareDialog inherits Rectangle {
+    width:578px;height:552px;background:Look.panel;border-radius:22px;
+    TouchArea{}
+    Timer{interval:1s;running:true;triggered=>{ShareUI.action("status","");}}
+    Label{x:25px;y:19px;width:390px;height:36px;color:white;font-weight:700;font-size:23px;text:"局域网追剧同步";}
+    Action{x:parent.width - 103px;y:20px;width:77px;label:"关闭";tapped=>{ShareUI.action("close","");}}
+    Label{x:26px;y:63px;width:530px;height:26px;text:"同一服务器、同一账号的设备可同步追剧、集数进度、置顶、静音和已读。";}
+    if ShareUI.code!="":Rectangle{x:26px;y:111px;width:parent.width - 52px;height:280px;background:Look.inset;border-radius:16px;
+        Label{y:25px;height:29px;horizontal-alignment:center;text:"请与「"+ShareUI.request+"」核对配对码";color:white;font-size:17px;}
+        Label{y:67px;height:68px;horizontal-alignment:center;text:ShareUI.code;font-size:42px;letter-spacing:5px;color:Look.neon;font-weight:700;}
+        Label{y:151px;height:28px;horizontal-alignment:center;text:ShareUI.approved?"已确认，等待对方同意…":"请仅在两端数字一致时确认，两端都会合并追剧列表。";}
+        HorizontalLayout{width:308px;y:204px;height:42px;spacing:12px;
+            Action{label:"取消";tapped=>{ShareUI.action("reject","");}}
+            Action{label:ShareUI.approved?"已确认":"确认配对";enabled:!ShareUI.approved;strong:true;tapped=>{ShareUI.action("approve",ShareUI.code);}}
+        }
+    }
+    if ShareUI.code=="":Rectangle{x:26px;y:103px;width:parent.width - 52px;height:parent.height - 170px;
+        if !ShareUI.inviting:HorizontalLayout{y:0;width:self.preferred-width;x:0;height:39px;spacing:11px;
+            Action{width:131px;strong:true;enabled:!ShareUI.paused;label:"添加设备";tapped=>{ShareUI.action("open","");}}
+            if ShareUI.devices.length>0:Action{width:112px;label:ShareUI.paused?"恢复同步":"暂停同步";tapped=>{ShareUI.action("pause","");}}
+        }
+        if ShareUI.inviting: Rectangle{y:0;height:127px;
+            Label{y:0;height:24px;text:"本机  "+ShareUI.address+"     ·     "+ShareUI.seconds+" 秒";color:Look.accent;font-weight:600;}
+            Label{y:26px;height:24px;text:"两端都点「添加设备」，在其中一端选择附近设备或输入对方地址。";}
+            Field{x:0;y:59px;height:40px;width:319px;placeholder:"例如 192.168.1.10:50120";value<=>ShareUI.entry;}
+            Action{x:329px;y:59px;height:40px;width:94px;label:"连接";enabled:ShareUI.entry!="";tapped=>{ShareUI.action("manual","");}}
+            Action{x:433px;y:59px;height:40px;width:93px;label:"停止添加";tapped=>{ShareUI.action("close-invite","");}}
+        }
+        ScrollView{y:ShareUI.inviting?114px:55px;height:parent.height - self.y;width:100%;horizontal-scrollbar-policy:always-off;
+            VerticalLayout{spacing:7px;
+                if ShareUI.inviting:Label{height:25px;text:ShareUI.nearby.length>0?"附近的设备":"正在查找附近设备…";}
+                if ShareUI.inviting:VerticalLayout{spacing:6px;
+                    for p in ShareUI.nearby:PeerRow{device:p;new-device:true;}
+                }
+                Label{height:27px;text:"已配对设备   "+ShareUI.devices.length;color:white;font-weight:650;}
+                for p in ShareUI.devices:PeerRow{device:p;}
+                if ShareUI.devices.length==0 && !ShareUI.inviting:Label{height:65px;wrap:word-wrap;text:"打开另一台设备的「追剧 → 局域网同步」，在两端选择添加设备并核对六位码。绑定后再次上线会自动同步，关闭主窗口到托盘也能同步。";}
+            }
+        }
+    }
+    Label{x:26px;y:parent.height - 57px;height:45px;width:parent.width - 52px;wrap:word-wrap;color:ShareUI.paused?Look.warning:Look.muted;text:ShareUI.paused?"同步已暂停":ShareUI.status;}
+}

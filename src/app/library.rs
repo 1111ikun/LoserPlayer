@@ -8,7 +8,7 @@ pub(super) struct Library {
     #[cfg(windows)]
     receipt: String,
     track_art: Arc<AtomicUsize>,
-    search_art: Arc<AtomicUsize>,
+    grid: Grid,
     picker_art: Arc<AtomicUsize>,
     jobs: [i64; 2],
     generation: [Arc<AtomicUsize>; 2],
@@ -19,6 +19,7 @@ pub(super) struct Library {
     term: String,
     series: String,
     pending: Value,
+    picker_item: Value,
 }
 
 fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
@@ -181,6 +182,96 @@ fn set_art(m: ModelRc<Feature>, key: &str, img: Image) {
         }
     }
 }
+// Keep the filtered indices, not a second copy of the server's metadata.
+// The model owns decoded art only around the viewport. A weak range also
+// invalidates outstanding requests if a filter or the entire view changes.
+#[derive(Default)]
+struct Grid {
+    indices: Vec<usize>,
+    window: Rc<std::cell::Cell<(usize, usize)>>,
+}
+fn grid_art(
+    ui: &WindowUI,
+    following: bool,
+    range: Option<(usize, usize)>,
+    indices: Option<Vec<usize>>,
+) {
+    let lib = ui.global::<LibraryUI>();
+    if lib.get_page() != if following { "following" } else { "search" } {
+        return;
+    }
+    let list = if following {
+        lib.get_shows()
+    } else {
+        lib.get_results()
+    };
+    let (old, visible, guard, jobs) = state(|s| {
+        let lib = &mut s.library;
+        let grid = &mut lib.grid;
+        let mut old = grid.window.get();
+        let (first, last) = range.unwrap_or_else(|| if old.1 == 0 { (0, 24) } else { old });
+        if let Some(indices) = indices {
+            grid.indices = indices;
+            grid.window = Rc::default();
+            old = (0, 0);
+        }
+        grid.window.set((first, last));
+        let old = old.0..old.1.min(grid.indices.len());
+        let visible = first..last.min(grid.indices.len());
+        let data = rows(
+            if following {
+                &lib.tracking
+            } else {
+                &lib.results
+            },
+            "Items",
+        );
+        let jobs = visible
+            .clone()
+            .filter(|i| !old.contains(i))
+            .filter_map(|i| {
+                let it = data.get(grid.indices[i])?;
+                Some((i, if following { &it["Show"] } else { it }.clone()))
+            })
+            .collect::<Vec<_>>();
+        (old, visible, Rc::downgrade(&grid.window), jobs)
+    });
+    for i in old.filter(|i| !visible.contains(i)) {
+        if let Some(mut f) = list.row_data(i).filter(|f| f.art.size().width > 0) {
+            f.art = Image::default();
+            list.set_row_data(i, f);
+        }
+    }
+    for (i, it) in jobs {
+        let id = text(&it, "Id");
+        let window = guard.clone();
+        art::request(
+            ui,
+            &it,
+            i32::from(following),
+            if i < visible.start + 12 { 1 } else { 2 },
+            move || {
+                window.upgrade().is_some_and(|w| {
+                    let (first, last) = w.get();
+                    (first..last).contains(&i)
+                })
+            },
+            move |ui, img| {
+                let Some(img) = img else { return };
+                let lib = ui.global::<LibraryUI>();
+                let list = if following {
+                    lib.get_shows()
+                } else {
+                    lib.get_results()
+                };
+                if let Some(mut f) = list.row_data(i).filter(|f| f.key == id.as_str()) {
+                    f.art = img;
+                    list.set_row_data(i, f);
+                }
+            },
+        );
+    }
+}
 fn render_tracking(ui: &WindowUI) {
     let lib = ui.global::<LibraryUI>();
     let filter = lib.get_filter();
@@ -210,7 +301,9 @@ fn render_tracking(ui: &WindowUI) {
     let mut shows = Vec::new();
     let mut home = Vec::new();
     let mut images = Vec::new();
-    for d in all {
+    let mut indices = Vec::new();
+    let following = lib.get_page() == "following";
+    for (index, d) in all.iter().enumerate() {
         let f = tracked(d);
         if f.count > 0 {
             let mut msg = f.clone();
@@ -229,13 +322,12 @@ fn render_tracking(ui: &WindowUI) {
             && position(&d["Next"]) == 0
             && !resume.iter().any(|id| id == f.key.as_str())
             && home.len() < 10;
-        if show {
+        if show && following {
+            indices.push(index);
             shows.push(f.clone())
         }
         if continue_on_home {
-            home.push(f.clone())
-        }
-        if continue_on_home || (show && lib.get_page() == "following") {
+            home.push(f);
             images.push(&d["Show"])
         }
     }
@@ -310,6 +402,9 @@ fn render_tracking(ui: &WindowUI) {
                     move |ui, img| {
                         if let Some(img) = img {
                             let l = ui.global::<LibraryUI>();
+                            if l.get_page() != "following" {
+                                return;
+                            }
                             if mode == 5 {
                                 l.set_logo(img)
                             } else {
@@ -338,12 +433,12 @@ fn render_tracking(ui: &WindowUI) {
             move |ui, img| {
                 if let Some(img) = img {
                     let l = ui.global::<LibraryUI>();
-                    set_art(l.get_home(), &key, img.clone());
-                    set_art(l.get_shows(), &key, img);
+                    set_art(l.get_home(), &key, img);
                 }
             },
         );
     }
+    grid_art(ui, true, None, Some(indices));
 }
 pub(super) fn sync(ui: &WindowUI, refresh: bool) {
     track(ui, if refresh { "auto" } else { "list" }, "", 0)
@@ -503,25 +598,18 @@ fn open_show(ui: &WindowUI, op: &str, i: usize) {
 
 fn result_page(ui: &WindowUI) {
     let l = ui.global::<LibraryUI>();
-    let (v, term, tag) = state(|s| {
-        (
-            s.library.results.clone(),
-            s.library.term.clone(),
-            s.library.search_art.clone(),
-        )
-    });
-    let ticket = bump(&tag);
+    let (v, term) = state(|s| (s.library.results.clone(), s.library.term.clone()));
     let category = l.get_category();
-    let items: Vec<_> = rows(&v, "Items")
-        .iter()
-        .filter(|it| match category {
-            1 => it["Type"] == "Movie",
-            2 => it["Type"] == "Series",
+    let items = rows(&v, "Items");
+    let indices: Vec<_> = (0..items.len())
+        .filter(|&i| match category {
+            1 => items[i]["Type"] == "Movie",
+            2 => items[i]["Type"] == "Series",
             _ => true,
         })
         .collect();
-    l.set_note(format!("搜索「{term}」   {}", items.len()).into());
-    l.set_results(model(items.iter().map(|it| feature(it)).collect()));
+    l.set_note(format!("搜索「{term}」   {}", indices.len()).into());
+    l.set_results(model(indices.iter().map(|&i| feature(&items[i])).collect()));
     l.set_more(v["More"] == true && num(&v, "Pending") == 0);
     let groups = rows(&v, "Groups");
     let failed = groups.iter().filter(|g| g["Failed"] == true).count();
@@ -543,22 +631,7 @@ fn result_page(ui: &WindowUI) {
         ])
         .into(),
     );
-    for (i, it) in items.into_iter().enumerate() {
-        let id = text(it, "Id");
-        let gen = tag.clone();
-        art::request(
-            ui,
-            it,
-            0,
-            if i < 12 { 1 } else { 2 },
-            move || active(&gen, ticket),
-            move |ui, img| {
-                if let Some(img) = img {
-                    set_art(ui.global::<LibraryUI>().get_results(), &id, img);
-                }
-            },
-        );
-    }
+    grid_art(ui, false, None, Some(indices));
 }
 fn rate(v: &Value) -> String {
     let r = num(v, "Rate");
@@ -732,8 +805,10 @@ fn end(ui: &WindowUI, idx: usize) {
     if idx == 1 {
         state(|s| {
             bump(&s.library.picker_art);
+            s.library.picker_item = Value::Null;
         });
         ui.global::<LibraryUI>().set_modal("".into());
+        ui.global::<LibraryUI>().set_movie(Feature::default());
     }
 }
 fn query(ui: &WindowUI, idx: usize, kind: &str, id: String) {
@@ -813,6 +888,7 @@ pub(super) fn search(ui: &WindowUI) {
         return;
     }
     let l = ui.global::<LibraryUI>();
+    leave(ui);
     l.set_across(true);
     ui.set_dialog("".into());
     ui.set_drawer(false);
@@ -847,6 +923,7 @@ fn versions(ui: &WindowUI, d: &Value) {
     let gen = state(|s| {
         s.library.options = Value::Null;
         s.library.chosen = None;
+        s.library.picker_item = d.clone();
         s.library.picker_art.clone()
     });
     version_page(ui);
@@ -854,6 +931,10 @@ fn versions(ui: &WindowUI, d: &Value) {
     l.set_version_note("正在汇总各服版本…".into());
     query(ui, 1, "versions", id);
     l.set_modal("versions".into());
+    picker_image(ui, d, gen);
+}
+
+fn picker_image(ui: &WindowUI, d: &Value, gen: Arc<AtomicUsize>) {
     let ticket = bump(&gen);
     art::request(
         ui,
@@ -909,11 +990,16 @@ pub(super) fn leave(ui: &WindowUI) {
     if l.get_page() == "search" {
         end(ui, 0);
         state(|s| {
-            bump(&s.library.search_art);
             s.library.results = Value::Null;
         });
         l.set_results(ModelRc::default());
     }
+    if l.get_page() == "following" {
+        l.set_shows(ModelRc::default());
+        l.set_logo(Image::default());
+        l.set_hero(Feature::default());
+    }
+    state(|s| s.library.grid = Grid::default());
     l.set_page("".into());
 }
 pub(super) fn clear(ui: &WindowUI) {
@@ -941,7 +1027,27 @@ pub(super) fn dedup(ui: &WindowUI) {
         render_tracking(ui)
     }
 }
+#[cfg(windows)]
+pub(super) fn restore_images(ui: &WindowUI) {
+    let lib = ui.global::<LibraryUI>();
+    dedup(ui);
+    if lib.get_page() == "search" {
+        result_page(ui);
+    }
+    if lib.get_modal() == "versions" {
+        let (it, tag) = state(|s| (s.library.picker_item.clone(), s.library.picker_art.clone()));
+        picker_image(ui, &it, tag);
+    }
+}
+
 pub(super) fn init(ui: &WindowUI) {
+    let weak = ui.as_weak();
+    ui.global::<LibraryUI>()
+        .on_visible_art(move |following, first, last| {
+            if let Some(ui) = weak.upgrade().filter(|_| last > first && first >= 0) {
+                grid_art(&ui, following, Some((first as usize, last as usize)), None);
+            }
+        });
     let weak = ui.as_weak();
     ui.global::<LibraryUI>().on_act(move |op, i| {
         let ui = weak.unwrap();
@@ -956,7 +1062,10 @@ pub(super) fn init(ui: &WindowUI) {
             }
             "leave" => leave(&ui),
             "close" => {
-                if l.get_modal() == "versions" {
+                if l.get_modal() == "sync" {
+                    ui.global::<crate::ShareUI>()
+                        .invoke_action("close".into(), "".into());
+                } else if l.get_modal() == "versions" {
                     end(&ui, 1)
                 } else {
                     l.set_modal("".into())

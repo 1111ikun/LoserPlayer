@@ -99,6 +99,7 @@ pub(super) fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
                     ui.set_active_id(active.into());
                     state(|s| s.login = num(&v, "LoginID"));
                     ui.set_logged(true);
+                    sharing::watch(&ui);
                     navigate(&ui, "latest");
                     if !notice.is_empty() {
                         ui.set_dialog("accounts".into());

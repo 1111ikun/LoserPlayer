@@ -167,7 +167,7 @@ func readLibraryItem(ctx context.Context, c *client, id string) (item, error) {
 	if id == "" {
 		return i, errScope
 	}
-	e := c.call(ctx, c.path()+"/Items/"+url.PathEscape(id)+"?Fields=ProviderIds,MediaSources,MediaStreams,UserData,ProductionYear,Overview,Status", nil, &i)
+	e := c.call(ctx, c.path()+"/Items/"+url.PathEscape(id)+"?Fields=ProviderIds,MediaSources,MediaStreams,UserData,ProductionYear,Overview,Status,OriginalTitle,SeriesId,SeriesName,SeasonId,ParentIndexNumber,IndexNumber", nil, &i)
 	if e != nil {
 		return i, e
 	}
@@ -215,74 +215,6 @@ func querySearch(ctx context.Context, c *client, term string, offset int) ([]ite
 		items = append(items, c.present(it))
 	}
 	return items, offset+len(items) < pg.TotalRecordCount || pg.TotalRecordCount == 0 && len(items) == 24, nil
-}
-func (j *exploreJob) matched(ctx context.Context, c *client) ([]item, string, error) {
-	if c == j.base {
-		return []item{j.anchor}, "", nil
-	}
-	tm := j.work.ProviderIds["Tmdb"]
-	if tm == "" || j.work.Type != "Series" && j.work.Type != "Movie" {
-		return nil, "缺少作品 ID，未合并", nil
-	}
-	args := url.Values{"UserId": {c.user}, "Recursive": {"true"}, "IncludeItemTypes": {j.work.Type}, "AnyProviderIdEquals": {"tmdb." + tm}, "Fields": {"ProviderIds,ProductionYear"}, "EnableImages": {"false"}, "Limit": {"12"}}
-	var page itemPage
-	if e := c.call(ctx, c.path()+"/Items?"+args.Encode(), nil, &page); e != nil {
-		return nil, "", e
-	}
-	var out []item
-	reason := "未找到相同作品"
-	for _, match := range page.Items[:min(len(page.Items), 12)] {
-		if match.Type != j.work.Type || match.Id == "" || strings.HasPrefix(match.Id, "lp~") || match.ProviderIds["Tmdb"] != tm {
-			continue
-		}
-		id := match.Id
-		if j.anchor.Type == "Episode" {
-			reason = "缺少当前集"
-			if j.anchor.ParentIndexNumber <= 0 || j.anchor.IndexNumber <= 0 {
-				return nil, "特别篇需手动选集", nil
-			}
-			target := j.anchor
-			// A season can have gaps. Never infer the id from an array index.
-			found := ""
-			for start := 0; start < 2000; {
-				q := url.Values{"UserId": {c.user}, "Season": {strconv.Itoa(target.ParentIndexNumber)}, "EnableImages": {"false"}, "EnableUserData": {"false"}, "Fields": {"SeriesId,ParentIndexNumber,IndexNumber"}, "StartIndex": {strconv.Itoa(start)}, "Limit": {"100"}, "IsMissing": {"false"}}
-				var ep itemPage
-				if e := c.call(ctx, "/Shows/"+url.PathEscape(id)+"/Episodes?"+q.Encode(), nil, &ep); e != nil {
-					return nil, "", e
-				}
-				for _, t := range ep.Items {
-					if (t.SeriesId == "" || t.SeriesId == id) && !t.IsMissing && !t.IsVirtualItem && t.IndexNumber == target.IndexNumber && t.ParentIndexNumber == target.ParentIndexNumber {
-						found = t.Id
-						break
-					}
-				}
-				start += len(ep.Items)
-				if found != "" || len(ep.Items) == 0 || ep.TotalRecordCount > 0 && start >= ep.TotalRecordCount || ep.TotalRecordCount == 0 && len(ep.Items) < 100 {
-					break
-				}
-			}
-			if found == "" {
-				continue
-			}
-			id = found
-		}
-		it, e := readLibraryItem(ctx, c, id)
-		if e != nil {
-			return nil, "", e
-		}
-		if it.Type != j.anchor.Type || it.IsMissing || it.IsVirtualItem || it.LocationType == "Virtual" {
-			continue
-		}
-		if it.Type == "Episode" {
-			if it.SeriesId != match.Id || it.IndexNumber != j.anchor.IndexNumber || it.ParentIndexNumber != j.anchor.ParentIndexNumber {
-				continue
-			}
-		} else if id := it.ProviderIds["Tmdb"]; id != "" && id != tm {
-			continue
-		}
-		out = append(out, it)
-	}
-	return out, reason, nil
 }
 func (j *exploreJob) fetch(ctx context.Context, c *client, g *exploreGroup) error {
 	if j.request.Kind == "search" {

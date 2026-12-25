@@ -12,6 +12,26 @@ import (
 	"time"
 )
 
+func TestTrayArtTrimPreservesNewestAndPending(t *testing.T) {
+	a := artworkCache{entries: make(map[string]*artEntry)}
+	pending := &artEntry{path: "in-flight", done: make(chan struct{})}
+	a.entries[pending.path] = pending
+	for _, name := range []string{"old", "recent", "new"} {
+		e := &artEntry{path: name, data: []byte{1, 2, 3}}
+		a.entries[name] = e
+		e.el = a.order.PushFront(e)
+		a.bytes += len(e.data)
+	}
+	a.trimLocked(6)
+	if a.bytes != 6 || a.order.Len() != 2 || a.entries["old"] != nil || a.entries["recent"] == nil || a.entries["new"] == nil {
+		t.Fatal("trim should evict the oldest completed artwork first")
+	}
+	a.trimLocked(0)
+	if a.bytes != 0 || a.order.Len() != 0 || len(a.entries) != 1 || a.entries[pending.path] != pending {
+		t.Fatal("trimming must not cancel in-flight artwork")
+	}
+}
+
 func TestInlineEpisodes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

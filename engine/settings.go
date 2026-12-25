@@ -26,6 +26,7 @@ type settings struct {
 	Keys                                  string
 	Revision                              int
 	SDR, DisableDolbySW                   bool
+	ExitOnClose                           bool `json:",omitempty"`
 }
 
 // Set once by the Android initializer before the first engine request.

@@ -6,9 +6,9 @@
 
 | 设备 | 安装文件 | 平台 |
 | --- | --- | --- |
-| 手机 | `LoserPlayer-1.0.12-android-mobile.apk` | Android 7.0 起，ARM64 |
-| 平板 | `LoserPlayer-1.0.12-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
-| Android TV、电视盒子 | `LoserPlayer-1.0.12-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
+| 手机 | `LoserPlayer-1.0.13-android-mobile.apk` | Android 7.0 起，ARM64 |
+| 平板 | `LoserPlayer-1.0.13-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
+| Android TV、电视盒子 | `LoserPlayer-1.0.13-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
 
 三个应用的包名分别是 `dev.loser.player.mobile`、`dev.loser.player.pad` 和 `dev.loser.player.tv`，可以共存，各自保存配置和进度统计。包内没有预置服务器或账户。首次登录请填写原版 Emby 或 MG 的服务地址、用户名和密码。推荐使用 HTTPS。如果填写 HTTP，登录页会要求确认明文传输的风险。
 
@@ -23,6 +23,10 @@
 ## 手机登录电视与遥控
 
 从登录页打开「局域网遥控」或进入「我的 → 电视配对与遥控」。同一局域网下可在手机选择附近电视或扫码，核对六位码后在电视上确认。直连无需登录，配对后重新打开应用会自动连接。长按手机或平板的应用图标选择「遥控器」可直达。切换服务器或退出账号仍能遥控，断开会暂停自动连接，可在电视上移除设备。通过服务器时，两端登录相同的服务器及账号，MG 和原版 Emby 都在电视上开启「Emby 遥控」，手机查找设备并连接。MG 的首次扫码登录另用 10 位登录码。详见[电视配对与遥控指南](../docs/TV-Control.md)。
+
+## 局域网同步追剧
+
+在手机、平板、电视或 Windows 上登录同一服务器和同一账号，两端都进入「追剧 → 局域网同步 → 添加设备」。从一端选择另一台设备，双方核对六位码后确认。以后两端运行时会合并追剧和进度。可暂停同步或移除授权。具体操作见[局域网追剧同步](../README.md#局域网追剧同步)。
 
 ## 继续观看与本机记录
 

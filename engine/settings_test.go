@@ -55,6 +55,10 @@ func TestSettingsAndCacheFiles(t *testing.T) {
 	if err != nil || path != filepath.Join(filepath.Dir(exe), "cache") {
 		t.Fatal(path, err)
 	}
+	if v.ExitOnClose {
+		t.Error("tray must be enabled by default")
+	}
+	v.ExitOnClose = true
 	v.Directory = filepath.Join(home, "本机 缓存")
 	v.MiB, v.Seconds, v.Percent, v.Jump, v.Software, v.Speed = 126, 23, 0.5, 20, true, 1.25
 	if _, err := saveSettings(v); err != nil {
