@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+func pasteEpisodeLink() string { return "" }
+
 // Android copies the selected document into a private, short-lived cache file.
 // Only accept the generated basename, never a path supplied by a media server.
 func selectDanmuFile(name string) (string, error) {

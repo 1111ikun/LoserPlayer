@@ -1,12 +1,19 @@
 import { Look, Label, Action, Round } from "common.slint";
 import { ListView } from "std-widgets.slint";
+export struct DailyBar { day:string, time:string, ratio:float }
 export struct WatchRow {
+    thumbnail:image, has-art:bool, ratio:float,
     date:string, title:string, progress:string, watched:string, bytes:string,
-    route:string, reused:string, complete:bool
+    route:string, route-name:string, reused:string, complete:bool
 }
 export struct NodeRow {name:string, kind:string, bytes:string, share:string, amount:float}
 export global HistoryUI {
     in-out property<[WatchRow]> rows;
+    in-out property<[DailyBar]> bars;
+    in-out property<int> days:7;
+    in-out property<int> keep:30;
+    in-out property<string> watch;
+    in-out property<string> average;
     in-out property<[NodeRow]> nodes;
     in-out property<[string]> totals;
     in-out property<string> period;
@@ -23,43 +30,90 @@ export component HistoryPage inherits Rectangle {
     callback back();
     property<bool> summary;
     TouchArea {}
+    property<int> selected:-1;
+    property<bool> info;
     pane:=Rectangle{
-        width:min(parent.width - 88px,1340px);height:parent.height - 60px;
-        Round{x:0;y:5px;width:36px;height:36px;icon:@image-url("prev.svg");hit=>{root.back();}}
-        Label{x:53px;y:0px;height:46px;width:165px;text:"播放统计";font-size:25px;font-weight:800;color:Look.text;}
-        Label{x:194px;y:2px;height:44px;width:parent.width - 370px;text:HistoryUI.period;font-size:14px;}
-        Action{x:parent.width - 106px;y:3px;width:106px;height:38px;label:HistoryUI.busy?"刷新中…":"刷新";
-            enabled:!HistoryUI.busy;tapped=>{HistoryUI.load(HistoryUI.offset);}}
-        for name[i] in ["播放次数","观看时长","视频下载","其中经代理","历史缓存回读"]: Rectangle{
-            x:i*(parent.width+12px)/5;y:70px;height:101px;width:(parent.width - 48px)/5;
-            background:i==2?Look.selected:Look.panel;border-radius:12px;
-            Label{x:18px;y:16px;height:23px;width:parent.width - 30px;text:name;font-size:14px;color:i==2?Look.accent:Look.muted;}
-            Label{x:18px;y:44px;height:38px;width:parent.width - 26px;font-size:pane.width<1000px?20px:23px;font-weight:700;
-                text:HistoryUI.totals.length==5?HistoryUI.totals[i]:"—";color:i==2?Look.accent:Look.text;}
+        width:min(parent.width - 88px,1370px);height:parent.height - 45px;
+        Label{x:0;y:0px;height:46px;width:125px;text:"播放统计";font-size:27px;font-weight:800;color:Look.text;}
+        Label{x:136px;y:3px;height:42px;width:parent.width - 447px;text:HistoryUI.period;font-size:13px;}
+        Rectangle{x:parent.width - 281px;y:2px;height:41px;width:191px;border-radius:12px;background:Look.panel;
+            for days[i] in [7,30]:Action{x:4px+92px*i;width:91px;height:33px;label:"近 "+days+" 天";active:days==HistoryUI.days;enabled:!HistoryUI.busy;
+                tapped=>{root.selected=-1;HistoryUI.days=days;HistoryUI.load(0);}}
         }
-        Action{x:0;y:196px;width:112px;label:"播放记录";active:!root.summary;tapped=>{root.summary=false;}}
-        Action{x:122px;y:196px;width:112px;label:"线路用量";active:root.summary;tapped=>{root.summary=true;}}
-        Label{x:252px;y:195px;width:parent.width - 252px;height:37px;horizontal-alignment:right;text:HistoryUI.note;
-            color:Look.warning;}
-        table:=Rectangle{y:248px;height:parent.height - 300px;width:100%;background:Look.panel;border-radius:10px;
-            Rectangle{x:0;y:0;width:100%;height:40px;background:Look.button;border-radius:8px;
-                for h[i] in ["开始时间","片名与播放进度","观看时长","视频下载","缓存回读","播放线路与用量"]: Label{
-                    visible:!root.summary;x:18px+(parent.width - 32px)*[0,0.135,0.40,0.52,0.64,0.76][i];width:160px;text:h;}
-                for h[i] in ["播放线路","连接方式","视频下载","流量占比"]: Label{
-                    visible:root.summary;x:18px+(parent.width - 32px)*[0,0.35,0.50,0.67][i];width:150px;text:h;}
+        Round{x:parent.width - 80px;y:5px;icon:@image-url("restart.svg");hint:"刷新";enabled:!HistoryUI.busy;hit=>{root.selected=-1;HistoryUI.load(HistoryUI.offset);}}
+        Round{x:parent.width - 37px;y:5px;icon:@image-url("close.svg");hint:"关闭统计";hit=>{root.back();}}
+        stats:=Rectangle{y:67px;height:min(210px,max(151px,pane.height*0.26));border-radius:18px;
+            background:@linear-gradient(115deg,#1e2424,#191b20 53%,#1b1d22);border-width:1px;border-color:#ffffff0b;
+            property<length> pad:parent.width<1010px?20px:34px;
+            Image{x:parent.pad;y:parent.height/2 - 55px;source:@image-url("clock.svg");width:17px;height:17px;colorize:Look.neon;}
+            Label{x:parent.pad+27px;y:parent.height/2 - 60px;width:155px;height:25px;text:"观看时长";}
+            Label{x:parent.pad;y:parent.height/2 - 27px;width:parent.width*0.29;height:52px;text:HistoryUI.watch;color:white;font-weight:800;font-size:pane.width>1100px?35px:28px;}
+            Label{x:parent.pad;y:parent.height/2 + 36px;width:parent.width*0.295;height:25px;
+                text:HistoryUI.totals.length>0?"播放 "+HistoryUI.totals[0]+" 次   ·   日均 "+HistoryUI.average:"";font-size:13px;}
+            chart:=Rectangle{x:parent.width*0.31;width:parent.width*0.39;height:parent.height - 40px;
+                property<length> column:self.width/max(1,HistoryUI.bars.length);
+                Rectangle{x:0;y:parent.height - 27px;height:1px;background:#ffffff13;}
+                for bar[i] in HistoryUI.bars:Rectangle{
+                    x:chart.column*i;width:chart.column;height:parent.height;
+                    property<bool> today:i==HistoryUI.bars.length - 1;
+                    Rectangle{width:min(26px,parent.width*0.64);height:max(2px,(parent.height - 40px)*bar.ratio);
+                        y:parent.height - 27px - self.height;border-radius:min(6px,self.height/2);
+                        background:bar.ratio==0?#455143:parent.today || day-hover.has-hover?@linear-gradient(180deg,#dcff96,#a3d055):@linear-gradient(180deg,#accc77,#5d773d);}
+                    if HistoryUI.days==7:Label{x:(parent.width - self.width)/2;y:parent.height - 23px;height:23px;width:54px;font-size:12px;
+                        text:parent.today?"今天":bar.day;horizontal-alignment:center;color:parent.today?Look.neon:Look.muted;}
+                    day-hover:=TouchArea{}
+                    if day-hover.has-hover:Rectangle{x:(parent.width - self.width)/2;y:-8px;width:148px;height:29px;border-radius:8px;background:#0b0d10;
+                        Label{text:bar.day+"   "+bar.time;font-size:12px;color:white;horizontal-alignment:center;}}
+                }
+                if HistoryUI.days==30:Label{y:parent.height - 23px;height:23px;font-size:12px;text:HistoryUI.bars[0].day;}
+                if HistoryUI.days==30:Label{y:parent.height - 23px;height:23px;font-size:12px;text:"今天";horizontal-alignment:right;color:Look.neon;}
             }
-            if !root.summary: ListView{
+            Rectangle{x:parent.width*0.725;width:1px;height:parent.height - 62px;background:#ffffff13;}
+            for title[i] in ["视频下载","其中经代理","缓存回读"]:Rectangle{
+                x:parent.width*0.725+stats.pad;y:parent.height/2 - 60px+i*43px;height:33px;width:parent.width - self.x - stats.pad;
+                Image{x:0;width:17px;height:17px;source:i==0?@image-url("update.svg"):i==1?@image-url("network.svg"):@image-url("pref-cache.svg");colorize:Look.muted;}
+                Label{x:24px;width:92px;text:title;font-size:13px;}
+                Label{x:94px;width:parent.width - 94px;color:white;font-size:pane.width<1020px?15px:18px;font-weight:700;horizontal-alignment:right;text:HistoryUI.totals.length==5?HistoryUI.totals[i+2]:"—";}
+            }
+        }
+        tabs:=Rectangle{y:stats.y+stats.height+18px;height:44px;
+            for tab[i] in ["播放记录","线路用量"]:Rectangle{x:i*102px;width:82px;
+                property<bool> current:root.summary==(i==1);
+                Label{text:tab;font-size:17px;font-weight:650;color:parent.current || choose.has-hover?white:Look.muted;}
+                if self.current:Rectangle{x:20px;y:parent.height - 3px;width:26px;height:3px;border-radius:2px;background:Look.neon;}
+                choose:=TouchArea{mouse-cursor:pointer;clicked=>{root.selected=-1;root.summary=i==1;}}
+            }
+            Label{x:211px;width:parent.width - 365px;horizontal-alignment:right;text:HistoryUI.note;color:Look.warning;}
+            Action{x:parent.width - 104px;width:104px;height:33px;label:"统计说明";active:root.info;tapped=>{root.info=!root.info;}}
+        }
+        table:=Rectangle{y:tabs.y+tabs.height+8px;height:parent.height - self.y - 48px;width:100%;
+            Rectangle{x:0;y:0;width:100%;height:40px;
+                for h[i] in ["影片","开始时间","播放进度","观看时长","下载流量","播放线路"]:Label{
+                    visible:!root.summary;x:12px+(parent.width - 32px)*[0,0.295,0.44,0.61,0.735,0.865][i];width:126px;text:h;font-size:13px;}
+                for h[i] in ["播放线路","连接方式","视频下载","流量占比"]:Label{
+                    visible:root.summary;x:18px+(parent.width - 32px)*[0,0.35,0.50,0.67][i];width:150px;text:h;}
+                Rectangle{y:39px;height:1px;background:#ffffff11;}
+            }
+            if !root.summary:ListView{
                 y:42px;height:parent.height - 46px;
-                for row in HistoryUI.rows: Rectangle{
-                    height:65px;width:100%;property<length> row-width:table.width - 32px;
-                    Label{x:18px;width:parent.row-width*0.13;text:row.date;}
-                    Label{x:18px+parent.row-width*0.135;y:7px;height:26px;width:parent.row-width*0.25;text:row.title;color:Look.text;font-size:15px;font-weight:600;}
-                    Label{x:18px+parent.row-width*0.135;y:33px;height:24px;width:parent.row-width*0.25;text:row.progress;color:row.complete?Look.accent:Look.muted;}
-                    Label{x:18px+parent.row-width*0.40;width:parent.row-width*0.115;text:row.watched;color:Look.text;}
-                    Label{x:18px+parent.row-width*0.52;width:parent.row-width*0.114;text:row.bytes;color:Look.accent;}
-                    Label{x:18px+parent.row-width*0.64;width:parent.row-width*0.115;text:row.reused;}
-                    Label{x:18px+parent.row-width*0.76;width:parent.row-width*0.23;text:row.route;wrap:word-wrap;}
-                    Rectangle{x:18px;y:64px;height:1px;width:parent.width - 36px;background:Look.button;}
+                for row[i] in HistoryUI.rows:Rectangle{
+                    height:root.selected==i?134px:79px;width:100%;property<length> rw:table.width - 32px;
+                    background:hit.has-hover?#ffffff06:transparent;border-radius:10px;
+                    Rectangle{x:12px;y:12px;width:92px;height:53px;border-radius:8px;clip:true;background:Look.panel;
+                        if !row.has-art:Image{source:@image-url("film.svg");width:21px;height:21px;colorize:Look.muted;}
+                        if row.has-art:Image{source:row.thumbnail;image-fit:cover;}
+                        Rectangle{x:0;y:50px;height:3px;width:parent.width*row.ratio;background:Look.neon;}
+                    }
+                    Label{x:120px;y:8px;height:62px;width:parent.rw*0.295 - 120px;text:row.title;color:white;font-size:15px;font-weight:600;wrap:word-wrap;}
+                    Label{x:12px+parent.rw*0.295;y:0;height:78px;width:parent.rw*0.14;text:row.date;color:Look.text;font-size:13px;}
+                    Label{x:12px+parent.rw*0.44;y:0;height:78px;width:parent.rw*0.164;text:row.complete?"✓ 已播完":row.progress;color:row.complete?Look.neon:Look.muted;font-size:13px;}
+                    Label{x:12px+parent.rw*0.61;y:0;height:78px;width:parent.rw*0.12;text:row.watched;color:Look.text;}
+                    Label{x:12px+parent.rw*0.735;y:0;height:78px;width:parent.rw*0.12;text:row.bytes;color:Look.text;}
+                    Label{x:12px+parent.rw*0.865;y:0;height:78px;width:parent.rw*0.115;text:row.route-name;}
+                    Image{x:parent.rw - 5px;y:31px;width:14px;height:14px;source:root.selected==i?@image-url("up.svg"):@image-url("next.svg");colorize:Look.muted;}
+                    if root.selected==i:Label{x:16px;y:74px;height:52px;width:parent.rw;text:"缓存回读  "+row.reused+"      ·      "+row.route;wrap:word-wrap;color:Look.neon;}
+                    Rectangle{x:12px;y:parent.height - 1px;height:1px;width:parent.rw;background:#ffffff0e;}
+                    hit:=TouchArea{mouse-cursor:pointer;clicked=>{root.selected=root.selected==i?-1:i;}}
                 }
             }
             if root.summary: ListView{
@@ -79,12 +133,15 @@ export component HistoryPage inherits Rectangle {
                 y:45px;height:parent.height - 45px;text:HistoryUI.busy?"正在读取本机统计…":root.summary?"暂无线路流量":"开始播放后，记录会出现在这里";
                 font-size:16px;horizontal-alignment:center;}
         }
-        Label{x:0;y:parent.height - 38px;width:parent.width - 252px;height:35px;text:"仅统计本机收到的视频数据，不含图片、字幕及协议开销。保留天数可在播放设置中更改。";}
+        Label{x:0;y:parent.height - 38px;width:parent.width - 252px;height:35px;text:"仅统计本账号在本机收到的视频数据。缓存回读不计入下载量。记录保留 "+HistoryUI.keep+" 天。";}
+        if root.info:Rectangle{x:parent.width - 440px;y:tabs.y+49px;width:440px;height:142px;background:Look.button;border-radius:14px;
+            Label{x:20px;width:parent.width - 40px;text:"按本机时区归入播放开始当天。日均时长按所选天数计算，超过保留期的记录无法恢复。视频下载包含预缓存，不包含图片、字幕和协议开销。缓存回读不重复计入流量。点击播放记录可展开线路明细。";wrap:word-wrap;color:white;}
+        }
         if !root.summary: Rectangle{
             x:parent.width - 236px;width:236px;y:parent.height - 38px;height:36px;
-            Round{x:0;enabled:HistoryUI.prev && !HistoryUI.busy;icon:@image-url("prev.svg");hit=>{HistoryUI.load(HistoryUI.offset - 20);}}
+            Round{x:0;enabled:HistoryUI.prev && !HistoryUI.busy;icon:@image-url("prev.svg");hit=>{root.selected=-1;HistoryUI.load(HistoryUI.offset - 20);}}
             Label{x:40px;width:156px;text:HistoryUI.pages;horizontal-alignment:center;}
-            Round{x:parent.width - 34px;enabled:HistoryUI.next && !HistoryUI.busy;icon:@image-url("next.svg");hit=>{HistoryUI.load(HistoryUI.offset+20);}}
+            Round{x:parent.width - 34px;enabled:HistoryUI.next && !HistoryUI.busy;icon:@image-url("next.svg");hit=>{root.selected=-1;HistoryUI.load(HistoryUI.offset+20);}}
         }
     }
 }

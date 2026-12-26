@@ -1,5 +1,7 @@
 # Loser Player 第三方组件
 
+设置和登录页的示例图取自 NASA 的 [AS11-40-5903](https://images.nasa.gov/details/as11-40-5903) 和 [S84-27017](https://images.nasa.gov/details/s84-27017)，已裁剪、调色和添加渐变。
+
 本页列出主要依赖、来源、许可和校验值。随 Windows 安装包提供的许可文件位于 `licenses/`。Android 的组件说明和许可见 `android/app/src/main/assets/`。客户端源码包不包含全部第三方源码。
 
 - 界面使用 Slint 1.19.1，https://github.com/slint-ui/slint/tree/v1.19.1 。授权选项见该版本的 Cargo.toml（GPL-3.0-only 或 Slint 的其他许可）。Rust 依赖版本和校验值见 Cargo.lock。Go 网络模块使用 Go 工具链、标准库及 engine/go.mod 所列组件，版本及校验值见 engine/go.sum。

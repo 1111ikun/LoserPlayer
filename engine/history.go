@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS plays (
 CREATE INDEX IF NOT EXISTS plays_scope ON plays(owner,started DESC);
 CREATE TABLE IF NOT EXISTS resume_status (
  item TEXT PRIMARY KEY, play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, pending INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS play_art (play TEXT PRIMARY KEY REFERENCES plays(id) ON DELETE CASCADE, item TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS traffic (
  play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, route TEXT NOT NULL,
  name TEXT NOT NULL, proxy INTEGER NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(play,route));
@@ -197,6 +198,11 @@ func (s *stream) saveHistory(q command) error {
 	if err != nil {
 		return err
 	}
+	if shareID(s.session.item) {
+		if _, err = tx.Exec("INSERT OR IGNORE INTO play_art VALUES(?,?)", l.id, s.session.item); err != nil {
+			return err
+		}
+	}
 	for r, n := range traffic {
 		if _, err = tx.Exec("INSERT OR REPLACE INTO traffic VALUES(?,?,?,?,?)", l.id, digest(r.ID+"\x00"+r.label()), r.label(), r.Proxy, n); err != nil {
 			return err
@@ -206,7 +212,7 @@ func (s *stream) saveHistory(q command) error {
 }
 
 type historyRow struct {
-	Title, Date, Route                                           string
+	Title, Date, Route, Item                                     string
 	WatchedMs, PositionMs, DurationMs, Received, Proxied, Reused int64
 	Completed                                                    bool
 }
@@ -215,7 +221,12 @@ type routeUsage struct {
 	Proxy bool
 	Bytes int64
 }
+type historyDay struct {
+	Label     string
+	WatchedMs int64
+}
 type historyPage struct {
+	Daily                                []historyDay
 	Days, Count, Offset                  int
 	WatchedMs, Received, Proxied, Reused int64
 	Rows                                 []historyRow
@@ -223,7 +234,8 @@ type historyPage struct {
 	Routes                               []routeUsage
 }
 
-func history(c *client, offset int) (historyPage, error) {
+func history(c *client, offset int) (historyPage, error) { return historyRange(c, offset, 0) }
+func historyRange(c *client, offset, days int) (historyPage, error) {
 	prefs, e := readSettings()
 	h := historyPage{Days: prefs.HistoryDays, Offset: max(0, offset)}
 	if e != nil {
@@ -247,21 +259,48 @@ func history(c *client, offset int) (historyPage, error) {
 	}
 	defer tx.Rollback()
 	owner := ownerID(c)
-	e = tx.QueryRow("SELECT count(*),coalesce(sum(watched_ms),0),coalesce(sum(received),0),coalesce(sum(proxied),0),coalesce(sum(reused),0) FROM plays WHERE owner=?", owner).Scan(&h.Count, &h.WatchedMs, &h.Received, &h.Proxied, &h.Reused)
+	var since, until int64 = 0, 1 << 62
+	if days == 7 || days == 30 {
+		now := time.Now()
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		since, until = today.AddDate(0, 0, 1-days).Unix(), today.AddDate(0, 0, 1).Unix()
+		indices := map[string]int{}
+		for i := 0; i < days; i++ {
+			label := today.AddDate(0, 0, 1-days+i).Format("01/02")
+			indices[label] = i
+			h.Daily = append(h.Daily, historyDay{Label: label})
+		}
+		entries, err := tx.Query("SELECT started,watched_ms FROM plays WHERE owner=? AND started>=? AND started<?", owner, since, until)
+		if err != nil {
+			return h, err
+		}
+		for entries.Next() {
+			var start, ms int64
+			if err = entries.Scan(&start, &ms); err != nil {
+				entries.Close()
+				return h, err
+			}
+			h.Daily[indices[time.Unix(start, 0).Format("01/02")]].WatchedMs += ms
+		}
+		if err = entries.Err(); err != nil {
+			return h, err
+		}
+	}
+	e = tx.QueryRow("SELECT count(*),coalesce(sum(watched_ms),0),coalesce(sum(received),0),coalesce(sum(proxied),0),coalesce(sum(reused),0) FROM plays WHERE owner=? AND started>=? AND started<?", owner, since, until).Scan(&h.Count, &h.WatchedMs, &h.Received, &h.Proxied, &h.Reused)
 	if e != nil {
 		return h, e
 	}
 	if h.Offset >= h.Count {
 		h.Offset = max(0, h.Count-1) / 20 * 20
 	}
-	rows, e := tx.Query("SELECT title,started,watched_ms,position_ms,duration_ms,received,proxied,reused,ended,coalesce((SELECT group_concat(name || '  ' || CASE WHEN bytes<1024 THEN bytes||' B' WHEN bytes<1048576 THEN printf('%.1f KiB',bytes/1024.0) WHEN bytes<1073741824 THEN printf('%.1f MiB',bytes/1048576.0) ELSE printf('%.2f GiB',bytes/1073741824.0) END,' / ') FROM traffic WHERE play=plays.id),'本地缓存') FROM plays WHERE owner=? ORDER BY started DESC,rowid DESC LIMIT 20 OFFSET ?", owner, h.Offset)
+	rows, e := tx.Query("SELECT coalesce((SELECT item FROM play_art WHERE play=plays.id),''),title,started,watched_ms,position_ms,duration_ms,received,proxied,reused,ended,coalesce((SELECT group_concat(name || '  ' || CASE WHEN bytes<1024 THEN bytes||' B' WHEN bytes<1048576 THEN printf('%.1f KiB',bytes/1024.0) WHEN bytes<1073741824 THEN printf('%.1f MiB',bytes/1048576.0) ELSE printf('%.2f GiB',bytes/1073741824.0) END,' / ') FROM traffic WHERE play=plays.id),'本地缓存') FROM plays WHERE owner=? AND started>=? AND started<? ORDER BY started DESC,rowid DESC LIMIT 20 OFFSET ?", owner, since, until, h.Offset)
 	if e != nil {
 		return h, e
 	}
 	for rows.Next() {
 		var r historyRow
 		var start int64
-		if e = rows.Scan(&r.Title, &start, &r.WatchedMs, &r.PositionMs, &r.DurationMs, &r.Received, &r.Proxied, &r.Reused, &r.Completed, &r.Route); e != nil {
+		if e = rows.Scan(&r.Item, &r.Title, &start, &r.WatchedMs, &r.PositionMs, &r.DurationMs, &r.Received, &r.Proxied, &r.Reused, &r.Completed, &r.Route); e != nil {
 			rows.Close()
 			return h, e
 		}
@@ -271,7 +310,7 @@ func history(c *client, offset int) (historyPage, error) {
 	if e = rows.Err(); e != nil {
 		return h, e
 	}
-	rows, e = tx.Query("SELECT name,proxy,sum(bytes) FROM traffic JOIN plays ON plays.id=traffic.play WHERE owner=? GROUP BY route,name,proxy ORDER BY sum(bytes) DESC", owner)
+	rows, e = tx.Query("SELECT name,proxy,sum(bytes) FROM traffic JOIN plays ON plays.id=traffic.play WHERE owner=? AND started>=? AND started<? GROUP BY route,name,proxy ORDER BY sum(bytes) DESC", owner, since, until)
 	if e != nil {
 		return h, e
 	}

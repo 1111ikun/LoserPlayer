@@ -570,6 +570,7 @@ pub fn run(
                     2 => ("search", ""),
                     3 => ("local", ""),
                     4 => ("file", ""),
+                    99_999 => ("paste", ""),
                     100_000 => ("pick", ""),
                     100_001.. => match dm_sources.get(i - 100_001) {
                         Some(id) => ("pick", id.as_str()),
@@ -714,7 +715,7 @@ pub fn run(
             let state = json!({"title":args["title"],"tracks":meta["Tracks"],"audio":audio,"sub":sub,"jump":meta["Jump"],"intro":intro_seconds(&meta,&args),"series":series.is_some()});
             if !headless {
                 if !state_sent {
-                    let options = json!({"caption":caption,"versions":args["versionMenu"],"active":args["source"],"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
+                    let options = json!({"danmu_style":meta["DanmuStyle"],"danmu_disabled":meta["DanmuDisabled"],"caption":caption,"versions":args["versionMenu"],"active":args["source"],"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
                     let _ = p.command(&["script-message", "lp-options", &options.to_string()]);
                     state_sent = true;
                 }

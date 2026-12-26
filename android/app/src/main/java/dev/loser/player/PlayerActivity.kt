@@ -973,7 +973,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 Pill("收起",modifier=Modifier.focusRequester(close)){done()}
             }
             if(menu=="弹幕"){
-                DanmuPanel(danmu,scope)
+                if(media.b("DanmuDisabled"))Hint("弹幕总开关已关闭，请到「我的 → 弹幕」开启。") else DanmuPanel(danmu,scope)
                 return@Column
             }
             LazyColumn(Modifier.weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(7.dp)){

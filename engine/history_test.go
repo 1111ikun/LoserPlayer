@@ -31,6 +31,7 @@ func TestLocalPlaybackHistory(t *testing.T) {
 		}
 	}
 	s := stream{c: c, start: time.Now(), prefs: pref, log: newPlayLog(c, command{Title: "回放 · S02E01", ID: "episode"}, "version1")}
+	s.session.item = "episode"
 	proxied := videoRoute{ID: "n", Name: "测试代理", Proxy: true}
 	s.accountDownload(proxied, 500000, 400000, 0)
 	if err = s.saveHistory(command{Event: "Start"}); err != nil {
@@ -57,11 +58,26 @@ func TestLocalPlaybackHistory(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
+	short, e := historyRange(c, 0, 7)
+	if e != nil || short.Count != 1 || len(short.Daily) != 7 || short.Daily[6].WatchedMs != 10020 || short.Rows[0].Item != "episode" {
+		t.Fatal(short, e)
+	}
+	if _, err = db.Exec("UPDATE plays SET started=?", time.Now().AddDate(0, 0, -8).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	short, e = historyRange(c, 20, 7)
+	if e != nil || short.Count != 0 || short.Offset != 0 || len(short.Rows)+len(short.Routes) != 0 || short.Received != 0 {
+		t.Fatal(short, e)
+	}
+	long, e := historyRange(c, 0, 30)
+	if e != nil || long.Count != 1 || len(long.Daily) != 30 || long.Daily[21].WatchedMs != long.WatchedMs || long.Proxied != 500000 {
+		t.Fatal(long, e)
+	}
 	if _, err = db.Exec("UPDATE plays SET updated=?", time.Now().Add(-8*24*time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
 	pruneHistory(7)
-	for _, table := range []string{"plays", "traffic"} {
+	for _, table := range []string{"plays", "traffic", "play_art"} {
 		var n int
 		if err = db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
 			t.Fatal("expired data", n, err)

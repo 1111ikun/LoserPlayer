@@ -448,6 +448,13 @@ func (c *client) danmaku(q command) (danmuView, error) {
 		return danmuView{}, errScope
 	}
 	d := &owner.danmu
+	if prefs, readErr := readSettings(); readErr != nil || prefs.DanmuDisabled {
+		d.reset()
+		if readErr != nil {
+			return danmuView{}, readErr
+		}
+		return danmuView{Note: "弹幕总开关已关闭，请在设置 → 弹幕中开启"}, nil
+	}
 	if q.Kind == "off" {
 		d.reset()
 	}
@@ -484,6 +491,13 @@ func (c *client) danmaku(q command) (danmuView, error) {
 		return v, e
 	}
 	sources = slices.DeleteFunc(sources, func(s dmProvider) bool { return s.Disabled })
+	if q.Kind == "paste" {
+		q.Text = pasteEpisodeLink()
+		if q.Text == "" {
+			return v, errors.New("请先复制支持的公开分集链接")
+		}
+		q.Kind = "link"
+	}
 	q.Text = strings.TrimSpace(q.Text)
 	d.Lock()
 	switch q.Kind {

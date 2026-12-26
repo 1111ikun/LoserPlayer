@@ -170,3 +170,44 @@ func TestDanmuServiceMatchingAndPrivacy(t *testing.T) {
 		t.Fatal("unique match not loaded", d, err)
 	}
 }
+
+// A disabled device must never fall through to the local server, public
+// catalogue, clipboard, file picker or saved providers, even after a cache hit.
+func TestDanmuDeviceSwitch(t *testing.T) {
+	isolate(t)
+	c := discoveryClient(t, "https://library.invalid")
+	c.http.Transport = edgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("request while disabled: %v", r.URL.Host)
+		return nil, nil
+	})
+	v := defaults()
+	v.Directory = t.TempDir()
+	if _, err := saveSettings(v); err != nil {
+		t.Fatal(err)
+	}
+	change := func(kind string, on bool) settings {
+		t.Helper()
+		saved, err := dispatch(command{Op: "danmu-settings", Kind: kind, Save: on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved.(settings)
+	}
+	if s := change("master", false); !s.DanmuDisabled || !s.DanmuDefault || !s.PreloadNext {
+		t.Fatal(s)
+	}
+	c.danmu.enabled = true
+	for _, kind := range []string{"enable", "auto", "pick", "search", "link", "file", "local", "paste"} {
+		got, err := c.danmaku(command{ID: "ep", Kind: kind})
+		if err != nil || got.Enabled || got.Note == "" || len(got.Lines) > 0 || c.danmu.enabled {
+			t.Fatal(kind, got, err)
+		}
+	}
+	change("auto", false)
+	if s := change("master", true); s.DanmuDefault || s.DanmuDisabled || s.Directory != v.Directory {
+		t.Fatal(s)
+	}
+	if got, err := c.danmaku(command{ID: "ep", Kind: "auto"}); err != nil || got.Enabled {
+		t.Fatal(got, err)
+	}
+}

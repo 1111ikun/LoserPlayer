@@ -557,9 +557,17 @@ local function plan_comments()
     local n=max(1,min(dm.lanes,floor(H*dm.area/100/(dm.size*1.35))))
     local free,clear={},{}
     dm.plan,dm.span,dm.w,dm.h={},0,W,H
+    local blocked={}
+    for word in ((opts.danmu_style or {}).Words or ""):gsub("，",","):gmatch("[^,%s]+") do
+        blocked[#blocked+1]=word
+    end
     for _,line in ipairs(dm.lines) do
+        local skip=false
+        for _,word in ipairs(blocked) do
+            if line.Text:find(word,1,true) then skip=true;break end
+        end
         local scroll=line.Mode==1
-        for k=1,n do
+        for k=1,skip and 0 or n do
             local i=line.Mode==4 and n-k+1 or k
             if line.At>=((scroll and free or clear)[i] or 0) then
                 local text=clean(line.Text,70)
@@ -602,6 +610,7 @@ local function draw_comments(cur)
     return active
 end
 local function dm_menu(add)
+    if opts.danmu_disabled then add("请先到设置 → 弹幕开启总开关");return end
     add(dm.enabled and "关闭弹幕" or "开启弹幕",dm.enabled,function() dm_load(dm.enabled and 0 or 1) end)
     if dm.busy then add("正在读取…");return end
     add("导入本地弹幕  ·  XML / JSON",false,function() dm_load(4) end)
@@ -614,6 +623,7 @@ local function dm_menu(add)
         return
     end
     add("重新匹配",false,function() dm_load(1) end)
+    add("粘贴公开分集链接到公共弹幕库",false,function() dm_load(99999) end)
     add("按当前片名搜索",false,function() dm_load(2) end)
     add("仅尝试本服弹幕",false,function() dm_load(3) end)
     if #dm.sources>0 then
@@ -1064,6 +1074,12 @@ key("n",function() toggle("线路") end)
 mp.register_script_message("lp-options",function(s)
     opts=utils.parse_json(s) or {}; markers,timeline=nil,nil
     if type(opts.caption)=="table" then caption=opts.caption;apply_caption(false) end
+    local style=opts.danmu_style
+    if type(style)=="table" and style.Area then
+        dm.area,dm.lanes,dm.opacity=style.Area,style.Density,style.Opacity
+        dm.size=style.Size*1.5-1
+        dm.plan=nil
+    end
     set_keys(opts.keys)
 end)
 key("m",function() mp.commandv("cycle","mute");last_move=mp.get_time() end)

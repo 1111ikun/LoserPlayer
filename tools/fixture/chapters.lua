@@ -144,17 +144,23 @@ assert(chosen[2]=="lp-danmu" and chosen[3]=="1")
 msg["lp-danmu-data"]({Enabled=true,Custom=false,Choices={{ID="cid:99999",Label="第 3 集"}},Note="请选择"})
 at(120);check("第 3 集",true)
 check("按当前片名搜索",true)
-click(706,340)
+check("粘贴公开分集链接",true)
+click(706,264)
+chosen=commands[#commands]
+assert(chosen[2]=="lp-danmu" and chosen[3]=="99999")
+msg["lp-danmu-data"]({Enabled=true,Choices={{ID="cid:99999",Label="第 3 集"}},Note="请选择"})
+at(120)
+click(706,378)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="5")
 local providers={{ID="bili",Name="哔哩哔哩",Enabled=true},{ID="off",Name="未启用",Enabled=false},{ID="iqiyi",Name="爱奇艺",Enabled=true}}
 msg["lp-danmu-data"]({Enabled=true,Note="请选择",Sources=providers})
 at(120);check("全部来源",true);check("仅用 哔哩哔哩",true);check("仅用 爱奇艺",true);check("仅用 未启用",false)
-click(706,416)
+click(706,454)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="100002")
 msg["lp-danmu-data"]({Enabled=true,Note="请选择",Sources=providers,Selected="iqiyi"})
-at(120);click(706,340)
+at(120);click(706,378)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="100000")
 msg["lp-danmu-data"]({Enabled=true,Origin="本服",Note="已加载 2 条弹幕",Lines={
@@ -162,6 +168,9 @@ msg["lp-danmu-data"]({Enabled=true,Origin="本服",Note="已加载 2 条弹幕",
     {At=130000,Mode=1,Text="滚动测试",Color=16777215}}})
 at(119);check("本服 · 已加载 2 条弹幕",true);click(604,42);now=now+5;at(119);check("同步测试",false)
 at(121);check("同步测试",true);check("{\\pos(0,0)}",false)
+msg["lp-options"]({danmu_style={Area=25,Size=14,Opacity=85,Density=3,Words="测试词，同步测试"}})
+at(121);check("同步测试",false)
+msg["lp-options"]({danmu_style={Area=50,Size=18,Opacity=85,Density=6,Words=""}})
 paused=true;at(121);check("同步测试",true)
 paused=false;at(133);check("同步测试",false);check("滚动测试",true)
 at(121);check("同步测试",true);check("滚动测试",false)
@@ -170,4 +179,6 @@ click(604,42);at(121);check("导入本地弹幕",true)
 click(684,416)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="4")
+msg["lp-options"]({danmu_disabled=true})
+at(121);check("开启总开关",true);check("导入本地弹幕",false)
 print("PASS: danmaku menu, match selection, escaping, hidden controls, pause, seek and episode reset")

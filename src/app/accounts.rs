@@ -33,6 +33,7 @@ fn clear(ui: &WindowUI) {
     ui.set_description("".into());
     ui.set_status("".into());
     ui.set_account("".into());
+    ui.set_server_name("".into());
     ui.set_active_id("".into());
     ui.set_username("".into());
     ui.set_server("".into());
@@ -95,6 +96,8 @@ pub(super) fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
                 "switch" | "auto" | "login" => {
                     clear(&ui);
                     ui.set_dialog("".into());
+                    let name=ui.get_profiles().iter().find(|p|p.id==active).map(|p|p.name).filter(|n|!n.is_empty()).unwrap_or_else(||user.clone());
+                    ui.set_server_name(name);
                     ui.set_account(user);
                     ui.set_active_id(active.into());
                     state(|s| s.login = num(&v, "LoginID"));

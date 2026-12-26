@@ -1,4 +1,88 @@
 use super::*;
+use crate::{NetworkUI, PanelUI, PrefEntry};
+
+fn sidebar(ui: &WindowUI, query: &str) {
+    let panel = ui.global::<PanelUI>();
+    let term = query.trim().to_lowercase();
+    let mut rows = Vec::new();
+    let mut last = "";
+    for (id, group, title, hint) in [
+        (
+            1,
+            "观看体验",
+            "播放与解码",
+            "倍速、硬件解码、全屏、自动连播、下一集预缓存、片头片尾与托盘",
+        ),
+        (3, "观看体验", "字幕", "调整字幕字号、文字颜色与背景"),
+        (4, "观看体验", "弹幕", "管理播放时的弹幕显示和匹配来源"),
+        (
+            6,
+            "观看体验",
+            "追剧与提醒",
+            "管理入库通知、防剧透与追剧日历",
+        ),
+        (5, "观看体验", "横图与排期", "首页横图来源与剧集预告日期"),
+        (7, "通用", "首页与搜索", "首页顺序、最近搜索与跨服搜索"),
+        (
+            0,
+            "通用",
+            "缓存与流量",
+            "预读策略、存储空间与代理月流量提醒",
+        ),
+        (
+            8,
+            "通用",
+            "网络与代理",
+            "页面与播放线路、代理订阅、节点、测速与 CF 优选",
+        ),
+        (2, "通用", "快捷键", "键盘操作、跳过片头片尾与定时停止"),
+        (
+            9,
+            "服务与支持",
+            "账号与设备",
+            "切换服务器、账号备份与退出登录",
+        ),
+        (10, "服务与支持", "关于与更新", "检查版本更新，查看播放诊断"),
+    ] {
+        let tags = match id {
+            4 => "开关 源 屏蔽词 字号 透明度 哔哩哔哩 爱奇艺 弹弹play",
+            5 => "TMDB API KEY Token 海报",
+            1 => "自动播放 HDR 杜比 统计 保留天数 快进快退",
+            0 => "清理 目录 内存",
+            _ => "",
+        };
+        if !format!("{title}{hint}{tags}")
+            .to_lowercase()
+            .contains(&term)
+        {
+            continue;
+        }
+        rows.push(PrefEntry {
+            id,
+            title: title.into(),
+            group: if group != last { group } else { "" }.into(),
+        });
+        last = group;
+    }
+    panel.set_entries(Rc::new(VecModel::from(rows)).into());
+}
+
+fn style(ui: &WindowUI) -> Value {
+    let p = ui.global::<PanelUI>();
+    json!({"Area":p.get_area(),"Size":p.get_font(),"Opacity":p.get_alpha(),"Density":p.get_density(),"Words":p.get_words().as_str()})
+}
+
+fn comments(ui: &WindowUI, v: &Value) {
+    let p = ui.global::<PanelUI>();
+    ui.set_danmu_default(v["DanmuDefault"] != false);
+    p.set_master(v["DanmuDisabled"] != true);
+    let s = &v["DanmuStyle"];
+    p.set_area(s["Area"].as_i64().unwrap_or(50) as i32);
+    p.set_alpha(s["Opacity"].as_i64().unwrap_or(85) as i32);
+    p.set_font(s["Size"].as_i64().unwrap_or(18) as i32);
+    p.set_density(s["Density"].as_i64().unwrap_or(6) as i32);
+    p.set_words(text(s, "Words").into());
+}
 
 fn number(s: SharedString) -> Result<i64, String> {
     if s.trim().is_empty() {
@@ -32,7 +116,7 @@ fn values(ui: &WindowUI) -> Result<Value, String> {
         "AutoNext":ui.get_auto_next(),
         "PreloadNext":ui.get_preload_next(),
         "InstantResume":ui.get_instant_resume(),
-        "DanmuDefault":ui.get_danmu_default(),
+        "DanmuDefault":ui.get_danmu_default(),"DanmuDisabled":!ui.global::<PanelUI>().get_master(),"DanmuStyle":style(ui),
         "AutoIntro":ui.get_auto_intro(), "AutoCredits":ui.get_auto_credits(),
         "SleepMinutes":number(ui.get_sleep_minutes())?, "EpisodeLimit":number(ui.get_episode_limit())?,
         "QuotaGiB":number(ui.get_quota_gib())?, "Keys":ui.get_key_list().trim(),
@@ -66,9 +150,9 @@ fn populate(ui: &WindowUI, v: &Value) {
     ui.set_intro_seconds(num(v, "Intro").to_string().into());
     ui.set_credits_seconds(num(v, "Credits").to_string().into());
     ui.set_auto_next(v["AutoNext"] == true);
-    ui.set_preload_next(v["PreloadNext"] == true);
+    ui.set_preload_next(v["PreloadNext"] != false);
     ui.set_instant_resume(v["InstantResume"] == true);
-    ui.set_danmu_default(v["DanmuDefault"] != false);
+    comments(ui, v);
     ui.set_auto_intro(v["AutoIntro"] == true);
     ui.set_auto_credits(v["AutoCredits"] == true);
     ui.set_sleep_minutes(num(v, "SleepMinutes").to_string().into());
@@ -117,6 +201,9 @@ fn capacity(ui: &WindowUI, v: &Value) {
 
 pub(super) fn init(ui: &WindowUI) {
     let weak = ui.as_weak();
+    ui.global::<PanelUI>()
+        .on_filter(move |term| sidebar(&weak.unwrap(), &term));
+    let weak = ui.as_weak();
     ui.on_configure(move |action| {
         let ui = weak.unwrap();
         if ui.get_setting_busy() {
@@ -125,13 +212,19 @@ pub(super) fn init(ui: &WindowUI) {
         ui.set_setting_note("".into());
         let q = match action.as_str() {
             "open" => {
-                ui.set_preference_tab(0);
+                sidebar(&ui,"");
+                ui.set_preference_tab(if ui.get_logged(){4}else{1});
+                if ui.get_logged(){ui.global::<NetworkUI>().invoke_action("prefs".into(),-1);}
                 ui.set_dialog("playback".into());
                 json!({"op":"settings"})
             }
+            "master" | "auto" | "style" => {
+                let p=ui.global::<PanelUI>();
+                json!({"op":"danmu-settings","Kind":action.as_str(),"Save":if action=="master"{!p.get_master()}else{!ui.get_danmu_default()},"Settings":{"DanmuStyle":style(&ui)}})
+            }
             "defaults" => {
                 populate_caption(&ui,&Value::Null);
-                populate(&ui, &json!({"Percent":20,"Speed":1,"Jump":10,"CacheGiB":20,"Intro":30,"HistoryDays":30}));
+                populate(&ui, &json!({"InstantResume":true,"Percent":20,"Speed":1,"Jump":10,"CacheGiB":20,"Intro":30,"HistoryDays":30}));
                 return;
             }
             "clear" => json!({"op":"clear-cache"}),
@@ -165,6 +258,7 @@ pub(super) fn init(ui: &WindowUI) {
                             ui.set_default_dir(text(&v, "DefaultDir").into());
                             ui.set_setting_note(text(&v, "Notice").into());
                         }
+                        "master"|"auto"|"style"=>{comments(&ui,&v);ui.set_setting_note("已自动保存".into());}
                         "clear" => {
                             capacity(&ui, &v);
                             let note = if num(&v, "Kept") > 0 {
@@ -183,7 +277,7 @@ pub(super) fn init(ui: &WindowUI) {
                         _ => {
                             #[cfg(windows)]
                             crate::notifications::configure(&ui,v["ExitOnClose"] != true);
-                            ui.set_dialog("".into())
+                            ui.set_setting_note("已保存，下次播放生效".into())
                         },
                     },
                 }

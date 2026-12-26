@@ -138,6 +138,7 @@ fn populate_danmu(n: &NetworkUI, data: &Value) {
             custom: s["Custom"] == true,
         })
         .collect::<Vec<_>>();
+    n.set_enabled_count(sources.iter().filter(|r| r.enabled).count() as i32);
     n.set_dm_entries(Rc::new(VecModel::from(sources)).into());
     reset_danmu(n);
 }
@@ -332,6 +333,16 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             updates::picker(ui, false, "", "");
             return;
         }
+        "prefs" => {
+            n.set_server("".into());
+            n.set_tmdb("".into());
+            reset_danmu(&n);
+            n.set_dm_entries(Default::default());
+            n.set_tmdb_enabled(false);
+            n.set_enabled_count(0);
+            edit(|s| s.editing_form = false);
+            kind = "get";
+        }
         "open" => {
             transfer(ui, String::new(), "本地直连".into(), "");
             if ui.get_playing() || ui.get_busy() && !state(|s| s.loading) {
@@ -363,7 +374,7 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
         }
         "tab" => {
             reset_danmu(&n);
-            n.set_tab(if index >= 3 { index + 1 } else { index });
+            n.set_tab(index);
             n.set_confirm(false);
             if index == 2 {
                 n.set_video_mode(false);
@@ -569,10 +580,14 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
     thread::spawn(move || {
         let result = net::request(q);
         let _ = w.upgrade_in_event_loop(move |ui| {
-            if edit(|e| e.request) != ticket || ui.get_dialog() != "network" {
+            if edit(|e| e.request) != ticket {
                 return;
             }
             edit(|e| e.request = 0);
+            if !matches!(ui.get_dialog().as_str(), "network" | "playback") {
+                ui.global::<NetworkUI>().set_busy(false);
+                return;
+            }
             let n = ui.global::<NetworkUI>();
             n.set_busy(false);
             let data = match result {

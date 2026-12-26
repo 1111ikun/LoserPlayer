@@ -28,32 +28,10 @@ import kotlinx.coroutines.*
     }
 }
 
-@Composable internal fun SettingsIndex(r:Router,signOut:()->Unit){
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(13.dp)){
-        Identity(Api.server)
-        if(tv)TvZoomOption()
-        for ((kind,title) in listOf("home-editor" to "首页与搜索偏好","remote" to (if(tv && TVRemote.link!=null)"已连接手机 · 断开遥控" else "电视配对与遥控"),"history" to "播放统计","settings" to "播放设置","danmu-sources" to "弹幕源","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
-            Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network"||kind=="danmu-sources")Api.server else ""))}.padding(horizontal=17.dp,vertical=15.dp),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                Icon(when(kind){
-                    "history"->Icons.AutoMirrored.Filled.List
-                    "settings"->Icons.Default.PlayArrow
-                    "danmu-sources"->Icons.AutoMirrored.Filled.List
-                    "network"->Icons.Default.Settings
-                    "accounts"->Icons.Default.Person
-                    "backup"->Icons.Default.Lock
-                    else->Icons.Default.Refresh
-                },null,Modifier.size(21.dp),tint=Gray)
-                Text(title,Modifier.weight(1f),fontWeight=FontWeight.Medium)
-                Text("›",color=Gray,fontSize=18.sp)
-            }
-        }
-        Pill("退出登录",click=signOut)
-        Hint(BuildConfig.VERSION_NAME+"  ·  "+deviceName)
-    }
-}
-
-@Composable internal fun Settings(){
+@Composable internal fun Settings(section:String="all"){
+    val playback=section=="all" || section=="settings"
+    val cache=section=="all" || section=="cache"
+    val gestures=section=="all" || section=="gestures"
     val scope=rememberCoroutineScope()
     val context=LocalContext.current
     var note by remember{mutableStateOf("")}
@@ -85,7 +63,6 @@ import kotlinx.coroutines.*
             val initialLimit=v.n("CacheMiB").takeIf{it>0} ?: (v.n("CacheGiB")*1024)
             fields["CacheMiB"]=initialLimit.toString()
             toggles.forEach{flags[it.first]=v.b(it.first)}
-            flags["DanmuDefault"]=v.optBoolean("DanmuDefault",true)
             note=result.s("Notice");used=result.n("VideoUsed");settings=v
         }.onFailure{note=it.explain()}
     }
@@ -131,20 +108,22 @@ import kotlinx.coroutines.*
     }
     Column(Modifier.fillMaxSize().padding(horizontal=Inset)){
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){
+            if(playback){
             Heading("播放内核")
             Strip{listOf("mpv" to "兼容 mpv","auto" to "自动","exo" to "系统 Exo").forEach{(id,title)->Pill(title,core==id){core=id}}}
             Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")
+            }
+            if(section=="all"){
             Heading("字幕样式")
             CaptionControls()
-            Heading("弹幕")
-            Toggle("默认开启弹幕",flags["DanmuDefault"]!=false){flags["DanmuDefault"]=it}
-            Hint("播放时自动匹配弹幕，可能访问公开来源或你设置的服务。播放中临时切换会沿用到本次连播结束。")
-            if(!tv){
+            }
+            if(!tv && gestures){
                 Heading("手势")
                 Hint("双击两侧快退或快进，双击中间暂停或播放。横滑定位，双指开合切换铺满或原比例。长按临时倍速，松手恢复。")
                 Strip{listOf(1.5f,2f,2.5f,3f).forEach{rate->Pill("长按 ${rate}×",rate==boost){boost=rate}}}
             }
-            Heading("跳过与追剧")
+            if(playback){
+            Heading("跳过与连播")
             toggles.forEach{(k,t)->
                 Toggle(t,flags[k]==true){flags[k]=it}
                 if(k=="PreloadNext" && flags[k]==true){
@@ -153,7 +132,9 @@ import kotlinx.coroutines.*
                 }
             }
             Hint("优先使用影片标记的片头和片尾。缺少标记时使用以下设置，续播不跳片头。")
+            }
             numbers.chunked(2).forEachIndexed{index,pair->
+                if(!cache && index in 2..4 || !playback && index !in 2..4)return@forEachIndexed
                 if(index==2){
                     Heading("播放缓存")
                     Strip{listOf("smart","manual","memory").forEach{id->Pill(cacheLabel(id),mode==id){mode=id}}}
@@ -175,17 +156,19 @@ import kotlinx.coroutines.*
                     }
                     Toggle("计费网络仅预读 15 秒",metered){metered=it}
                 }
-                if(index==4)Heading("统计与定时")
+                if(index==4)Heading("统计与流量")
+                if(index==5)Heading("定时与连播")
                 if(index !in 2..3 || mode!="memory"){
                     Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
                         pair.filterNot{it.first=="CacheMiB"}.forEach{(k,label)->Field(label,fields[k].orEmpty(),Modifier.weight(1f),numeric=true){fields[k]=it}}
                     }
                 }
             }
-            Hint("定时、连播上限和月提醒设为 0 即关闭。")
+            if(playback)Hint("定时和连播上限设为 0 即关闭。")
+            if(cache)Hint("月流量提醒设为 0 即关闭。")
         }
         Notice(note)
-        Lead(if(saving)"保存中…" else "保存设置",Modifier.fillMaxWidth().padding(vertical=8.dp)){save()}
+        Lead(if(saving)"保存中…" else "保存设置",Modifier.fillMaxWidth().padding(vertical=8.dp),wide=true){save()}
     }
 }
 @Composable private fun CacheSummary(mode:String,info:Json,used:Long,valid:Boolean){

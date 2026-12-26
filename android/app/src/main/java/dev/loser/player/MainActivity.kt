@@ -53,20 +53,20 @@ internal val Shape=RoundedCornerShape(13.dp)
 @Composable internal fun Modifier.action(selected:Boolean=false,shape:Shape=Shape,
     color:Color=Panel,run:()->Unit):Modifier {
     val highlight=Selection
-    val frame=TextInk
+    val frame=Lime
     var focused by remember {mutableStateOf(false)}
-    if(tv)return this.onFocusChanged{focused=it.isFocused}.clip(shape).drawWithCache{
+    return this.onFocusChanged{focused=it.isFocused}.clip(shape).drawWithCache{
         val outline=shape.createOutline(size,layoutDirection,this)
-        val line=Stroke(4.dp.toPx())
+        val line=Stroke((if(focused && tv)4.dp else 2.dp).toPx())
+        val tint=Brush.linearGradient(listOf(frame.copy(if(focused).27f else .14f),highlight.copy(.54f)))
+        val rim=Brush.linearGradient(listOf(frame.copy(if(focused).86f else .28f),frame.copy(if(focused).45f else .08f)))
         onDrawWithContent{
-            drawOutline(outline,if(focused || selected)highlight else color)
+            drawOutline(outline,color)
+            if(focused || selected)drawOutline(outline,tint)
             drawContent()
-            if(focused)drawOutline(outline,frame,style=line)
+            if(focused || selected)drawOutline(outline,rim,style=line)
         }
-    }.clickable(interactionSource=null,indication=null,onClick=run)
-    return this.onFocusChanged{focused=it.isFocused}.clip(shape)
-        .background(if(focused || selected)highlight else color)
-        .then(if(focused)Modifier.border(2.dp,Lime,shape)else Modifier).clickable(onClick=run)
+    }.clickable(interactionSource=null,indication=if(tv)null else LocalIndication.current,onClick=run)
 }
 @Composable internal fun Pill(text:String,active:Boolean=false,modifier:Modifier=Modifier,click:()->Unit) {
     Box(modifier.heightIn(min=if(tv)42.dp else 44.dp).action(active,RoundedCornerShape(24.dp),run=click)
@@ -74,7 +74,7 @@ internal val Shape=RoundedCornerShape(13.dp)
         Text(text,color=if(active)Lime else TextInk,fontSize=14.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
     }
 }
-@Composable internal fun Lead(text:String,modifier:Modifier=Modifier,click:()->Unit){
+@Composable internal fun Lead(text:String,modifier:Modifier=Modifier,wide:Boolean=false,click:()->Unit){
     if(tv) {
         // TV Material handles D-pad and accessibility activation. Also accept
         // unconsumed taps from an air mouse or a touch-enabled TV box.
@@ -82,17 +82,18 @@ internal val Shape=RoundedCornerShape(13.dp)
         val input=modifier.pointerInput(Unit){detectTapGestures{onTap()}}
         androidx.tv.material3.Button(onClick=click,modifier=input,colors=androidx.tv.material3.ButtonDefaults.colors(
             containerColor=Neon,contentColor=Carbon,focusedContainerColor=Color.White,focusedContentColor=Carbon)){
-            Text(text,fontWeight=FontWeight.Bold,color=Carbon,fontSize=15.sp)
+            Text(text,fontWeight=FontWeight.Bold,color=Carbon,fontSize=15.sp,modifier=if(wide)Modifier.fillMaxWidth() else Modifier,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
         }
     } else {
-        Button(modifier=modifier.heightIn(min=47.dp),colors=ButtonDefaults.buttonColors(containerColor=Neon,contentColor=Carbon),onClick=click){Text(text,fontWeight=FontWeight.Bold)}
+        Button(modifier=modifier.heightIn(min=44.dp),shape=Shape,colors=ButtonDefaults.buttonColors(containerColor=Neon,contentColor=Carbon),onClick=click){Text(text,fontWeight=FontWeight.Bold)}
     }
 }
-@Composable internal fun Field(label:String,value:String,modifier:Modifier=Modifier.fillMaxWidth(),secret:Boolean=false,numeric:Boolean=false,change:(String)->Unit){
+@Composable internal fun Field(label:String,value:String,modifier:Modifier=Modifier.fillMaxWidth(),secret:Boolean=false,numeric:Boolean=false,trailing:(@Composable ()->Unit)?=null,change:(String)->Unit){
     val kind=when{secret->KeyboardType.Password;numeric->KeyboardType.Decimal;else->KeyboardType.Text}
     val mask=if(secret)PasswordVisualTransformation() else VisualTransformation.None
     if(!tv){
         OutlinedTextField(value=value,onValueChange=change,label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)},
+            trailingIcon=trailing,colors=OutlinedTextFieldDefaults.colors(focusedBorderColor=Lime.copy(.52f),unfocusedBorderColor=Gray.copy(.18f),focusedContainerColor=Lime.copy(.04f),unfocusedContainerColor=Bg.copy(.46f)),
             shape=Shape,singleLine=true,modifier=modifier,visualTransformation=mask,keyboardOptions=KeyboardOptions(keyboardType=kind))
         return
     }
@@ -130,7 +131,7 @@ internal val Shape=RoundedCornerShape(13.dp)
 @Composable internal fun Toggle(name:String,checked:Boolean,onChange:(Boolean)->Unit){
     Row(Modifier.fillMaxWidth().action(color=Color.Transparent){onChange(!checked)}.padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
         Text(name,Modifier.weight(1f),fontSize=15.sp)
-        Switch(checked=checked,onCheckedChange=null)
+        SettingSwitch(checked)
     }
 }
 @Composable internal fun Heading(text:String){Text(text,color=TextInk,fontSize=if(tv)19.sp else 20.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)}
@@ -342,7 +343,7 @@ class MainActivity:ComponentActivity(){
             }
             if(r.history.isNotEmpty() && !root && p.kind!="detail" && p.kind!="series" && p.kind!="person"){
                 Row(Modifier.fillMaxWidth().padding(horizontal=Inset,vertical=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                    Pill("返回"){r.back()}
+                    IconButton(onClick={r.back()}){Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回")}
                     Box(Modifier.weight(1f)){Heading(p.heading)}
                 }
             }
@@ -382,15 +383,15 @@ class MainActivity:ComponentActivity(){
                 }
             }
             var immersive by remember(p.nonce){mutableStateOf(false)}
-            if(root && tv && p.kind!="home")navBar()
-            if(root && !tv && p.kind!="home" && p.kind!="views" && p.kind!="search" && p.kind!="following"){
+            if(root && tv && p.kind!="home" && p.kind!="more")navBar()
+            if(root && !tv && p.kind!="more" && p.kind!="home" && p.kind!="views" && p.kind!="search" && p.kind!="following"){
                 Row(Modifier.fillMaxWidth().padding(start=Inset,end=Inset,top=10.dp,bottom=8.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                     Heading(p.name)
                     IconButton(onClick={r.go(Page("search","搜索"))}){Icon(Icons.Default.Search,"搜索")}
                 }
             }
-            val bounded=(tv || wide) && p.kind in listOf("more","settings","history","network","danmu-sources","backup","updates")
+            val bounded=(tv || wide) && p.kind in listOf("settings","history","network","danmu-sources","backup","updates","tmdb","cache","gestures","captions","follow-options")
             Box(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max=if(bounded)840.dp else androidx.compose.ui.unit.Dp.Infinity).fillMaxWidth()){
                 state.SaveableStateProvider("${r.login}-${p.nonce}"){
                     when(p.kind){
@@ -399,7 +400,11 @@ class MainActivity:ComponentActivity(){
                         "detail","series" ->Detail(r,p)
                         "season"->SeasonGrid(r,p)
                         "updates"->Updates()
-                        "settings"->Settings()
+                        "settings"->Settings(if(r.login==0L)"all" else "settings")
+                        "cache","gestures"->Settings(p.kind)
+                        "captions"->CaptionPage()
+                        "follow-options"->FollowPageOptions(r)
+                        "tmdb"->Network(p.id,tmdbOnly=true)
                         "home-editor"->HomeEditor(r)
                         "history"->History()
                         "tv-login"->TVPairing(r,p.id,p.desc)
@@ -491,37 +496,74 @@ class MainActivity:ComponentActivity(){
             busy=false
         }
     }
-    Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Selection,Bg),radius=1200f)),contentAlignment=Alignment.Center){
-        val split=currentPad==PadLayout.Split
-        Row(Modifier.widthIn(max=if(pad && !split)510.dp else 990.dp).fillMaxWidth().padding(horizontal=if(tv)42.dp else 18.dp),verticalAlignment=Alignment.CenterVertically){
-            if(split)Box(Modifier.weight(1f)){PadWelcome()}
-            if(tv)Column(Modifier.weight(0.83f),verticalArrangement=Arrangement.spacedBy(16.dp)){
-                Brand()
-                Text("好戏，即刻开场。",fontWeight=FontWeight.Bold,fontSize=29.sp)
+    var add by rememberSaveable{mutableStateOf(false)}
+    var visible by remember{mutableStateOf(false)}
+    val split=currentPad==PadLayout.Split || tv
+    val form=add || rows.isEmpty() || url.isNotEmpty() && error.isNotBlank()
+    Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xff151d1b),Bg,Bg))),contentAlignment=Alignment.Center){
+        Row(Modifier.widthIn(max=if(split)1010.dp else 510.dp).fillMaxWidth().padding(horizontal=if(tv)42.dp else 17.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)){
+            if(split)Column(Modifier.weight(.88f).clip(RoundedCornerShape(25.dp)).background(Tile)){
+                Box(Modifier.fillMaxWidth().height(200.dp)){
+                    Image(painterResource(R.drawable.orbit),null,Modifier.matchParentSize(),contentScale=ContentScale.Crop,alignment=Alignment.TopEnd)
+                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Tile))))
+                    Box(Modifier.align(Alignment.BottomStart).padding(horizontal=22.dp)){Brand()}
+                }
+                Column(Modifier.padding(22.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+                    Text("好戏，即刻开场。",fontWeight=FontWeight.Bold,fontSize=26.sp)
+                    Hint(if(r.login>0)"切换服务器后，首页、追剧与播放记录将随账号切换。" else "连接你的媒体服务器，继续上次的观看。")
+                }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=if(tv)10.dp else 22.dp),
-                verticalArrangement=Arrangement.spacedBy(if(tv)6.dp else 12.dp)){
-                if(!tv && !split){Brand();Spacer(Modifier.height(16.dp))}
-                Heading(if(rows.isEmpty())"连接媒体服务器" else "选择服务器")
-                rows.forEach{item->
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        Pill(item.s("Name")+"  ·  "+item.s("User"),true,Modifier.weight(1f)){connect(item)}
-                        Pill("移除"){remove=item}
+                verticalArrangement=Arrangement.spacedBy(14.dp)){
+                if(!split){Brand();Spacer(Modifier.height(6.dp))}
+                Column(Modifier.fillMaxWidth().background(Tile,RoundedCornerShape(23.dp))
+                    .border(1.dp,Color.White.copy(.065f),RoundedCornerShape(23.dp)).padding(if(tv)15.dp else 18.dp),
+                    verticalArrangement=Arrangement.spacedBy(if(tv)8.dp else 12.dp)){
+                Heading(if(!form)"切换服务器" else if(rows.isEmpty())"连接媒体服务器" else "添加服务器")
+                if(!form){
+                    Hint("选择已保存的账号即可连接。")
+                    rows.forEach{item->
+                        val selected=r.login>0 && Api.profile==item.s("ID")
+                        Row(Modifier.fillMaxWidth().action(selected,color=Bg.copy(.5f)){if(selected)r.back() else connect(item)}
+                            .padding(start=12.dp,end=5.dp,top=11.dp,bottom=11.dp),verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                            Icon(painterResource(R.drawable.pref_server),null,Modifier.size(23.dp),tint=if(selected)Lime else Gray)
+                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                Text(item.s("Name").ifBlank{item.s("Server")},fontSize=16.sp,fontWeight=FontWeight.SemiBold,
+                                    color=if(selected)Lime else TextInk,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text(item.s("User")+"  ·  "+android.net.Uri.parse(item.s("Server")).host.orEmpty(),
+                                    color=Gray,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
+                            if(selected)Text("当前",fontSize=12.sp,color=Lime)
+                            if(!selected)IconButton(onClick={if(!busy)remove=item}){Icon(Icons.Default.Delete,"移除账号",tint=Gray,modifier=Modifier.size(18.dp))}
+                        }
                     }
-                }
-                if(r.login==0L)Pill(if(TVRemote.link==null)"局域网遥控 · 无需登录" else "已连接局域网遥控"){
-                    r.go(Page("remote","电视配对与遥控"))
-                }
+                    Notice(error)
+                    Lead(if(busy)"连接中…" else "＋ 添加服务器",Modifier.fillMaxWidth(),wide=true){
+                        if(!busy){url="";user="";pwd="";error="";add=true}
+                    }
+                }else{
+                if(rows.isNotEmpty())Pill("‹  已保存的服务器"){if(!busy){add=false;error="";pwd="";visible=false}}
+                Hint("填写完整地址，包括协议、端口和路径。")
                 Field("服务器地址   https://",url){url=it}
                 if(tv && r.login==0L)Pill("手机扫码登录"){
                     if(url.isBlank())error="请先填写服务器地址" else r.go(Page("tv-login","扫码登录",url.trim(),desc=save))
                 }
                 Field("用户名",user){user=it}
-                Field("密码",pwd,secret=true){pwd=it}
+                Field("密码",pwd,secret=!visible,trailing={
+                    Text(if(visible)"隐藏" else "显示",Modifier.padding(end=8.dp)
+                        .action(color=Tile){visible=!visible}.padding(8.dp),fontSize=13.sp,color=Gray)
+                }){pwd=it}
                 if(url.trim().startsWith("http://",true))Toggle("允许此服务器明文 HTTP，凭据可能被读取",allow){allow=it}
                 Toggle("在本机保存登录",save){save=it}
                 Notice(error)
-                Lead(if(busy)"连接中…" else "登录",Modifier.fillMaxWidth()){connect()}
+                Lead(if(busy)"连接中…" else "登录",Modifier.fillMaxWidth(),wide=true){connect()}
+                }
+                }
+                if(r.login==0L)Pill(if(TVRemote.link==null)"局域网遥控 · 无需登录" else "已连接局域网遥控",modifier=Modifier.fillMaxWidth()){
+                    r.go(Page("remote","电视配对与遥控"))
+                }
                 Strip{Pill("播放设置"){r.go(Page("settings","播放设置"))}
                     Pill("网络与代理"){if(url.isBlank())error="请先填写服务器地址" else r.go(Page("network","网络与代理",url.trim()))}}
                 Pill("检查更新   ·   "+BuildConfig.VERSION_NAME){r.go(Page("updates","播放器更新"))}

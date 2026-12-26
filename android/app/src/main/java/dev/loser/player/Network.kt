@@ -1,6 +1,6 @@
 package dev.loser.player
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.Text
@@ -21,7 +21,7 @@ private val routeWrites=Mutex()
 
 private data class NodeGroup(val source:Json,val nodes:List<Json>)
 
-@Composable internal fun Network(server:String,danmuOnly:Boolean=false){
+@Composable internal fun Network(server:String,danmuOnly:Boolean=false,tmdbOnly:Boolean=false){
     val scope=rememberCoroutineScope()
     var model by remember{mutableStateOf(json())}
     var rules by remember{mutableStateOf(json())}
@@ -32,7 +32,9 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
     var link by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf("")}
     var mode by remember{mutableStateOf("Page")}
-    var section by remember{mutableIntStateOf(if(danmuOnly)4 else 0)}
+    var section by remember{mutableIntStateOf(if(danmuOnly)4 else if(tmdbOnly)3 else 0)}
+    var menu by remember{mutableStateOf("")}
+    var help by remember{mutableStateOf(false)}
     var results by remember{mutableStateOf(emptyList<Json>())}
     var checks by remember{mutableStateOf(emptyMap<String,Json>())}
     var note by remember{mutableStateOf("")}
@@ -64,7 +66,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
         key=task
         failed=false
         note=when(kind){
-            "get"->"正在读取线路…"
+            "get"->"正在读取设置…"
             "danmu-test"->"正在测试弹幕搜索接口…"
             "apply"->"正在保存…"
             "test-nodes"->"正在通过节点连接服务器…"
@@ -90,6 +92,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     else->{
                         if(kind=="tmdb" || kind=="tmdb-clear"){tmdb="";Api.clearImages()}
                         if(kind=="danmu-add" || kind=="danmu-edit"){danmu="";dmName="";editing=null}
+                        if(kind.startsWith("danmu-"))menu=""
                         model=out
                         rules=out.obj("Rules")
                         if(kind=="get" || draft==edited.s("VideoOrigin"))draft=rules.s("VideoOrigin")
@@ -185,7 +188,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
     }
     Column(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalArrangement=Arrangement.spacedBy(6.dp)){
-            if(section!=4)Strip {
+            if(section<3)Strip {
                 for((k,title) in listOf("Page" to "页面线路","Video" to "播放线路")){
                     Pill(title,mode==k){
                         if(busy.isEmpty() && mode!=k){mode=k;results=emptyList();note="";remove=""}
@@ -193,17 +196,15 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                 }
                 Text(selectedName+"  "+rules.s(mode+"IP"),color=Lime,maxLines=1,fontSize=15.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.widthIn(max=if(tv)470.dp else 195.dp),overflow=TextOverflow.Ellipsis)
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            if(section<3 || note.isNotBlank())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(note.ifBlank{if(section==4)"当前服务器 · 设置自动保存到本机" else "选择后自动保存，仅影响本播放器"},Modifier.weight(1f),
                     color=if(failed)Warning else Gray,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 if(canStop)Pill("停止"){cancel(key)}
             }
-            if(!danmuOnly)Strip {
+            if(section<3)Strip {
                 Pill("线路",section==0){tab(0)}
                 Pill("订阅与节点",section==1){tab(1)}
                 Pill("CF 优选",section==2){tab(2)}
-                Pill("横图与排期",section==3){tab(3)}
-                Pill("弹幕",section==4){tab(4)}
             }
         }
         LazyColumn(Modifier.weight(1f),state=listState,contentPadding=PaddingValues(horizontal=Inset,vertical=12.dp),
@@ -239,79 +240,69 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
             if(section==4){
                 val providers=model.list("DanmuSources")
                 val enabled=providers.count{it.b("Enabled")}
+                item{DanmuHeader()}
                 item{
-                    Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Text("并发匹配",Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.Bold,color=TextInk)
-                            Text("已启用 "+enabled+" 个",fontSize=14.sp,color=Lime)
+                    val serverName=settingServer()
+                    Column(Modifier.padding(top=10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                            Heading("弹幕源")
+                            Lead("＋ 添加来源"){if(busy.isEmpty()){dmName="";danmu="";editing=""}}
                         }
-                        Hint("本服没有弹幕时，会同时查询已启用的来源。优先用首选结果，播放时也能换源。")
-                        if(editing==null)Strip{
-                            Pill("＋ 添加弹幕源",true){if(busy.isEmpty()){dmName="";danmu="";editing=""}}
-                            Pill("恢复内置"){request("danmu-defaults")}
-                        }
+                        Hint("仅对「$serverName」生效。先读本服，缺少弹幕时同时查询 $enabled 个已启用来源，优先显示首选结果。")
                     }
                 }
-                val idEditing=editing
-                if(idEditing!=null)item{
-                    Column(verticalArrangement=Arrangement.spacedBy(9.dp)){
-                        Heading(if(idEditing.isBlank())"添加弹幕源" else "编辑弹幕源")
-                        Field("名称，留空用域名",dmName){if(busy.isEmpty())dmName=it.take(24)}
-                        Field(if(idEditing.isEmpty())"服务根地址，可含令牌路径和 /api/v2" else "新地址，留空保留原地址",danmu,secret=true){if(busy.isEmpty())danmu=it.take(2048)}
-                        Hint("支持弹弹play API v2 兼容服务。请使用可信的 HTTPS 地址，启用后会发送片名、原名、季集号和搜索词。地址在本机加密保存。")
-                        Strip{
-                            Pill(if(idEditing.isEmpty())"添加并设为首选" else "保存修改",true){
-                                request(if(idEditing.isEmpty())"danmu-add" else "danmu-edit",idEditing)
+                item{
+                    Column(Modifier.fillMaxWidth().background(Tile,Shape)){
+                        providers.forEachIndexed{i,row->
+                            val id=row.s("ID")
+                            if(i>0)androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal=15.dp),color=Gray.copy(.11f))
+                            SourceRow(row,{request("danmu-toggle",id)},{menu=id;remove=""})
+                            if(menu==id)RemoteAlertDialog(onDismissRequest={menu=""},title={Heading(row.s("Name"))},text={
+                                Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                    Hint(if(row.b("Custom"))"测试使用固定片名《三国演义》。" else "内置来源在本机按片名和季集号查找。")
+                                    if(!row.b("Preferred"))Pill("设为首选"){request("danmu-first",id)}
+                                    Pill(if(row.b("Enabled"))"停用" else "启用"){request("danmu-toggle",id)}
+                                    if(row.b("Custom")){
+                                        Pill("测试连接"){request("danmu-test",id)}
+                                        Pill("编辑"){dmName=row.s("Name");danmu="";editing=id;menu=""}
+                                        Pill(if(remove==id)"确认移除" else "移除"){
+                                            if(remove==id)request("danmu-remove",id) else remove=id
+                                        }
+                                    }
+                                    Notice(note)
+                                }
+                            },confirmButton={Pill("关闭"){menu=""}})
+                        }
+                    }
+                    editing?.let{id->
+                        fun close(){if(busy.isEmpty()){editing=null;dmName="";danmu=""}}
+                        RemoteAlertDialog(onDismissRequest={close()},title={Heading(if(id.isEmpty())"添加弹幕源" else "编辑弹幕源")},text={
+                            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
+                                Field("名称，留空用域名",dmName){if(busy.isEmpty())dmName=it.take(24)}
+                                Field(if(id.isEmpty())"服务根地址，可含 /api/v2" else "新地址，留空保留原地址",danmu,secret=true){if(busy.isEmpty())danmu=it.take(2048)}
+                                Hint("支持弹弹play API v2 兼容服务。请使用可信的 HTTPS 地址，启用后会发送片名、原名、季集号和搜索词。地址在本机加密保存。")
+                                Notice(note)
                             }
-                            Pill("取消"){if(busy.isEmpty()){editing=null;dmName="";danmu=""}}
-                        }
+                        },confirmButton={Lead(if(id.isEmpty())"添加并设为首选" else "保存修改"){
+                            request(if(id.isEmpty())"danmu-add" else "danmu-edit",id)
+                        }},dismissButton={Pill("取消"){close()}})
                     }
                 }
-                if(idEditing==null)items(providers,key={"dm-"+it.s("ID")}){row->
-                    val id=row.s("ID")
-                    val preferred=row.b("Preferred")
-                    val custom=row.b("Custom")
-                    val on=row.b("Enabled")
-                    Column(Modifier.fillMaxWidth().background(if(preferred)Color(0xff1d291b) else Panel,Shape).padding(13.dp),
-                        verticalArrangement=Arrangement.spacedBy(5.dp)){
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            Text(row.s("Name"),Modifier.weight(1f),fontSize=17.sp,fontWeight=FontWeight.SemiBold,
-                                maxLines=1,overflow=TextOverflow.Ellipsis,color=if(on)TextInk else Gray)
-                            Text(if(preferred)"首选" else if(on)"已启用" else "已停用",color=if(on)Lime else Gray,fontSize=13.sp)
-                        }
-                        Hint(if(custom)"自定义 · 弹弹play API v2" else if(id=="bili")"内置 · 番剧、国创、影视" else "内置 · 电视剧、动画")
-                        Strip{
-                            if(!preferred)Pill("设为首选"){request("danmu-first",id)}
-                            Pill(if(on)"停用" else "启用",!on){request("danmu-toggle",id)}
-                            if(custom)Pill("测试"){request("danmu-test",id)}
-                        }
-                        if(custom)Strip{
-                            Pill("编辑"){if(busy.isEmpty()){
-                                dmName=row.s("Name");danmu="";editing=id;remove=""
-                                scope.launch{listState.scrollToItem(0)}
-                            }}
-                            Pill(if(remove==id)"确认移除" else "移除"){
-                                if(remove==id)request("danmu-remove",id) else remove=id
-                            }
-                        }
+                item{
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                        Text("支持公开分集链接",color=Gray,fontSize=13.sp)
+                        Pill("恢复内置"){request("danmu-defaults")}
                     }
                 }
-                if(idEditing==null)item{Hint("内置来源在本机查片名。也可在「弹幕 → 匹配」粘贴公开分集链接，查询公共弹幕库。测试自定义源使用固定片名《三国演义》。")}
+                item{
+                    Column(Modifier.fillMaxWidth().action(color=Tile){help=!help}.padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        Hint("没匹配到弹幕？播放时打开「弹幕 → 匹配」换译名或手动选集。")
+                        if(help)Hint("例如搜索「庆余年 第二季」并核对集号，也能粘贴腾讯视频、芒果 TV、爱奇艺或优酷的公开分集链接，交给公共弹幕库查询。")
+                        Text(if(help)"收起" else "查看示例   ›",color=Lime,fontSize=13.sp)
+                    }
+                }
             }else if(section==3){
-                item{
-                    Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
-                        Heading("TMDB 横图与播出预告")
-                        Hint(if(model.b("TMDBEnabled"))"已启用 TMDB，无法获取时自动使用媒体服务器横图。" else "当前使用媒体服务器原图。配置后优先从 TMDB 获取电影或整部剧的横图。")
-                        Field("TMDB API Read Access Token 或 API Key",tmdb,secret=true){if(busy.isEmpty())tmdb=it}
-                        Strip{
-                            Pill("保存并启用",true){request("tmdb")}
-                            if(model.b("TMDBEnabled"))Pill("移除并关闭"){request("tmdb-clear")}
-                        }
-                        Hint("凭据按服务器加密保存在本机。启用后按作品编号获取横图。追剧日历默认已可使用，配置后增加 TMDB 排期来源。")
-                        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.tmdb),"TMDB",Modifier.width(88.dp))
-                        Hint("This product uses the TMDB API but is not endorsed or certified by TMDB.")
-                    }
-                }
+                item{ArtSchedule(model.b("TMDBEnabled"),tmdb,{if(busy.isEmpty())tmdb=it},{request(it)})}
             }else if(section==2){
                 item{
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){

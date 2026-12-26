@@ -39,7 +39,7 @@ type command struct {
 	Buffered                                                          float64
 	Forward                                                           int64
 	Key, Position, Duration                                           int64
-	Offset                                                            int
+	Offset, Days                                                      int
 	Audio, Subtitle                                                   *int
 	Paused, Seeking                                                   bool
 	Save, Metered                                                     bool
@@ -66,7 +66,8 @@ type playback struct {
 	Plan                                         cachePlan
 	Speed                                        float64
 	Jump                                         int
-	AutoNext, DanmuDefault                       bool
+	AutoNext, DanmuDefault, DanmuDisabled        bool
+	DanmuStyle                                   danmuStyle
 	Intro, Credits                               int
 	Software, Fullscreen                         bool
 	SDR, DolbyVision, AutoDolbySW                bool
@@ -131,6 +132,22 @@ func dispatch(q command) (any, error) {
 	case "window-options":
 		v, _ := readSettings()
 		return map[string]bool{"ExitOnClose": v.ExitOnClose}, nil
+	case "danmu-settings":
+		v, err := readSettings()
+		if q.Kind == "" || err != nil {
+			return v, err
+		}
+		switch q.Kind {
+		case "master":
+			v.DanmuDisabled = !q.Save
+		case "auto":
+			v.DanmuDefault = q.Save
+		case "style":
+			v.DanmuStyle = q.Settings.DanmuStyle
+		default:
+			return nil, errors.New("未知弹幕选项")
+		}
+		return saveSettings(v)
 	case "settings":
 		v, err := readSettings()
 		var notice string
@@ -263,7 +280,7 @@ func (c *client) invoke(q command) (any, error) {
 	case "diagnostics":
 		return map[string]string{"Report": safeReport(q)}, nil
 	case "history":
-		h, e := history(c, q.Offset)
+		h, e := historyRange(c, q.Offset, q.Days)
 		if e != nil {
 			return nil, errors.New("读取本机统计失败，请检查磁盘空间及配置目录权限")
 		}
@@ -545,7 +562,8 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	p.AudioDelay, p.SubDelay = prior.options.AudioDelay, prior.options.SubDelay
 	p.SleepMinutes, p.EpisodeLimit, p.QuotaGiB, p.Keys = prefs.SleepMinutes, prefs.EpisodeLimit, prefs.QuotaGiB, prefs.Keys
 	p.AutoIntro, p.AutoCredits = prefs.AutoIntro, prefs.AutoCredits
-	p.DanmuDefault = prefs.DanmuDefault
+	p.DanmuDisabled, p.DanmuStyle = prefs.DanmuDisabled, prefs.DanmuStyle
+	p.DanmuDefault = prefs.DanmuDefault && !prefs.DanmuDisabled
 	detail := q.Chapters
 	if len(grant.chapters) > 0 && (src.ItemId == "" || src.ItemId == q.ID) {
 		detail = playbackChapters(source{Chapters: grant.chapters}, detail)

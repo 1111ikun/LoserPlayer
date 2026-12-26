@@ -56,7 +56,7 @@ internal suspend fun Router.track(op:String,id:String="",offset:Int=0,force:Bool
     }
     return result
 }
-@Composable private fun rememberTrack(r:Router):(String,String,Int)->Unit{
+@Composable internal fun rememberTrack(r:Router):(String,String,Int)->Unit{
     // Closing the menu must not cancel its write before the list is updated.
     val scope=LocalLifecycleOwner.current.lifecycleScope
     val context=LocalContext.current.applicationContext
@@ -168,7 +168,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
     !it.b("Available") && it.s("Date").isNotBlank() && it.s("Date")>=today && it.s("Status")!="待入库"
 }
 
-@Composable private fun AirCalendar(r:Router,series:String="",close:()->Unit,onDates:(Json)->Unit={}){
+@Composable internal fun AirCalendar(r:Router,series:String="",close:()->Unit,onDates:(Json)->Unit={}){
     val owner=r.login
     var view by remember(owner,series){mutableStateOf(json())}
     var busy by remember{mutableStateOf(true)}

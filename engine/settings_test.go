@@ -47,7 +47,7 @@ func TestDanmuDefaultUpgradeAndSave(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("APPDATA", home)
 	v, err := readSettings()
-	if err != nil || !v.DanmuDefault {
+	if err != nil || !v.PreloadNext || v.DanmuDisabled || !v.DanmuDefault {
 		t.Fatal("new installs should show danmaku", err)
 	}
 	path, err := settingsPath()
@@ -61,12 +61,14 @@ func TestDanmuDefaultUpgradeAndSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err = readSettings()
-	if err != nil || !v.DanmuDefault || v.Jump != 17 || !v.AutoNext {
+	if err != nil || !v.PreloadNext || v.DanmuDisabled || !v.DanmuDefault || v.Jump != 17 || !v.AutoNext {
 		t.Fatal("migration changed existing settings", v, err)
 	}
 	v.Directory = filepath.Join(home, "cache")
 	for _, enabled := range []bool{false, true} {
 		v.DanmuDefault = enabled
+		v.DanmuDisabled = !enabled
+		v.PreloadNext = enabled
 		if _, err = saveSettings(v); err != nil {
 			t.Fatal(err)
 		}

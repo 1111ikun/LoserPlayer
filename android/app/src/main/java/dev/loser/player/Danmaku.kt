@@ -209,7 +209,7 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
     }
 }
 
-@Composable private fun DanmuChoices(label:String,values:List<Int>,current:Int,unit:String="",pick:(Int)->Unit){
+@Composable internal fun DanmuChoices(label:String,values:List<Int>,current:Int,unit:String="",pick:(Int)->Unit){
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
         Text(label,Modifier.width(63.dp),color=Gray,fontSize=13.sp,maxLines=1)
         values.forEach{v->

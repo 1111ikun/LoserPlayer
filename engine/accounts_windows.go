@@ -6,6 +6,22 @@ package main
 #include <wincrypt.h>
 #include <commdlg.h>
 #include <shlobj.h>
+// Called only by the explicit "paste public episode link" menu action.
+static void pasteEpisodeURL(WCHAR *dest, size_t capacity){
+ if(!OpenClipboard(NULL))return;
+ HANDLE data=GetClipboardData(CF_UNICODETEXT);
+ if(data){
+  size_t length=GlobalSize(data)/sizeof(WCHAR);
+  const WCHAR *src=GlobalLock(data);
+  if(src){
+   size_t n=0;
+   while(n<capacity && n<length && src[n])n++;
+   if(n<capacity && n<length)memcpy(dest,src,n*sizeof(WCHAR));
+   GlobalUnlock(data);
+  }
+ }
+ CloseClipboard();
+}
 static int pickCacheFolder(WCHAR *buf){
  HRESULT hr=CoInitializeEx(NULL,COINIT_APARTMENTTHREADED);
  if(FAILED(hr))return -1;
@@ -73,6 +89,12 @@ func backupDialog(save bool) (string, error) {
 		return pickFile(1)
 	}
 	return pickFile(0)
+}
+
+func pasteEpisodeLink() string {
+	buf := make([]uint16, 4096)
+	C.pasteEpisodeURL((*C.WCHAR)(&buf[0]), C.size_t(len(buf)))
+	return publicEpisodeLink(syscall.UTF16ToString(buf))
 }
 
 func selectDanmuFile(string) (string, error) { return pickFile(2) }

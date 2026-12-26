@@ -22,7 +22,8 @@ type settings struct {
 	CacheMiB                              int64  `json:",omitempty"`
 	AutoNext, AutoIntro, AutoCredits      bool
 	PreloadNext, InstantResume            bool
-	DanmuDefault                          bool
+	DanmuDefault, DanmuDisabled           bool
+	DanmuStyle                            danmuStyle
 	SleepMinutes, EpisodeLimit, QuotaGiB  int
 	Keys                                  string
 	Revision                              int
@@ -35,10 +36,24 @@ var platformCache string
 var defaultCacheGiB = 20
 
 func defaults() settings {
-	return settings{Revision: 7, InstantResume: true, DanmuDefault: true, Percent: 20, Speed: 1, Jump: 10, CacheGiB: defaultCacheGiB, HistoryDays: 30, Intro: 30}
+	return settings{Revision: 7, PreloadNext: true, DanmuStyle: defaultDanmuStyle(), InstantResume: true, DanmuDefault: true, Percent: 20, Speed: 1, Jump: 10, CacheGiB: defaultCacheGiB, HistoryDays: 30, Intro: 30}
 }
 
+type danmuStyle struct {
+	Area, Size, Opacity, Density int
+	Words                        string
+}
+
+func defaultDanmuStyle() danmuStyle { return danmuStyle{Area: 50, Size: 18, Opacity: 85, Density: 6} }
 func (v *settings) validate() error {
+	if v.DanmuStyle == (danmuStyle{}) {
+		v.DanmuStyle = defaultDanmuStyle()
+	}
+	style := v.DanmuStyle
+	if !(style.Area == 25 || style.Area == 50 || style.Area == 75) || !(style.Size == 14 || style.Size == 18 || style.Size == 22 || style.Size == 26) || !(style.Opacity == 55 || style.Opacity == 70 || style.Opacity == 85 || style.Opacity == 100) || !(style.Density == 3 || style.Density == 6 || style.Density == 10) || len([]rune(style.Words)) > 180 {
+		return errors.New("请检查弹幕样式，屏蔽词最多 180 字")
+	}
+
 	if v.MiB < 0 || v.MiB > 1048576 || v.Seconds < 0 || v.Seconds > 86400 || v.Percent < 0 || v.Percent > 100 || math.IsNaN(v.Percent) {
 		return errors.New("请输入 0–1048576 MiB、0–86400 秒及 0–100% 范围内的值")
 	}
@@ -183,6 +198,9 @@ func saveSettings(v settings) (settings, error) {
 	reset := !v.PreloadNext || old != dir || v.mode() == "memory"
 	if c := current.Load(); c != nil {
 		c.setImageDirectory(v)
+		if v.DanmuDisabled {
+			c.danmu.reset()
+		}
 		if reset {
 			c.episode.stopAndWait()
 		}
