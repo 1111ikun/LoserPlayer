@@ -227,7 +227,11 @@ pub(super) fn libraries(ui: &WindowUI) {
             if was_hidden && !ui.get_no_banner() && ui.get_cards().row_count() > 0 {
                 art::prepare_slides(&ui);
             }
-            ui.set_no_resume(v["Home"]["NoResume"] == true);
+            let no_resume = v["Home"]["NoResume"] == true;
+            if ui.get_no_resume() != no_resume {
+                ui.set_no_resume(no_resume);
+                library::dedup(&ui);
+            }
             state(|s| s.rails.libraries = libs);
             next_libs(&ui);
         });

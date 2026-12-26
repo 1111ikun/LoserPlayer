@@ -25,6 +25,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
     var model by remember{mutableStateOf(json())}
     var rules by remember{mutableStateOf(json())}
     var tmdb by remember{mutableStateOf("")}
+    var danmu by remember{mutableStateOf("")}
     var link by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf("")}
     var mode by remember{mutableStateOf("Page")}
@@ -49,7 +50,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
         if(busy.isNotEmpty())return
         val task=System.nanoTime()
         val owner=Api.login
-        val credential=when(kind){"feed","node"->link.trim();"tmdb"->tmdb.trim();else->""}
+        val credential=when(kind){"feed","node"->link.trim();"tmdb"->tmdb.trim();"danmu"->danmu.trim();else->""}
         val target=if(video)"video" else "page"
         val before=rules
         val edited=if(video && draft.trim()!=rules.s("VideoOrigin") && kind in listOf("edges","probe"))
@@ -83,6 +84,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     "test-nodes"->checks=checks+out.list("Checks").associateBy{it.s("ID")}
                     else->{
                         if(kind=="tmdb" || kind=="tmdb-clear"){tmdb="";Api.clearImages()}
+                        if(kind=="danmu" || kind=="danmu-clear")danmu=""
                         model=out
                         rules=out.obj("Rules")
                         if(kind=="get" || draft==edited.s("VideoOrigin"))draft=rules.s("VideoOrigin")
@@ -194,7 +196,8 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                 Pill("线路",section==0){tab(0)}
                 Pill("订阅与节点",section==1){tab(1)}
                 Pill("CF 优选",section==2){tab(2)}
-                Pill("首页横图",section==3){tab(3)}
+                Pill("横图与排期",section==3){tab(3)}
+                Pill("弹幕",section==4){tab(4)}
             }
         }
         LazyColumn(Modifier.weight(1f),state=listState,contentPadding=PaddingValues(horizontal=Inset,vertical=12.dp),
@@ -227,17 +230,32 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     }
                 }
             }
-            if(section==3){
+            if(section==4){
                 item{
                     Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
-                        Heading("高清轮播横图")
+                        Heading("弹幕来源")
+                        Hint(if(model.b("DanmuEnabled"))"已配置自定义服务。留空不会覆盖已保存的地址。" else "无需填写。开启后先查本服，再用内置索引和哔哩哔哩公开弹幕。也可选填弹弹play API v2 兼容地址。")
+                        Field("服务地址，可含令牌路径",danmu,secret=true){if(busy.isEmpty())danmu=it}
+                        Strip{
+                            Pill("保存地址",true){if(danmu.isNotBlank())request("danmu")}
+                            if(model.b("DanmuEnabled"))Pill("恢复自动匹配"){request("danmu-clear")}
+                        }
+                        Hint("地址按服务器加密保存在本机，可包含 /api/v2。优先使用 HTTPS，HTTP 会明文传输地址和片名。")
+                        Hint("播放时点「弹幕」开启。自定义服务只接收匹配所需的片名、季集号和弹幕库编号，不发送视频文件或媒体库令牌。")
+                        Hint("内置索引整理自 bangumi-data（CC BY 4.0）与 Wikidata。公开弹幕的可用性因片源和地区而异。")
+                    }
+                }
+            }else if(section==3){
+                item{
+                    Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+                        Heading("TMDB 横图与播出预告")
                         Hint(if(model.b("TMDBEnabled"))"已启用 TMDB，无法获取时自动使用媒体服务器横图。" else "当前使用媒体服务器原图。配置后优先从 TMDB 获取电影或整部剧的横图。")
                         Field("TMDB API Read Access Token 或 API Key",tmdb,secret=true){if(busy.isEmpty())tmdb=it}
                         Strip{
                             Pill("保存并启用",true){request("tmdb")}
                             if(model.b("TMDBEnabled"))Pill("移除并关闭"){request("tmdb-clear")}
                         }
-                        Hint("凭据仅在本机加密保存，按服务器独立设置。启用后将向 TMDB 请求影片或剧集 ID 对应的图片。")
+                        Hint("凭据按服务器加密保存在本机。启用后按作品编号获取横图。追剧日历默认已可使用，配置后增加 TMDB 排期来源。")
                         androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.tmdb),"TMDB",Modifier.width(88.dp))
                         Hint("This product uses the TMDB API but is not endorsed or certified by TMDB.")
                     }

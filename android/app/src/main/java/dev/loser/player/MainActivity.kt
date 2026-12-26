@@ -278,6 +278,10 @@ class MainActivity:ComponentActivity(){
 @Composable private fun Browser(r:Router){
     ObserveFollowing(r)
     val state=rememberSaveableStateHolder()
+    val home=key(r.login){
+        val scroll=rememberLazyListState()
+        remember{HomeFeed(scroll)}
+    }
     val p=r.page
     LaunchedEffect(r.login,r.refresh,p.nonce){
         if(r.login>0)try{
@@ -388,7 +392,7 @@ class MainActivity:ComponentActivity(){
             Box(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max=if(bounded)840.dp else androidx.compose.ui.unit.Dp.Infinity).fillMaxWidth()){
                 state.SaveableStateProvider("${r.login}-${p.nonce}"){
                     when(p.kind){
-                        "home" ->Home(r){immersive=it}
+                        "home" ->Home(r,home){immersive=it}
                         "following"->FollowingPage(r)
                         "detail","series" ->Detail(r,p)
                         "season"->SeasonGrid(r,p)
@@ -721,9 +725,19 @@ class MainActivity:ComponentActivity(){
         Pill("重试",modifier=button,click=retry)
     }
 }
-@Composable private fun Home(r:Router,overlay:(Boolean)->Unit){
-    var list by remember {mutableStateOf(emptyList<Json>())}
-    var homePrefs by remember{mutableStateOf(json())}
+// Keep the feed with the scroll state while a detail covers it. The first layout
+// needs real rows, and their keys let Compose follow a shelf if a row is inserted.
+private class HomeFeed(val scroll:LazyListState){
+    val latest=mutableStateOf(emptyList<Json>())
+    val sections=mutableStateOf(json())
+    val shelves=mutableStateMapOf<String,List<Json>>()
+}
+
+@Composable private fun Home(r:Router,feed:HomeFeed,overlay:(Boolean)->Unit){
+    var list by feed.latest
+    var sections by feed.sections
+    val homePrefs=sections.obj("Home")
+    val libs=remember(sections){sections.list("Items")}
     var resume by remember {mutableStateOf(Api.resumeRows)}
     val primary=resume.firstOrNull()?.s("Id")
     LaunchedEffect(primary){
@@ -740,7 +754,10 @@ class MainActivity:ComponentActivity(){
         val owner=Api.login
         resumeError=""
         try{
-            val result=Api.browse("home-resume",refresh=true).list("Items").filterNot{it.obj("UserData").b("Played")}.map(Api::withPosition)
+            val result=Api.browse("home-resume",refresh=true).list("Items").filterNot{
+                val data=it.obj("UserData")
+                data.b("Played") || data.b("HideFromResume")
+            }.take(8).map(Api::withPosition)
             if(owner==Api.login){
                 Api.resumeRows=result
                 resume=result
@@ -757,31 +774,37 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
-    var libs by remember {mutableStateOf(emptyList<Json>())}
     var error by remember {mutableStateOf("")}
     var loading by remember {mutableStateOf(true)}
-    val shelves=remember(r.refresh){mutableStateMapOf<String,List<Json>>()}
+    val shelves=feed.shelves
+    val fetched=remember(r.refresh){mutableSetOf<String>()}
     LaunchedEffect(r.refresh){
         error=""
-        launch{runCatching{val view=Api.call("home-sections");homePrefs=view.obj("Home");libs=view.list("Items")}}
+        launch{runCatching{
+            val view=Api.call("home-sections")
+            ensureActive()
+            sections=view
+            shelves.keys.retainAll(view.list("Items").take(14).map{it.s("Id")}.toSet())
+        }}
 
         launch{if(list.isEmpty())runCatching{val last=Api.call("preview").list("Items");if(list.isEmpty())list=last}}
         runCatching{list=Api.browse("latest").list("Items")}.onFailure{error=it.explain()}
         loading=false
     }
+    val visibleResume=if(homePrefs.b("NoResume"))emptyList() else resume
+    val tracked=showsForHome(r.following.list("Items"),visibleResume)
     if(tv){
-        TvHome(r,list,if(homePrefs.b("NoResume"))emptyList() else resume,libs,loading,error,if(homePrefs.b("NoResume"))"" else resumeError,overlay,!homePrefs.b("NoBanner")){retry++}
+        TvHome(r,list,visibleResume,tracked,libs,loading,error,if(homePrefs.b("NoResume"))"" else resumeError,overlay,!homePrefs.b("NoBanner")){retry++}
         return
     }
     val banners=if(homePrefs.b("NoBanner"))emptyList() else list
-    LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(bottom=22.dp)){
-        if(banners.isEmpty())item{HomeTools(r)}
+    LazyColumn(Modifier.fillMaxSize(),state=feed.scroll,verticalArrangement=Arrangement.spacedBy(18.dp),contentPadding=PaddingValues(bottom=22.dp)){
+        if(banners.isEmpty())item("tools"){HomeTools(r)}
         if(loading && list.isEmpty())item{Box(Modifier.padding(Inset)){CircularProgressIndicator()}}
         if(error.isNotEmpty())item{Column(Modifier.padding(horizontal=Inset)){Notice(error);Pill("重试"){r.refresh++}}}
         if(banners.isNotEmpty())item(key="hero"){HomeBanner(r,banners)}
         if(resumeError.isNotBlank())item("resumeError"){ResumeError(resumeError,{retry++})}
-        if(!homePrefs.b("NoResume") && resume.isNotEmpty())item(key="resume"){Shelf(r,"继续观看",resume,true)}
-        val tracked=r.showsForHome(resume)
+        if(visibleResume.isNotEmpty())item(key="resume"){Shelf(r,"继续观看",visibleResume,true)}
         if(tracked.isNotEmpty())item(key="following"){FollowingShelf(r,tracked)}
         if(list.isNotEmpty())item(key="latest"){Shelf(r,"最近添加",list)}
         if(libs.isNotEmpty())item(key="libraries"){
@@ -792,13 +815,15 @@ class MainActivity:ComponentActivity(){
         items(libs.take(14),key={"lib-"+it.s("Id")},contentType={"shelf"}){lib->
             val id=lib.s("Id")
             val rows=shelves[id]
+            LaunchedEffect(id,r.refresh){
+                if(id in fetched)return@LaunchedEffect
+                val page=runCatching{Api.browse("shelf",id).list("Items")}.getOrElse{shelves[id].orEmpty()}
+                ensureActive()
+                shelves[id]=page
+                fetched.add(id)
+            }
             if(rows!=null)Shelf(r,lib.s("Name")+" · 最近添加",rows)
             else {
-                LaunchedEffect(id,r.refresh){
-                    val page=runCatching{Api.browse("shelf",id).list("Items")}.getOrDefault(emptyList())
-                    ensureActive()
-                    shelves[id]=page
-                }
                 // A collapsed row would eagerly lay out and request every library.
                 Column(Modifier.fillMaxWidth().height(if(tv)290.dp else 260.dp).padding(horizontal=Inset)){
                     Heading(lib.s("Name")+" · 最近添加")
@@ -1077,7 +1102,7 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
         }
     }
     var picker by remember(selected){mutableStateOf(false)}
-    if(picker&&playable!=null)SourcePicker(playable){picker=false}
+    if(picker&&playable!=null)SourcePicker(playable,versions.current?.s("Id").orEmpty()){picker=false}
     var pendingWatch by remember{mutableStateOf("")}
     var watchNote by remember(selected,r.refresh){mutableStateOf("")}
     fun watch(mark:Boolean,undo:Boolean=false){

@@ -1,0 +1,319 @@
+package dev.loser.player
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Paint
+import android.net.Uri
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.*
+import java.io.File
+
+internal data class DanmuLine(val at:Int,val mode:Int,val color:Int,val text:String)
+internal data class DanmuCue(val line:DanmuLine,val lane:Int,val width:Float,val end:Int)
+
+// Scrolling comments travel at the same pixel speed. A lane is available when
+// the tail clears the entry edge, or fully empty before a fixed comment.
+internal fun danmuPlan(lines:List<DanmuLine>,width:Float,lanes:Int,measure:(String)->Float):List<DanmuCue>{
+    if(width<=0 || lanes<=0)return emptyList()
+    val free=IntArray(lanes)
+    val clear=IntArray(lanes)
+    val speed=width/5700f
+    val cues=ArrayList<DanmuCue>()
+    for(line in lines){
+        val scroll=line.mode==1
+        val lane=(0 until lanes).let{if(line.mode==4)it.reversed() else it}.firstOrNull{
+            line.at>=if(scroll)free[it] else clear[it]
+        }?:continue
+        val size=measure(line.text)
+        val duration=if(scroll)5700+(size/speed).toInt() else 4000
+        clear[lane]=line.at+duration
+        free[lane]=if(scroll)clear[lane]-5700+260 else clear[lane]
+        cues.add(DanmuCue(line,lane,size,clear[lane]))
+    }
+    return cues
+}
+
+internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val id:String){
+    var enabled by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+    var custom by mutableStateOf(false)
+    var note by mutableStateOf("")
+    var origin by mutableStateOf("")
+    var lines by mutableStateOf(emptyList<DanmuLine>())
+    var choices by mutableStateOf(emptyList<Json>())
+    var query by mutableStateOf("")
+    var offset by mutableIntStateOf(0)
+    var area by mutableIntStateOf(prefs.getInt("dmArea",50))
+    var size by mutableIntStateOf(prefs.getInt("dmSize",18))
+    var opacity by mutableIntStateOf(prefs.getInt("dmOpacity",85))
+    var density by mutableIntStateOf(prefs.getInt("dmDensity",6))
+    var block by mutableStateOf(prefs.getString("dmBlock","").orEmpty())
+    private var request:Job?=null
+    fun save(){
+        prefs.edit().putInt("dmArea",area).putInt("dmSize",size).putInt("dmOpacity",opacity)
+            .putInt("dmDensity",density).putString("dmBlock",block).apply()
+    }
+    private suspend fun importDocument(ctx:Context,uri:Uri):Json=withContext(Dispatchers.IO){
+        val file=File.createTempFile("lp-dm-",".tmp",ctx.cacheDir)
+        try{
+            val input=ctx.contentResolver.openInputStream(uri)?:error("无法读取弹幕文件")
+            input.use{stream->
+                file.outputStream().use{out->
+                    val buf=ByteArray(32768)
+                    var bytes=0
+                    while(true){
+                        ensureActive()
+                        val n=stream.read(buf)
+                        if(n<0)break
+                        bytes+=n
+                        require(bytes<=6*1024*1024){"弹幕文件不能超过 6 MiB"}
+                        out.write(buf,0,n)
+                    }
+                }
+            }
+            Api.call("danmaku","LoginID" to owner,"ID" to id,"Kind" to "file","Text" to file.name)
+        }finally{file.delete()}
+    }
+    fun load(scope:CoroutineScope,kind:String,source:String="",document:Pair<Context,Uri>?=null){
+        if(id.isEmpty() || owner!=Api.login)return
+        request?.cancel()
+        if(kind=="off"){lines=emptyList();choices=emptyList();enabled=false;note="";origin=""}
+        else if(kind!="auto" && kind!="file")enabled=true
+        busy=true
+        val search=if(kind=="search")query.trim() else ""
+        request=scope.launch{
+            try{
+                val (data,comments)=withContext(Dispatchers.Default){
+                    val data=if(document!=null)importDocument(document.first,document.second)
+                        else Api.call("danmaku","LoginID" to owner,"ID" to id,"Kind" to kind,"Source" to source,"Text" to search)
+                    data to data.list("Lines").map{DanmuLine(it.optInt("At"),it.optInt("Mode"),it.optInt("Color"),it.s("Text"))}
+                }
+                ensureActive()
+                if(owner!=Api.login)return@launch
+                enabled=data.b("Enabled")
+                if(kind!="off")custom=data.b("Custom")
+                note=data.s("Note")
+                if(comments.isNotEmpty() || lines.isEmpty())origin=data.s("Origin")
+                choices=data.list("Choices")
+                if(kind=="auto" || comments.isNotEmpty())lines=comments
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){note=e.explain()}
+            finally{if(isActive)busy=false}
+        }
+    }
+}
+
+@Composable internal fun rememberDanmu(id:String,ready:Boolean):DanmuState{
+    val prefs=LocalContext.current.preferences
+    val dm=remember(id,Api.login){DanmuState(prefs,Api.login,id)}
+    val scope=rememberCoroutineScope()
+    LaunchedEffect(dm,ready){
+        if(ready && dm.id.isNotBlank() && !dm.busy && !dm.enabled)dm.load(scope,"auto")
+    }
+    return dm
+}
+
+@Composable internal fun BoxScope.DanmuLayer(dm:DanmuState,position:Long,running:Boolean,speed:Float){
+    if(!dm.enabled || dm.lines.isEmpty())return
+    val px=with(LocalDensity.current){dm.size.sp.toPx()}
+    val paint=remember(px){
+        Paint(Paint.ANTI_ALIAS_FLAG).apply{textSize=px;isFakeBoldText=true;strokeWidth=px*.11f;strokeJoin=Paint.Join.ROUND}
+    }
+    val stamp=remember{mutableLongStateOf(position)}
+    LaunchedEffect(position,running,speed){
+        stamp.longValue=position
+        if(running){
+            val start=SystemClock.elapsedRealtime()
+            while(isActive){
+                withFrameNanos{}
+                val dt=(SystemClock.elapsedRealtime()-start).coerceAtMost(320)
+                stamp.longValue=position+(speed*dt).toLong()
+                if(dt>=320)break
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.matchParentSize()){
+        val width=constraints.maxWidth.toFloat()
+        val lineHeight=px*1.32f
+        val lanes=minOf(dm.density,(constraints.maxHeight*dm.area/100f/lineHeight).toInt().coerceAtLeast(1))
+        var plan by remember(dm.lines){mutableStateOf(emptyList<DanmuCue>())}
+        LaunchedEffect(width,lanes,px,dm.lines,dm.block){
+            val words=dm.block.split('，',',',' ').filter{it.isNotBlank()}
+            val lines=dm.lines
+            val metric=Paint(paint)
+            plan=withContext(Dispatchers.Default){
+                danmuPlan(lines.filter{line->words.none{line.text.contains(it,true)}},width,lanes,metric::measureText)
+            }
+        }
+        val maxSpan=remember(plan){plan.maxOfOrNull{it.end-it.line.at}?:0}
+        Canvas(Modifier.fillMaxSize()){
+            val t=stamp.longValue.toInt()-dm.offset
+            val list=plan
+            var lo=0
+            var hi=list.size
+            while(lo<hi){
+                val mid=(lo+hi)/2
+                if(list[mid].line.at<t-maxSpan)lo=mid+1 else hi=mid
+            }
+            val canvas=drawContext.canvas.nativeCanvas
+            for(i in lo until list.size){
+                val cue=list[i]
+                val line=cue.line
+                if(line.at>t)break
+                if(t>=cue.end)continue
+                val x=if(line.mode==1)width-(t-line.at)*width/5700f else (width-cue.width)/2f
+                val y=(cue.lane+1)*lineHeight
+                paint.style=Paint.Style.STROKE
+                paint.color=android.graphics.Color.BLACK
+                paint.alpha=dm.opacity*255/100
+                canvas.drawText(line.text,x,y,paint)
+                paint.style=Paint.Style.FILL
+                paint.color=line.color or (dm.opacity*255/100 shl 24)
+                canvas.drawText(line.text,x,y,paint)
+            }
+        }
+    }
+}
+
+@Composable private fun DanmuChoices(label:String,values:List<Int>,current:Int,unit:String="",pick:(Int)->Unit){
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        Text(label,Modifier.width(63.dp),color=Gray,fontSize=13.sp,maxLines=1)
+        values.forEach{v->
+            val selected=current==v
+            Box(Modifier.weight(1f).heightIn(min=if(tv)44.dp else 36.dp).action(selected){pick(v)},
+                contentAlignment=Alignment.Center){
+                Text(v.toString()+unit,color=if(selected)Lime else TextInk,fontSize=13.sp,
+                    fontWeight=if(selected)FontWeight.Bold else FontWeight.Normal,maxLines=1)
+            }
+        }
+    }
+}
+
+@Composable internal fun DanmuPanel(dm:DanmuState,scope:CoroutineScope){
+    val list=rememberLazyListState()
+    val ctx=LocalContext.current
+    var tab by remember(dm){mutableIntStateOf(0)}
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null && !dm.busy)dm.load(scope,"file",document=ctx to uri)
+    }
+    fun importFile(){
+        runCatching{picker.launch(arrayOf("*/*"))}.onFailure{dm.note="设备没有可用的文件选择器"}
+    }
+    LaunchedEffect(dm.choices){if(dm.choices.isNotEmpty())tab=1;list.scrollToItem(0)}
+    LaunchedEffect(tab){list.scrollToItem(0)}
+    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Row(Modifier.fillMaxWidth().action(color=if(dm.enabled)Color(0xff25331d)else Panel){
+            if(dm.enabled || !dm.busy)dm.load(scope,if(dm.enabled)"off" else "enable")
+        }.padding(start=13.dp,end=9.dp,top=4.dp,bottom=4.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                val status=when{
+                    !dm.enabled->"开启弹幕"
+                    dm.busy->"正在匹配…"
+                    dm.lines.isNotEmpty()->dm.origin.ifBlank{"已开启"}+"  ·  "+dm.lines.size+" 条"
+                    dm.choices.isNotEmpty()->"选择对应的剧集"
+                    else->"弹幕已开启"
+                }
+                Text(status,color=if(dm.enabled)Lime else TextInk,fontSize=15.sp,fontWeight=FontWeight.Bold,maxLines=1)
+                val sub=when{
+                    dm.busy && dm.enabled->"匹配期间可以继续播放"
+                    !dm.enabled && dm.custom->"按片名与集数查询自定义服务"
+                    !dm.enabled->"优先本服，缺失时匹配哔哩哔哩"
+                    dm.lines.isNotEmpty() && dm.choices.isEmpty()->if(dm.origin=="本地文件")"仅当前视频有效" else "跟随播放进度 · 切集自动匹配"
+                    else->dm.note
+                }
+                if(sub.isNotEmpty())Text(sub,color=Gray,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+            }
+            Switch(checked=dm.enabled,onCheckedChange=null)
+        }
+        if(dm.busy && dm.enabled)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(!dm.enabled){
+            LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                if(dm.note.isNotBlank())item{Notice(dm.note)}
+                item{
+                    Text("导入本地弹幕",Modifier.fillMaxWidth().action{if(!dm.busy)importFile()}.padding(14.dp),
+                        color=TextInk,fontWeight=FontWeight.SemiBold)
+                }
+                item{Hint("支持 XML 和 JSON，最大 6 MiB。只导入本地文件不会开启联网匹配。")}
+            }
+        }else{
+            Row(Modifier.fillMaxWidth().background(Panel,Shape).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+                listOf("样式","匹配","同步与过滤").forEachIndexed{i,title->
+                    Box(Modifier.weight(if(i==2)1.35f else 1f).heightIn(min=if(tv)44.dp else 35.dp)
+                        .action(tab==i){tab=i},contentAlignment=Alignment.Center){
+                        Text(title,color=if(tab==i)Lime else Gray,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                    }
+                }
+            }
+            LazyColumn(state=list,verticalArrangement=Arrangement.spacedBy(if(tab==0)5.dp else 8.dp)){
+                when(tab){
+                    0->{
+                        item{DanmuChoices("显示区域",listOf(25,50,75),dm.area,"%"){dm.area=it;dm.save()}}
+                        item{DanmuChoices("密度",listOf(3,6,10),dm.density,"行"){dm.density=it;dm.save()}}
+                        item{DanmuChoices("字号",listOf(14,18,22,26),dm.size){dm.size=it;dm.save()}}
+                        item{DanmuChoices("不透明度",listOf(55,70,85,100),dm.opacity,"%"){dm.opacity=it;dm.save()}}
+                        item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text("底部留给字幕",Modifier.weight(1f),fontSize=13.sp,color=Gray)
+                            Pill("恢复默认"){dm.area=50;dm.density=6;dm.size=18;dm.opacity=85;dm.save()}
+                        }}
+                    }
+                    1->{
+                        if(dm.choices.isNotEmpty()){
+                            item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                Text("匹配结果  "+dm.choices.size,Modifier.weight(1f),color=Lime,fontSize=14.sp)
+                                Pill("返回搜索"){dm.choices=emptyList();dm.note=""}
+                            }}
+                            items(dm.choices){row->
+                                Text(row.s("Label"),Modifier.fillMaxWidth().action{
+                                    if(!dm.busy)dm.load(scope,"select",row.s("ID"))
+                                }.padding(12.dp),color=TextInk,fontSize=14.sp)
+                            }
+                        }else{
+                            if(dm.note.isNotBlank() && dm.lines.isNotEmpty())item{Hint(dm.note)}
+                            item{Strip{
+                                Pill("重新匹配",true){if(!dm.busy)dm.load(scope,"enable")}
+                                Pill("尝试本服"){if(!dm.busy)dm.load(scope,"local")}
+                                Pill("导入文件"){if(!dm.busy)importFile()}
+                            }}
+                            item{Field("片名，留空使用当前片名",dm.query){dm.query=it.take(90)}}
+                            item{Pill(if(dm.custom)"搜索自定义服务" else "搜索内置片库",true,Modifier.fillMaxWidth()){
+                                if(!dm.busy)dm.load(scope,"search")
+                            }}
+                        }
+                    }
+                    2->{
+                        item{
+                            Row(Modifier.fillMaxWidth().padding(vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
+                                Text("时间偏移",Modifier.weight(1f),fontSize=14.sp,color=Gray)
+                                Text((if(dm.offset>0)"+" else "")+(dm.offset/1000f)+" 秒",color=Lime,fontWeight=FontWeight.Bold)
+                            }
+                        }
+                        item{Strip{
+                            Pill("提前 0.5 秒"){dm.offset=(dm.offset-500).coerceAtLeast(-120000)}
+                            Pill("延后 0.5 秒"){dm.offset=(dm.offset+500).coerceAtMost(120000)}
+                            Pill("重置"){dm.offset=0}
+                        }}
+                        item{Field("屏蔽词，用逗号分隔",dm.block){dm.block=it.take(180);dm.save()}}
+                        item{Hint("偏移只对当前视频生效。屏蔽词会在本机保留。")}
+                    }
+                }
+            }
+        }
+    }
+}

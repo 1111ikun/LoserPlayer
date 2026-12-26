@@ -759,6 +759,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen(layer:View) {
         BackHandler(menu.isNotBlank()){menu="";controls()}
+        val danmu=rememberDanmu(detail.s("Id"),ready)
         var sliding by remember{mutableStateOf<Float?>(null)}
         val initial=remember{FocusRequester()}
         val inputs=androidx.compose.ui.platform.LocalInputModeManager.current
@@ -766,6 +767,9 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             AndroidView(factory={layer},modifier=Modifier.fillMaxSize())
             if(stats.b("Rejected") || error.contains("403") || error.contains("登录"))Box(Modifier.matchParentSize().background(Color.Black))
             if(mini)return@Box
+            if(ready && !choosingVersion && error.isEmpty() && !stats.b("Rejected")){
+                DanmuLayer(danmu,position,!paused && !loading,if(boosting)preferences.getFloat("holdSpeed",2f) else speed)
+            }
             if(choosingVersion){
                 fun cancel(){if(key>0 || error.isNotEmpty()){choosingVersion=false;controls()}else finish()}
                 BackHandler{cancel()}
@@ -857,7 +861,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 val kind=videoDecoder.substringBefore(" · ").takeIf{it=="硬解" || it=="软解"}.orEmpty()
                 MobileControls(detail.display(),videoFormat(media.obj("Video")),kernel(activeMpv)+if(kind.isEmpty())"" else "  $kind",Native.hasMpv(),
                     detail.s("Type")=="Episode",detail.list("MediaSources").size>1,Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE),
-                    paused,loading,media.n("Jump").coerceAtLeast(1),speed,rate,position,length,bufferEnd,timeline.points,::controls,::seek){action->
+                    paused,loading,media.n("Jump").coerceAtLeast(1),speed,rate,position,length,bufferEnd,timeline.points,danmu,::controls,::seek){action->
                     controls()
                     when(action){
                         "返回"->finish()
@@ -896,6 +900,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                         Pill("-"+media.n("Jump")+"s"){jump(-1)}
                         Pill("+"+media.n("Jump")+"s"){jump(1)}
                         Pill("字幕"){menu="字幕"}
+                        Pill("弹幕",danmu.enabled){menu="弹幕"}
                         Pill("音轨"){menu="音轨"}
                         Pill("%.2f".format(java.util.Locale.ROOT,speed).trimEnd('0').trimEnd('.')+"×"){menu="倍速"}
                         Pill("线路"){menu="线路"}
@@ -935,12 +940,12 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 .padding(if(pad || tv)22.dp else 6.dp).fillMaxHeight().widthIn(max=if(tv)410.dp else 348.dp).fillMaxWidth()
                 .background(Bg.copy(alpha=.92f),Shape).border(1.dp,Color.White.copy(.13f),Shape)
                 .safeDrawingPadding().padding(horizontal=16.dp,vertical=10.dp)){
-                PanelContent()
+                PanelContent(danmu)
             }
             if(note.isNotEmpty() && error.isEmpty())Box(Modifier.align(Alignment.TopCenter).padding(top=68.dp).background(Panel,Shape).padding(10.dp)){Notice(note)}
         }
     }
-    @Composable private fun PanelContent(){
+    @Composable private fun PanelContent(danmu:DanmuState){
         val close=remember{FocusRequester()}
         if(menu=="选集"){EpisodePicker();return}
         val active=when(menu){
@@ -966,6 +971,10 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 Heading(menu+if(menu=="章节" && count>0)"  $count" else "")
                 Pill("收起",modifier=Modifier.focusRequester(close)){done()}
+            }
+            if(menu=="弹幕"){
+                DanmuPanel(danmu,scope)
+                return@Column
             }
             LazyColumn(Modifier.weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(7.dp)){
                 when(menu){

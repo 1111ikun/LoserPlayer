@@ -1,4 +1,15 @@
-Loser Player Android 1.0.13
+Loser Player Android 1.0.14
+
+Offline index of titles, release years, types and public IDs
+Selected, deduplicated and compressed by Loser Player from
+bangumi-data 0.3.242, bangumi-data contributors · CC BY 4.0
+https://github.com/bangumi-data/bangumi-data
+https://creativecommons.org/licenses/by/4.0/
+Wikidata contributors · CC0
+https://www.wikidata.org/wiki/Wikidata:Licensing
+
+TV schedules from TVmaze · CC BY-SA
+https://www.tvmaze.com/api#licensing
 
 ZXing core 3.5.3 · Apache License 2.0
 https://github.com/zxing/zxing

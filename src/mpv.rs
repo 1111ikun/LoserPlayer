@@ -209,6 +209,7 @@ pub enum Signal {
     Route(usize),
     Edition(usize),
     Preview(usize),
+    Danmu(usize),
     ControlsReady,
     Ready,
     Seek,
@@ -461,7 +462,11 @@ impl Player {
                     if parts.len() == 2
                         && matches!(
                             arg(0),
-                            b"lp-episode" | b"lp-edition" | b"lp-route" | b"lp-preview"
+                            b"lp-episode"
+                                | b"lp-edition"
+                                | b"lp-route"
+                                | b"lp-preview"
+                                | b"lp-danmu"
                         )
                     {
                         if let Ok(index) =
@@ -471,6 +476,7 @@ impl Player {
                                 b"lp-route" => Signal::Route(index),
                                 b"lp-edition" => Signal::Edition(index),
                                 b"lp-preview" => Signal::Preview(index),
+                                b"lp-danmu" => Signal::Danmu(index),
                                 _ => Signal::Episode(index),
                             };
                         }

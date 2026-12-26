@@ -239,6 +239,10 @@ func dispatch(q command) (any, error) {
 }
 func (c *client) invoke(q command) (any, error) {
 	switch q.Op {
+	case "calendar":
+		return c.airCalendar(q)
+	case "danmaku":
+		return c.danmaku(q)
 	case "follow":
 		return c.follow(q)
 	case "emby-receiver":

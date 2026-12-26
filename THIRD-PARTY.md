@@ -13,6 +13,12 @@
 
 图片加载与缓存设计参考 LinPlayer 的[图片任务调度](https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/src/core/images.rs)、[内存和磁盘缓存](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/imgcache/imgcache.go)、[预读](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/net/prefetch/prefetch.go)与[播放偏好设置](https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/ui/pages/settings.slint)。本项目独立实现三项缓存换算、共用 Range 传输及 Emby 图片缓存。播放核心相关参数可查阅 [mpv 手册](https://mpv.io/manual/stable/#options-cache-secs)。
 
+## 追剧日历与播放器内弹幕
+
+- 内置作品索引取自 [bangumi-data 贡献者](https://github.com/bangumi-data/bangumi-data) 的 0.3.242 版数据（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）和 [Wikidata 贡献者](https://www.wikidata.org/wiki/Wikidata:Licensing) 的公开数据（CC0）。本项目提取并合并了译名、年份、类型与作品编号，去重后压缩。转换脚本为 `tools/public_index.py`。
+- 日历参考 LinPlayer 的 [Bangumi 放送表](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/sync/bangumi.go) 和 [哔哩哔哩时间表](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/sync/bilibili.go) 实现。部分剧集排期来自 [TVmaze](https://www.tvmaze.com/)，数据遵循 [CC BY-SA 许可](https://www.tvmaze.com/api#licensing)。
+- 公开弹幕按播放时的请求读取，安装包不含弹幕内容。作品、地区和服务可用性会影响结果。
+
 ## 网络与播放
 
 - 使用 [mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/tree/v1.19.35) 的出站适配与节点链接转换，项目许可证为 GPL-3.0。另使用 go.yaml.in/yaml/v3 v3.0.5 和 golang.org/x/sys v0.30.0。构建进 Windows 网络库的 Go 模块版本与第三方许可材料见 licenses/GO-NOTICES.txt 和 licenses/GPL-3。

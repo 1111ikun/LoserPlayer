@@ -131,3 +131,29 @@ at(1480);click()
 chosen=commands[#commands]
 assert(chosen[2]=="lp-episode" and chosen[3]=="2")
 print("PASS: reverse episode display, selection and chronological Next")
+
+start({},true,2)
+at(120);click(604,42);at(120);check("开启弹幕",true)
+click(684,378)
+chosen=commands[#commands]
+assert(chosen[2]=="lp-danmu" and chosen[3]=="1")
+msg["lp-danmu-data"]({Enabled=true,Custom=false,Choices={{ID="cid:99999",Label="第 3 集"}},Note="请选择"})
+at(120);check("第 3 集",true)
+check("在内置片库中重新选集",true)
+click(706,340)
+chosen=commands[#commands]
+assert(chosen[2]=="lp-danmu" and chosen[3]=="5")
+msg["lp-danmu-data"]({Enabled=true,Origin="本服",Note="已加载 2 条弹幕",Lines={
+    {At=120000,Mode=5,Text="同步测试{\\pos(0,0)}",Color=16711680},
+    {At=130000,Mode=1,Text="滚动测试",Color=16777215}}})
+at(119);check("本服 · 已加载 2 条弹幕",true);click(604,42);now=now+5;at(119);check("同步测试",false)
+at(121);check("同步测试",true);check("{\\pos(0,0)}",false)
+paused=true;at(121);check("同步测试",true)
+paused=false;at(133);check("同步测试",false);check("滚动测试",true)
+at(121);check("同步测试",true);check("滚动测试",false)
+start({},true,0);at(121);check("同步测试",false)
+click(604,42);at(121);check("导入本地弹幕",true)
+click(684,416)
+chosen=commands[#commands]
+assert(chosen[2]=="lp-danmu" and chosen[3]=="4")
+print("PASS: danmaku menu, match selection, escaping, hidden controls, pause, seek and episode reset")

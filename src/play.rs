@@ -433,6 +433,25 @@ pub fn run(
     let mut playing = false;
     let mut selected = None;
     let mut preview = crate::preview::Preview::new();
+    // Keep choices and requests scoped to this item, even when reusing mpv.
+    // Lua only sends a menu index. Service addresses stay inside the engine.
+    let (dm_tx, dm_rx) = channel();
+    let mut dm_revision = 0u64;
+    let mut dm_ids = Vec::<String>::new();
+    let load_comments = |kind: &str, source: &str, revision: u64| {
+        let tx = dm_tx.clone();
+        let q = json!({"op":"danmaku","id":args["id"],"loginID":args["loginID"],"kind":kind,"source":source});
+        thread::spawn(move || {
+            let reply = request(q).unwrap_or_else(|e| json!({"Note":e}));
+            let ids: Vec<String> = reply["Choices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|row| row["ID"].as_str().unwrap_or_default().to_owned())
+                .collect();
+            let _ = tx.send((revision, ids, reply.to_string()));
+        });
+    };
     let mut notified = false;
     let mut reminded = false;
     let mut switched = None;
@@ -466,6 +485,12 @@ pub fn run(
             ]);
         }
         preview.poll(p, &meta);
+        for (revision, ids, payload) in dm_rx.try_iter() {
+            if revision == dm_revision {
+                dm_ids = ids;
+                let _ = p.command(&["script-message", "lp-danmu-data", &payload]);
+            }
+        }
         if let Ok(result) = changes.try_recv() {
             let msg = match result {
                 Ok(_) => "已切换，下一次读取缺失片段时生效".to_string(),
@@ -529,6 +554,21 @@ pub fn run(
                 break;
             }
             Signal::Preview(i) => preview.load(&args, &meta, i),
+            Signal::Danmu(i) if !headless => {
+                let (kind, source) = match i {
+                    0 => ("off", ""),
+                    1 => ("enable", ""),
+                    2 => ("search", ""),
+                    3 => ("local", ""),
+                    4 => ("file", ""),
+                    _ => match dm_ids.get(i - 5) {
+                        Some(id) => ("select", id.as_str()),
+                        None => continue,
+                    },
+                };
+                dm_revision += 1;
+                load_comments(kind, source, dm_revision);
+            }
             Signal::Route(i)
                 if switched.is_none()
                     && i > 0
@@ -624,6 +664,10 @@ pub fn run(
                 break;
             }
             _ => {}
+        }
+        if !headless && dm_revision == 0 && state_sent && sample.ready_ms.is_some() {
+            dm_revision = 1;
+            load_comments("auto", "", dm_revision);
         }
         if list_update && !headless {
             let labels: Vec<_> = episodes

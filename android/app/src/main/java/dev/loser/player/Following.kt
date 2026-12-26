@@ -34,9 +34,16 @@ internal val RevealedEpisode=compositionLocalOf{""}
 private fun Json.show()=obj("Show")
 private fun Json.episode()=obj("Next")
 internal fun Router.followed(series:String)=following.list("Items").find{it.show().s("Id")==series}
-internal fun Router.showsForHome(resume:List<Json>):List<Json>{
-    val uncompleted=resume.map{it.s("SeriesId")}.toSet()
-    return following.list("Items").filter{!it.b("Caught")&&it.episode().progress()==0L&&it.show().s("Id") !in uncompleted}.take(10)
+internal fun showsForHome(following:List<Json>,resume:List<Json>):List<Json>{
+    // Resume is only a preview. A partial episode can be outside its first eight rows.
+    return following.asSequence().filter{card->
+        val next=card.episode()
+        val series=card.show().s("Id")
+        val episode=next.s("Id")
+        !card.b("Caught") && series.isNotBlank() && episode.isNotBlank() &&
+            !next.obj("UserData").b("HideFromResume") &&
+            resume.none{it.s("SeriesId")==series || it.s("Id")==episode}
+    }.take(10).toList()
 }
 internal suspend fun Router.track(op:String,id:String="",offset:Int=0,force:Boolean=false,series:String="",confirmed:Boolean=false):Json{
     val owner=login
@@ -80,10 +87,16 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     val choose=rememberTrack(r)
     val id=card.show().s("Id")
     var confirm by remember{mutableStateOf(false)}
+    var calendar by remember(id){mutableStateOf(false)}
+    if(calendar){
+        AirCalendar(r,id,close)
+        return
+    }
     RemoteAlertDialog(onDismissRequest=close,title={Heading(if(confirm)"取消追剧？" else card.show().s("Name"))},
         text={if(confirm)Hint("仅从追剧列表移除，观看记录与收藏会保留。")else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             Hint("已看 ${card.n("Watched")} / ${card.n("Total")} 集")
             Pill("详情与选集"){close();r.openSeries(card)}
+            if(!card.b("Ended"))Pill("播出预告"){calendar=true}
             Pill(if(card.b("Pinned"))"取消置顶" else "置顶这部剧"){choose("pin",id,0);close()}
             Pill(if(card.b("Muted"))"开启新集提醒" else "关闭新集提醒"){choose("mute",id,0);close()}
             Pill("取消追剧"){confirm=true}
@@ -146,6 +159,129 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
         }
     },confirmButton={Pill("关闭"){close()}},dismissButton={Pill("全部已读"){choose("read-all","",0)}})
 }
+internal fun calendarRows(rows:List<Json>,date:String):List<Json> =
+    if(date.isBlank())rows else rows.filter{it.s("Date")==date}
+internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
+    !it.b("Available") && it.s("Date").isNotBlank() && it.s("Date")>=today && it.s("Status")!="待入库"
+}
+
+@Composable private fun AirCalendar(r:Router,series:String="",close:()->Unit){
+    val owner=r.login
+    var view by remember(owner,series){mutableStateOf(json())}
+    var busy by remember{mutableStateOf(true)}
+    var error by remember{mutableStateOf("")}
+    var query by remember{mutableIntStateOf(0)}
+    var day by rememberSaveable(series){mutableStateOf("")}
+    val state=rememberLazyListState()
+    val focus=remember{FocusRequester()}
+    LaunchedEffect(owner,series,query){
+        busy=true
+        error=""
+        try{
+            suspend fun load(kind:String){
+                val result=Api.call("calendar","LoginID" to owner,"ID" to series,"Kind" to kind,"Refresh" to (query>0))
+                ensureActive()
+                if(owner==r.login)view=result
+            }
+            if(query==0)load("cached")
+            load("auto")
+            if(day.isNotBlank() && view.list("Week").none{it.s("Date")==day})day=""
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){error=e.explain()}
+        finally{busy=false}
+    }
+    val week=view.list("Week")
+    val rows=view.list("Items")
+    val today=week.firstOrNull()?.s("Date").orEmpty()
+    val next=nextBroadcast(rows,today)
+    val visible=calendarRows(rows,day)
+    val count=rows.count{it.s("Date")>=today && it.s("Date").isNotEmpty() && !it.b("Available") && it.s("Status")!="待入库"}
+    LaunchedEffect(day){state.scrollToItem(0)}
+    RemoteDialog(close,androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
+        LaunchedEffect(Unit){if(tv){withFrameNanos{};runCatching{focus.requestFocus()}}}
+        Column(Modifier.padding(horizontal=if(tv)30.dp else 10.dp,vertical=12.dp)
+            .widthIn(max=if(tv)700.dp else 550.dp).fillMaxWidth().heightIn(max=706.dp).fillMaxHeight(.92f)
+            .clip(RoundedCornerShape(24.dp)).background(Bg).border(1.dp,Color.White.copy(.1f),RoundedCornerShape(24.dp))){
+            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xff212a1c),Bg)))
+                .padding(start=14.dp,end=14.dp,top=14.dp,bottom=5.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        Heading(if(series.isEmpty())"追剧日历" else "播出预告")
+                        if(today.length==10)Text(today.take(4)+" 年 "+today.substring(5,7).trimStart('0')+" 月  ·  "+count+" 集待播",
+                            color=Gray,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                    IconButton({query++},enabled=!busy){Icon(Icons.Default.Refresh,"刷新排期",tint=if(busy)Gray else TextInk)}
+                    IconButton(close,Modifier.background(Panel,CircleShape)){Icon(Icons.Default.Close,"关闭",tint=TextInk)}
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    for(i in -1..6){
+                        val date=week.getOrNull(i)
+                        val value=date?.s("Date").orEmpty()
+                        val selected=if(i<0)day.isEmpty() else day.isNotBlank() && value==day
+                        val ink=if(selected)Carbon else if(i==0)Lime else TextInk
+                        Column(Modifier.weight(1f).then(if(i<0)Modifier.focusRequester(focus) else Modifier)
+                            .action(shape=RoundedCornerShape(12.dp),color=if(selected)Lime else Panel){
+                                day=if(selected)"" else value
+                            }.padding(vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            Text(if(i<0)"全部" else date?.s("Label").orEmpty(),color=if(selected)Carbon else if(i==0)Lime else Gray,
+                                fontSize=11.sp,maxLines=1,fontWeight=FontWeight.Medium)
+                            Text(if(i<0)rows.size.toString() else date?.s("Number").orEmpty(),color=ink,fontSize=17.sp,fontWeight=FontWeight.Bold)
+                            val has=if(i<0)rows.isNotEmpty() else (date?.n("Count")?:0)>0
+                            Box(Modifier.size(5.dp).background(if(has)if(selected)Carbon else Lime else Color.Transparent,CircleShape))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))else Spacer(Modifier.height(2.dp))
+            }
+            LazyColumn(state=state,modifier=Modifier.weight(1f).fillMaxWidth(),
+                contentPadding=PaddingValues(start=14.dp,end=14.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                if(visible.isEmpty())item{
+                    Column(Modifier.fillMaxWidth().padding(vertical=36.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                        verticalArrangement=Arrangement.spacedBy(12.dp)){
+                        Hint(if(busy)"正在查询排期…" else if(day.isNotBlank())"这一天暂无播出安排" else view.s("Notice").ifBlank{"暂时没有排期"})
+                        if(day.isNotEmpty())Pill("查看全部",true){day=""}
+                    }
+                }
+                itemsIndexed(visible){i,row->
+                    val heading=row.s("Day")
+                    val first=next===row
+                    val card=r.followed(row.s("ShowID"))
+                    if(i==0 || visible[i-1].s("Day")!=heading){
+                        Text(heading,Modifier.padding(top=6.dp,bottom=8.dp),color=if(row.s("Date")==today)Lime else Gray,
+                            fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+                    }
+                    Row(Modifier.fillMaxWidth().then(if(first)Modifier.border(1.dp,Lime.copy(.48f),Shape)else Modifier)
+                        .action(color=if(first)Color(0xff20291e) else Panel){
+                            card?.let{close();r.openSeries(it)}
+                        }.padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)){
+                        if(card!=null)Poster(card.show(),modifier=Modifier.size(48.dp,68.dp).clip(RoundedCornerShape(8.dp)))
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                            Text(row.s("Title"),color=TextInk,fontSize=16.sp,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold)
+                            Text(listOf(row.s("Episode"),row.s("Provider")).filter{it.isNotBlank()}.joinToString("  ·  ").ifBlank{"等待更新"},
+                                color=Gray,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                        Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            val time=row.s("Time")
+                            if(time.isNotBlank() || first)Text(time.ifBlank{"下一集"},color=if(first)Lime else TextInk,
+                                fontSize=if(time.isBlank())12.sp else 17.sp,fontWeight=FontWeight.Bold)
+                            val ink=when{row.b("Available")->Lime; row.s("Status")=="待入库"->Warning
+                                row.s("Date").isNotBlank()->Color(0xffaccaff);else->Gray}
+                            Text(row.s("Status"),Modifier.background(ink.copy(.1f),CircleShape).padding(horizontal=8.dp,vertical=4.dp),
+                                color=ink,fontSize=11.sp,maxLines=1)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color=Color.White.copy(.09f))
+            Text(error.ifEmpty{if(busy)"正在同步公开排期，已有记录可正常查看" else view.s("Notice")},
+                Modifier.fillMaxWidth().padding(15.dp,11.dp),color=if(error.isEmpty())Gray else Warning,fontSize=12.sp,
+                maxLines=2,overflow=TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @Composable private fun FollowHero(r:Router,x:Json){
     val ctx=LocalContext.current
     val ep=x.episode()
@@ -250,6 +386,7 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     val order=listOf("最近观看","最近更新","最近加入","剧名排序")
     if(dialog=="sync")FollowSyncDialog(r){dialog=""}
     if(dialog=="news")NewEpisodes(r){dialog=""}
+    if(dialog=="calendar")AirCalendar(r){dialog=""}
     if(dialog=="sort")RemoteAlertDialog(onDismissRequest={dialog=""},title={Heading("排序")},text={
         Column{order.forEachIndexed{i,s->Pill(s,state.n("Sort").toInt()==i){choose("sort","",i);dialog=""}}}
     },confirmButton={Pill("关闭"){dialog=""}})
@@ -271,10 +408,10 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
                     val count=if(i==0)rows.size else rows.count{matchesFollow(it,i)}
                     Text(t+(if(i<2)" $count" else ""),Modifier.action(filter==i){filter=i}.padding(11.dp,8.dp),fontWeight=FontWeight.Medium,fontSize=13.sp,color=if(filter==i)Lime else Gray)
                 }}
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Strip(Modifier.fillMaxWidth()){
+                    Pill("追剧日历",true){dialog="calendar"}
                     Text("局域网同步",Modifier.action{dialog="sync"}.padding(horizontal=13.dp,vertical=10.dp),color=Lime,fontSize=14.sp,fontWeight=FontWeight.Medium)
-                    Spacer(Modifier.width(10.dp))
-                    Text("与其他设备共享追剧进度",color=Gray,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text("共享追剧进度",color=Gray,fontSize=12.sp,maxLines=1)
                 }
                 Notice(state.s("Warning"))
             }

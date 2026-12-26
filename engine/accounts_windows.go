@@ -31,15 +31,16 @@ static int protect(BYTE *src,DWORD n,int enc, DATA_BLOB *out){
  return CryptUnprotectData(&in,NULL,NULL,NULL,NULL,CRYPTPROTECT_UI_FORBIDDEN,out);
 }
 static void releaseData(DATA_BLOB *b){ SecureZeroMemory(b->pbData,b->cbData);LocalFree(b->pbData); }
-static int pickBackup(int save,WCHAR *buf,DWORD len){
+static int pickFile(int mode,WCHAR *buf,DWORD len){
+ int save=mode==1;
  OPENFILENAMEW dlg={0};
  dlg.lStructSize=sizeof(dlg);
  HWND hwnd=GetForegroundWindow();
  DWORD pid=0;
  GetWindowThreadProcessId(hwnd,&pid);
  if(pid==GetCurrentProcessId())dlg.hwndOwner=hwnd;
- dlg.lpstrFilter=L"Loser Player (*.lpvault)\0*.lpvault\0\0";
- dlg.lpstrDefExt=L"lpvault";
+ dlg.lpstrFilter=mode==2 ? L"Danmaku (*.xml, *.json)\0*.xml;*.json\0\0" : L"Loser Player (*.lpvault)\0*.lpvault\0\0";
+ if(mode!=2)dlg.lpstrDefExt=L"lpvault";
  dlg.lpstrFile=buf;
  dlg.nMaxFile=len;
  dlg.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_HIDEREADONLY|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
@@ -68,12 +69,17 @@ func localCrypt(raw []byte, save bool) ([]byte, error) {
 	return C.GoBytes(unsafe.Pointer(out.pbData), C.int(out.cbData)), nil
 }
 func backupDialog(save bool) (string, error) {
-	buf := make([]uint16, 32768)
-	var f C.int
 	if save {
-		f = 1
+		return pickFile(1)
 	}
-	switch C.pickBackup(f, (*C.WCHAR)(&buf[0]), C.DWORD(len(buf))) {
+	return pickFile(0)
+}
+
+func selectDanmuFile(string) (string, error) { return pickFile(2) }
+
+func pickFile(mode C.int) (string, error) {
+	buf := make([]uint16, 32768)
+	switch C.pickFile(mode, (*C.WCHAR)(&buf[0]), C.DWORD(len(buf))) {
 	case 0:
 		return "", nil
 	case 1:

@@ -1,4 +1,5 @@
 // Local GUI fixture. Run: go run tools/fixture/main.go <video.mp4>.
+// LP_TEST_SERIES=1 with a poster directory adds upcoming dates and comments.
 package main
 
 import (
@@ -120,6 +121,27 @@ func main() {
 			}
 		}
 		send := func(x any) { w.Header().Set("Content-Type", "application/json"); json.NewEncoder(w).Encode(x) }
+		if os.Getenv("LP_TEST_SERIES") == "1" {
+			switch {
+			case p == "/emby/Shows/Upcoming":
+				var dates []obj
+				for i := 0; i < 3; i++ {
+					dates = append(dates, obj{"SeriesId": "sample0", "Type": "Episode", "ParentIndexNumber": 2,
+						"IndexNumber": 27 + i, "PremiereDate": time.Now().AddDate(0, 0, i).Format(time.DateOnly)})
+				}
+				send(obj{"Items": dates})
+				return
+			case strings.HasPrefix(p, "/emby/api/danmu/") && strings.HasSuffix(p, "/raw"):
+				log.Print("local comments requested")
+				w.Header().Set("Content-Type", "application/xml")
+				fmt.Fprint(w, "<i>")
+				for t := 0; t < 60; t += 6 {
+					fmt.Fprintf(w, "<d p=\"%d,1,25,16777215\">这个镜头真好看</d><d p=\"%d,5,25,12712042\">追剧打卡</d><d p=\"%d,1,25,10547967\">期待下一集</d>", t, t+1, t+3)
+				}
+				fmt.Fprint(w, "</i>")
+				return
+			}
+		}
 		if file, ok := assets[p]; ok {
 			if strings.Contains(p, "/person") {
 				log.Printf("cast %s %s %s", p, time.Now().Format("15:04:05.000"), r.URL.Query().Get("MaxWidth"))

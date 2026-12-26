@@ -38,6 +38,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
         }
         "音轨"->listOf(5,11,19,12,6).forEachIndexed{i,h->line(3f+i*4.5f,12-h/2f,3f+i*4.5f,12+h/2f)}
         "字幕"->{rect(2f,4f,20f,16f,3f);stroke(6,11,9,11);stroke(13,11,18,11);stroke(6,15,14,15);stroke(17,15,18,15)}
+        "弹幕"->{rect(2f,4f,20f,16f,3f);line(6f,9f,13f,9f);line(16f,9f,18f,9f);line(9f,14f,18f,14f)}
         "倍速"->{drawArc(tint,153f,234f,false,Offset(2f,3f),Size(20f,20f),style=pen);stroke(4,18,20,18);stroke(12,13,17,8);drawCircle(tint,1.7f,Offset(12f,13f))}
         "线路"->{for(i in 0..3)line(4.5f+i*5,19f,4.5f+i*5,16f-i*4);stroke(4,9,10,3,10,6);stroke(7,3,10,3)}
         "内核"->{rect(5f,5f,14f,14f);rect(9f,9f,6f,6f,1f);for(i in listOf(9,15)){stroke(2,i,5,i);stroke(19,i,22,i);stroke(i,2,i,5);stroke(i,19,i,22)}}
@@ -54,11 +55,11 @@ private fun DrawScope.symbol(name:String,tint:Color) {
         scale(this.size.width/24f,this.size.height/24f,Offset.Zero){symbol(icon,tint)}
     }
 }
-@Composable private fun Tool(icon:String,label:String=icon,run:()->Unit){
+@Composable private fun Tool(icon:String,label:String=icon,active:Boolean=false,run:()->Unit){
     Row(Modifier.height(46.dp).clip(Shape).clickable(onClick=run).padding(horizontal=9.dp),
         horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.CenterVertically){
-        Glyph(icon)
-        Text(label,fontSize=14.sp,fontWeight=FontWeight.Medium,maxLines=1)
+        Glyph(icon,tint=if(active)Neon else Color.White)
+        Text(label,color=if(active)Neon else Color.White,fontSize=14.sp,fontWeight=FontWeight.Medium,maxLines=1)
     }
 }
 @Composable private fun Transport(icon:String,step:Long=0,run:()->Unit){
@@ -92,7 +93,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
 
 @Composable internal fun BoxScope.MobileControls(title:String,format:String,kernel:String,canSwitch:Boolean,
     isSeries:Boolean,multiple:Boolean,allowPip:Boolean,paused:Boolean,loading:Boolean,jump:Long,speed:Float,rate:Long,position:Long,
-    length:Long,bufferEnd:Long,chapters:List<Chapter>,keep:()->Unit,seek:(Long)->Unit,act:(String)->Unit){
+    length:Long,bufferEnd:Long,chapters:List<Chapter>,danmu:DanmuState,keep:()->Unit,seek:(Long)->Unit,act:(String)->Unit){
     var drag by remember{mutableStateOf<Float?>(null)}
     val played=drag?:(position.toFloat()/length.coerceAtLeast(1)).coerceIn(0f,1f)
     val buffered=bufferEnd.toFloat()/length.coerceAtLeast(1)
@@ -157,6 +158,7 @@ private fun DrawScope.symbol(name:String,tint:Color) {
             Row(Modifier.widthIn(min=maxWidth).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 Tool("音轨"){act("音轨")}
                 Tool("字幕"){act("字幕")}
+                Tool("弹幕",when{danmu.busy && danmu.enabled->"匹配中";danmu.choices.isNotEmpty()->"选弹幕";else->"弹幕"},danmu.enabled){act("弹幕")}
                 Tool("倍速",String.format(Locale.ROOT,"%.2f",speed).trimEnd('0').trimEnd('.')+"×"){act("倍速")}
                 Tool("画面"){act("画面")}
                 Tool("线路"){act("线路")}

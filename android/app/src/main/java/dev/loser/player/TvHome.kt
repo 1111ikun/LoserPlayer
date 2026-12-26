@@ -191,7 +191,7 @@ private class TvSection(library:Json){
     var items by mutableStateOf<List<Json>?>(null)
 }
 
-@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,overlay:(Boolean)->Unit,bannerEnabled:Boolean,retry:()->Unit){
+@Composable internal fun TvHome(r:Router,latest:List<Json>,resume:List<Json>,tracked:List<Json>,libs:List<Json>,loading:Boolean,error:String,resumeError:String,overlay:(Boolean)->Unit,bannerEnabled:Boolean,retry:()->Unit){
     val sections=remember(libs.map{it.s("Id") to it.s("Name")}){libs.distinctBy{it.s("Id")}.take(14).map{TvSection(it)}}
     val state=rememberLazyListState(prefetchStrategy=remember{TvPrefetch()})
     val banners=if(bannerEnabled)latest else emptyList()
@@ -207,7 +207,6 @@ private class TvSection(library:Json){
             .collect{onOverlay(it)}
     }
     val cards=((LocalConfiguration.current.screenWidthDp-72)/151+1).coerceIn(3,10)
-    val tracked=r.showsForHome(resume)
     val first=(if(tracked.isEmpty())0 else 1)+(if(resumeError.isNotEmpty())1 else 0)+(if(banners.isEmpty())0 else 1)+(if(resume.isEmpty())0 else 1)+
         (if(latest.isEmpty())0 else 1)+(if(libs.isEmpty())0 else 1)+
         (if(error.isEmpty())0 else 1)+(if(loading && latest.isEmpty())1 else 0)

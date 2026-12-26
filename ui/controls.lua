@@ -520,6 +520,113 @@ mp.register_script_message("lp-preview-ready",function(s)
 end)
 mp.add_periodic_timer(2,remember_frame)
 
+-- Use the media clock, not wall time. Precompute lanes so pausing, seeking
+-- backwards and changing speed never depend on previously rendered frames.
+local dm={size=26,area=50,lanes=6,opacity=85}
+local function dm_reset()
+    dm.enabled,dm.busy,dm.custom,dm.origin=false,false,false,""
+    dm.offset,dm.note,dm.choices,dm.lines,dm.plan=0,"",{},{},nil
+end
+dm_reset()
+local function dm_load(i)
+    if dm.busy and i~=0 then return end
+    dm.busy,dm.choices=true,{}
+    if i~=4 then dm.enabled=i~=0 end
+    if i==0 then dm.lines,dm.plan={},nil end
+    offset=0
+    mp.commandv("script-message","lp-danmu",tostring(i))
+end
+mp.register_script_message("lp-danmu-data",function(s)
+    local v=utils.parse_json(s) or {}
+    dm.busy,dm.note,dm.choices=false,v.Note or "",v.Choices or {}
+    if v.Enabled~=nil then dm.enabled=v.Enabled end
+    if v.Custom~=nil and (dm.enabled or v.Custom) then dm.custom=v.Custom end
+    if v.Lines or not dm.enabled then dm.lines,dm.plan,dm.origin=v.Lines or {},nil,v.Origin or "" end
+    if menu=="弹幕" then offset=0
+    elseif #dm.choices>0 then message("打开弹幕菜单选择对应的影片或集数") end
+end)
+local function plan_comments()
+    local n=max(1,min(dm.lanes,floor(H*dm.area/100/(dm.size*1.35))))
+    local free,clear={},{}
+    dm.plan,dm.span,dm.w,dm.h={},0,W,H
+    for _,line in ipairs(dm.lines) do
+        local scroll=line.Mode==1
+        for k=1,n do
+            local i=line.Mode==4 and n-k+1 or k
+            if line.At>=((scroll and free or clear)[i] or 0) then
+                local text=clean(line.Text,70)
+                local width=0
+                for c in text:gmatch("[^\128-\191]") do
+                    width=width+(c:byte()<128 and .75 or 1.1)*dm.size
+                end
+                local duration=scroll and 5700*(1+width/W) or 4000
+                clear[i]=line.At+duration
+                free[i]=scroll and clear[i]-5700+260 or clear[i]
+                dm.span=max(dm.span,duration)
+                dm.plan[#dm.plan+1]={at=line.At,finish=clear[i],lane=i,scroll=scroll,
+                    text=text,color=("%06X"):format(line.Color or 16777215)}
+                break
+            end
+        end
+    end
+end
+local function draw_comments(cur)
+    if starting or pip or not dm.enabled or #dm.lines==0 then return end
+    if not dm.plan or W~=dm.w or H~=dm.h then plan_comments() end
+    local t=cur*1000-dm.offset
+    local lo,hi=1,#dm.plan+1
+    while lo<hi do
+        local mid=floor((lo+hi)/2)
+        if dm.plan[mid].at<t-dm.span then lo=mid+1 else hi=mid end
+    end
+    local alpha=floor(255*(100-dm.opacity)/100)
+    local active=false
+    for i=lo,#dm.plan do
+        local row=dm.plan[i]
+        if row.at>t then break end
+        if row.finish>t then
+            active=true
+            a:new_event(); a:an(row.scroll and 7 or 8)
+            a:pos(row.scroll and W*(1-(t-row.at)/5700) or W/2,8+(row.lane-1)*dm.size*1.35)
+            a:append(ink(row.color,alpha)..("{\\fs%d\\bord1.7\\3c&H000000&\\3a&H%02X&\\q2}"):format(dm.size,alpha)..row.text)
+        end
+    end
+    return active
+end
+local function dm_menu(add)
+    add(dm.enabled and "关闭弹幕" or "开启弹幕",dm.enabled,function() dm_load(dm.enabled and 0 or 1) end)
+    if dm.busy then add("正在读取…");return end
+    add("导入本地弹幕  ·  XML / JSON",false,function() dm_load(4) end)
+    if dm.note~="" then
+        local source=(dm.origin~="" and #dm.lines>0) and dm.origin.." · " or ""
+        add(clean(source..dm.note,20))
+    end
+    if not dm.enabled then
+        add(dm.custom and "开启后向自定义来源发送片名和季集号" or "优先本服，缺失时自动匹配哔哩哔哩")
+        return
+    end
+    add("重新匹配",false,function() dm_load(1) end)
+    add(dm.custom and "搜索自定义服务" or "在内置片库中重新选集",false,function() dm_load(2) end)
+    add("仅尝试本服弹幕",false,function() dm_load(3) end)
+    for i,row in ipairs(dm.choices) do
+        add(clean(row.Label,20),false,function() dm_load(i+4) end)
+    end
+    add(("时间偏移　%+.1f 秒　·　重置"):format(dm.offset/1000),false,function() dm.offset=0 end)
+    add("提前 0.5 秒",false,function() dm.offset=max(-120000,dm.offset-500) end)
+    add("延后 0.5 秒",false,function() dm.offset=min(120000,dm.offset+500) end)
+    local function cycle(key,title,values,unit)
+        add(title.."　"..dm[key]..unit.."　›",false,function()
+            for i,v in ipairs(values) do
+                if dm[key]==v then dm[key]=values[i%#values+1];dm.plan=nil;break end
+            end
+        end)
+    end
+    cycle("area","显示区域",{25,50,75},"%")
+    cycle("lanes","密度",{3,6,10}," 行")
+    cycle("size","字号",{20,26,32,38},"")
+    cycle("opacity","不透明度",{55,70,85,100},"%")
+end
+
 local function panel()
     if not menu then return end
     local rows={}
@@ -541,6 +648,8 @@ local function panel()
                 mp.commandv("seek",row.at,"absolute+exact")
             end}
         end
+    elseif menu=="弹幕" then
+        dm_menu(add)
     elseif menu=="字幕" or menu=="音轨" then
         if menu=="字幕" then
             add("字幕颜色　"..inkNames[caption.Ink+1].."　›",false,function()
@@ -650,7 +759,7 @@ local function panel()
     local total=chapter_count or menu=="线路" and #(opts.lanes or {}) or (menu=="选集" and #playlist.rows>0) and #playlist.rows or #rows
     local count=min(total,max(2,floor((H-188-foot)/38)))
     offset=clamp(offset,0,total-count)
-    local pw=menu=="版本" and min(620,W-64) or (menu=="章节" or menu=="选集" or menu=="信息" or menu=="线路") and 420 or 338
+    local pw=menu=="版本" and min(620,W-64) or (menu=="章节" or menu=="选集" or menu=="信息" or menu=="线路" or menu=="弹幕") and 420 or 338
     local ph=58+count*38+foot
     local x,y=W-pw-24,sy-24-ph
     box(x,y,pw,ph,bg,16,10)
@@ -730,11 +839,12 @@ local function update()
         sub_pos=new_pos
     end
     hits,hovered={},nil
-    if not visible and not show_action and now>=expires then
+    a=assdraw.ass_new()
+    local has_comments=draw_comments(cur)
+    if not visible and not show_action and not has_comments and now>=expires then
         if drawn then osd:remove(); drawn=false end
         return
     end
-    a=assdraw.ass_new()
     if starting then
         box(0,0,W,H,bg)
         local cx,cy=W/2,H/2
@@ -762,7 +872,7 @@ local function update()
         local cached=clamp((pos+buffer)/max(.001,dur),0,1)
         scrim(true,132)
         iconbutton(46,42,"back",function() mp.commandv("stop") end,"结束播放并返回")
-        local title=clean(data.title or "原画播放",floor((W-550)/24))
+        local title=clean(data.title or "原画播放",floor((W-635)/24))
         label(78,42,title,22)
         local width,height=num("width",0),num("height",0)
         if height>0 then
@@ -775,11 +885,12 @@ local function update()
             if curve=="pq" or curve=="hlg" then badge=badge.." HDR" end
             local bx=93+n*20
             local bw=20+#badge*8
-            if bx+bw<W-365 then
+            if bx+bw<W-448 then
                 box(bx,30,bw,24,"B0B4BD",5,72);box(bx+1,31,bw-2,22,bg,4,25)
                 label(bx+bw/2,42,badge,14,white,5)
             end
         end
+        button(W-396,42,80,dm.busy and "匹配中" or #dm.choices>0 and "选弹幕" or "弹幕",function() toggle("弹幕") end,menu=="弹幕" or dm.enabled,"弹幕与同步")
         if #(opts.versions or {})>1 then
             button(W-286,42,72,"版本",function() toggle("版本") end,menu=="版本","切换播放版本")
         else
@@ -956,6 +1067,7 @@ key("DOWN",function() vol(-5) end,true)
 key("[",function() speed(num("speed",1)-.25) end,true)
 key("]",function() speed(num("speed",1)+.25) end,true)
 mp.register_script_message("lp-standby",function()
+    dm_reset()
     if pip then small_window() end
     standby=true
     reset_extra()
@@ -964,6 +1076,7 @@ mp.register_script_message("lp-standby",function()
     osd:remove()
 end)
 mp.register_script_message("lp-reset",function()
+    dm_reset()
     standby=false
     reset_extra()
     data,stats,playlist={},{},{rows={}}

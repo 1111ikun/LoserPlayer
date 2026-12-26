@@ -152,7 +152,12 @@ internal fun compareRows(all:List<Json>,filter:Int,order:Int):List<Json>{
     }
 }
 
-@Composable internal fun SourcePicker(item:Json,close:()->Unit){
+internal fun pickerSelection(rated:List<Json>,manual:List<Json>,choice:String,id:String,source:String):Json? =
+    rated.firstOrNull{it.variantKey()==choice} ?:manual.firstOrNull{it.variantKey()==choice}
+        ?:rated.firstOrNull{it.s("ID")==id && it.s("Source")==source}
+        ?:rated.firstOrNull{it.b("Original")} ?:rated.firstOrNull()
+
+@Composable internal fun SourcePicker(item:Json,source:String=item.s("PreferredSourceId"),close:()->Unit){
     val context=LocalContext.current
     val id=item.s("Id")
     val scope=rememberCoroutineScope()
@@ -213,10 +218,9 @@ internal fun compareRows(all:List<Json>,filter:Int,order:Int):List<Json>{
                         val side=all.filter{it.n("Rate")<=0}
                         val manual=side.size==all.size && page.n("Pending")==0L
                         val list=compareRows(all,level,order)
-                        val opt=all.find{it.variantKey()==choice}?.takeIf{it in list || (level==0&&(manual||expanded)&&it in side)}
-                            ?:list.firstOrNull{it.b("Original")&&it.s("Source")==item.s("PreferredSourceId")}
-                            ?:list.firstOrNull{it.b("Original")}?:list.firstOrNull()
-                        LaunchedEffect(opt?.variantKey()){
+                        val visibleSide=if(level==0 && (manual||expanded))side else emptyList()
+                        val opt=pickerSelection(list,visibleSide,choice,id,source)
+                        LaunchedEffect(opt){
                             selected=opt
                             if(opt!=null && choice!=opt.variantKey()){
                                 choice=opt.variantKey()

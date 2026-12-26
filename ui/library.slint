@@ -11,6 +11,8 @@ export struct Variant {
     size: string, selected: bool, unknown:bool, current:bool
 }
 export struct Chapter { number:string, done:bool, active:bool }
+export struct AirDay { label:string, number:string, count:int }
+export struct AirRow { key:string, name:string, day:string, time:string, episode:string, status:string, next:bool, ready:bool }
 export global LibraryUI {
     callback visible-art(bool, int, int);
     in-out property <string> page;
@@ -27,6 +29,13 @@ export global LibraryUI {
     in-out property <[Feature]> shows;
     in-out property <[Feature]> home;
     in-out property <[Feature]> inbox;
+    in-out property <[AirRow]> calendar;
+    in-out property <[AirDay]> calendar-days;
+    in-out property <int> calendar-filter;
+    in-out property <string> calendar-summary;
+    in-out property <string> calendar-show;
+    in-out property <string> calendar-notice;
+    in-out property <bool> calendar-busy;
     in-out property <Feature> hero;
     in-out property <image> logo;
     in-out property <[Chapter]> steps;
@@ -169,7 +178,8 @@ export component SeriesPage inherits Rectangle {
                 for name[i] in ["全部","有更新  "+LibraryUI.updates,"正在看","已追平","已完结"]:Action{
                     width:i==1?108px:85px;active:LibraryUI.filter==i;label:name;tapped=>{LibraryUI.act("filter",i);}}
             }
-            Label{x:492px;y:56px;height:35px;width:parent.width - 492px;text:LibraryUI.note;horizontal-alignment:right;color:Look.warning;}
+            Action{x:495px;y:56px;width:110px;height:35px;label:"追剧日历";tapped=>{LibraryUI.act("open-calendar",0);}}
+            Label{x:616px;y:56px;height:35px;width:parent.width - 616px;text:LibraryUI.note;horizontal-alignment:right;color:Look.warning;}
             if LibraryUI.shows.length==0:Label{y:139px;height:50px;text:LibraryUI.total==0?"在剧集详情页点击「追剧」，从这里接着看":"暂无符合条件的剧集";horizontal-alignment:center;font-size:17px;}
             for show[i] in LibraryUI.shows:ShowTile{
                 visible:i>=grid.first && i<grid.last;
@@ -294,11 +304,56 @@ export component LibraryDialog inherits Rectangle {
     TouchArea{clicked=>{LibraryUI.act("close",0);}}
     if LibraryUI.modal=="sync":ShareDialog{}
     if LibraryUI.modal=="versions":SourcePanel{}
+    if LibraryUI.modal=="calendar":Rectangle{
+        width:718px;height:min(parent.height - 52px,678px);border-radius:22px;clip:true;
+        background:@linear-gradient(180deg,#242e20 0%,Look.inset 28%);TouchArea{}
+        Heading{x:24px;y:16px;width:216px;text:LibraryUI.calendar-show==""?"追剧日历":"播出预告";height:38px;}
+        Label{x:24px;y:53px;width:395px;height:24px;text:LibraryUI.calendar-summary;}
+        Action{x:482px;y:26px;width:120px;label:LibraryUI.calendar-busy?"更新中…":"刷新排期";active:true;
+            enabled:!LibraryUI.calendar-busy;tapped=>{LibraryUI.act("calendar",1);}}
+        Action{x:614px;y:26px;width:80px;label:"关闭";tapped=>{LibraryUI.act("close",0);}}
+        for day[i] in LibraryUI.calendar-days:Rectangle{
+            x:24px+i*85px;y:91px;width:76px;height:76px;border-radius:14px;
+            property<bool> chosen:i==LibraryUI.calendar-filter;
+            background:chosen?Look.accent:date-hit.has-hover?Look.hover:Look.button;
+            Label{y:8px;height:19px;text:day.label;color:parent.chosen?Look.carbon:i==1?Look.accent:Look.muted;font-size:13px;horizontal-alignment:center;}
+            Label{y:28px;height:28px;text:day.number;color:parent.chosen?Look.carbon:Look.text;font-size:20px;font-weight:700;horizontal-alignment:center;}
+            if day.count>0:Rectangle{width:6px;height:6px;y:60px;border-radius:3px;background:parent.chosen?Look.carbon:Look.accent;}
+            date-hit:=TouchArea{mouse-cursor:pointer;clicked=>{entries.content-y=0px;LibraryUI.act("calendar-day",i);}}
+        }
+        entries:=ListView{x:24px;y:185px;width:678px;height:parent.height - 243px;horizontal-scrollbar-policy:always-off;
+            for row[i] in LibraryUI.calendar:Rectangle{height:88px;
+                Rectangle{width:parent.width - 9px;height:78px;border-radius:14px;
+                    background:day-hit.has-hover?Look.hover:row.next?Look.selected:Look.button;
+                    border-width:row.next?1px:0px;border-color:#c1f86a70;
+                    Heading{x:17px;y:12px;width:133px;height:26px;font-size:16px;text:row.day;}
+                    Label{x:17px;y:42px;width:130px;height:23px;font-size:14px;text:row.time;color:row.next?Look.accent:Look.muted;}
+                    Rectangle{x:155px;y:17px;width:1px;height:44px;background:#ffffff1c;}
+                    Heading{x:175px;y:12px;width:parent.width - 337px;height:26px;text:row.name;font-size:17px;}
+                    Label{x:175px;y:42px;width:parent.width - 337px;height:23px;text:row.episode;}
+                    Rectangle{x:parent.width - 147px;y:24px;width:108px;height:30px;border-radius:15px;
+                        property<color> ink:row.ready?Look.accent:row.status=="待入库"?Look.warning:#accaff;
+                        background:ink.with-alpha(0.1);
+                        Label{height:parent.height;text:row.status;color:parent.ink;font-size:13px;horizontal-alignment:center;}
+                    }
+                    Label{x:parent.width - 27px;width:24px;text:"›";font-size:21px;}
+                    day-hit:=TouchArea{mouse-cursor:pointer;clicked=>{LibraryUI.act("calendar-detail",i);}}
+                }
+            }
+        }
+        if LibraryUI.calendar.length==0:Label{y:191px;height:parent.height - 250px;
+            text:LibraryUI.calendar-busy?"正在查询排期…":LibraryUI.calendar-filter==0?"暂无播出安排":"这一天暂无播出安排";
+            horizontal-alignment:center;font-size:16px;}
+        Label{x:24px;y:parent.height - 48px;width:670px;height:33px;text:LibraryUI.calendar-notice;}
+    }
     if LibraryUI.modal=="manage":Rectangle{width:412px;height:386px;border-radius:23px;background:Look.panel;TouchArea{}
         VerticalLayout{padding:26px;spacing:10px;
             Heading{height:44px;text:LibraryUI.managed.title;}
             Label{text:LibraryUI.managed.caption;height:29px;}
-            Action{height:42px;label:LibraryUI.managed.pinned?"取消置顶":"置顶";tapped=>{LibraryUI.act("pin",0);}}
+            HorizontalLayout{height:42px;spacing:10px;
+                Action{label:"播出预告";tapped=>{LibraryUI.act("open-calendar",1);}}
+                Action{label:LibraryUI.managed.pinned?"取消置顶":"置顶";tapped=>{LibraryUI.act("pin",0);}}
+            }
             Action{height:42px;label:LibraryUI.managed.muted?"恢复更新提醒":"关闭本剧提醒";tapped=>{LibraryUI.act("mute",0);}}
             Action{height:42px;label:"更新标为已读";tapped=>{LibraryUI.act("read",0);}}
             Action{height:42px;label:"取消追剧";tapped=>{LibraryUI.act("confirm-remove",0);}}

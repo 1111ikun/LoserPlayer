@@ -4,6 +4,7 @@ use crate::{Chapter, Feature, LibraryUI, Variant};
 #[derive(Default)]
 pub(super) struct Library {
     tracking: Value,
+    air: Value,
     track_req: usize,
     #[cfg(windows)]
     receipt: String,
@@ -272,16 +273,29 @@ fn grid_art(
         );
     }
 }
+fn show_on_home(card: &Value, resume: &[(String, String)]) -> bool {
+    let next = &card["Next"];
+    let series = card["Show"]["Id"].as_str().unwrap_or_default();
+    let episode = next["Id"].as_str().unwrap_or_default();
+    card["Caught"] != true
+        && num(card, "Total") > 0
+        && !series.is_empty()
+        && !episode.is_empty()
+        && next["UserData"]["HideFromResume"] != true
+        && !resume.iter().any(|(s, e)| s == series || e == episode)
+}
 fn render_tracking(ui: &WindowUI) {
     let lib = ui.global::<LibraryUI>();
     let filter = lib.get_filter();
+    let no_resume = ui.get_no_resume();
     let (v, gen, resume) = state(|s| {
         (
             s.library.tracking.clone(),
             s.library.track_art.clone(),
             s.continuing
                 .iter()
-                .map(|d| text(d, "SeriesId"))
+                .filter(|_| !no_resume)
+                .map(|d| (text(d, "SeriesId"), text(d, "Id")))
                 .collect::<Vec<_>>(),
         )
     });
@@ -317,11 +331,7 @@ fn render_tracking(ui: &WindowUI) {
             inbox.push(msg);
         }
         let show = accepted(d, filter);
-        let continue_on_home = !f.finished
-            && num(d, "Total") > 0
-            && position(&d["Next"]) == 0
-            && !resume.iter().any(|id| id == f.key.as_str())
-            && home.len() < 10;
+        let continue_on_home = home.len() < 10 && show_on_home(d, &resume);
         if show && following {
             indices.push(index);
             shows.push(f.clone())
@@ -546,6 +556,97 @@ fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
         });
     });
 }
+fn calendar_rows(ui: &WindowUI, v: &Value) {
+    let l = ui.global::<LibraryUI>();
+    let all = rows(v, "Items");
+    let week = rows(v, "Week");
+    let today = week.first().map(|d| text(d, "Date")).unwrap_or_default();
+    let mut days = vec![crate::AirDay {
+        label: "全部".into(),
+        number: all.len().to_string().into(),
+        count: all.len() as i32,
+    }];
+    days.extend(week.iter().map(|d| crate::AirDay {
+        label: text(d, "Label").into(),
+        number: text(d, "Number").into(),
+        count: num(d, "Count") as i32,
+    }));
+    l.set_calendar_days(model(days));
+    let filter = l.get_calendar_filter();
+    let selected = week
+        .get((filter - 1) as usize)
+        .map(|d| text(d, "Date"))
+        .unwrap_or_default();
+    let mut pending = 0;
+    let mut items = Vec::new();
+    for d in all {
+        let date = text(d, "Date");
+        let upcoming =
+            !date.is_empty() && date >= today && d["Available"] != true && d["Status"] != "待入库";
+        if upcoming {
+            pending += 1
+        }
+        if !selected.is_empty() && selected != date {
+            continue;
+        }
+        let next = upcoming && pending == 1;
+        let time = text(d, "Time");
+        items.push(crate::AirRow {
+            key: text(d, "ShowID").into(),
+            name: text(d, "Title").into(),
+            day: text(d, "Day").into(),
+            time: if next && time.is_empty() {
+                "下一集".into()
+            } else {
+                time.into()
+            },
+            episode: join(vec![text(d, "Episode"), text(d, "Provider")]).into(),
+            status: text(d, "Status").into(),
+            next,
+            ready: d["Available"] == true,
+        });
+    }
+    l.set_calendar_summary(format!("{}  ·  {} 集待播", today, pending).into());
+    l.set_calendar(model(items));
+}
+fn calendar(ui: &WindowUI, refresh: bool) {
+    let l = ui.global::<LibraryUI>();
+    if l.get_calendar_busy() {
+        return;
+    }
+    let show = l.get_calendar_show().to_string();
+    l.set_calendar_busy(true);
+    l.set_calendar_notice("正在同步公开排期，已有记录可正常查看".into());
+    let owner = state(|s| s.login);
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        for kind in ["cached", "auto"] {
+            if kind == "cached" && refresh {
+                continue;
+            }
+            let result = net::request(
+                json!({"op":"calendar","LoginID":owner,"ID":show,"Kind":kind,"Refresh":refresh}),
+            );
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if state(|s| s.login != owner) {
+                    return;
+                }
+                let lib = ui.global::<LibraryUI>();
+                lib.set_calendar_busy(kind == "cached");
+                match result {
+                    Ok(v) => {
+                        calendar_rows(&ui, &v);
+                        if kind == "auto" {
+                            lib.set_calendar_notice(text(&v, "Notice").into());
+                        }
+                        state(|s| s.library.air = v);
+                    }
+                    Err(e) => lib.set_calendar_notice(e.into()),
+                }
+            });
+        }
+    });
+}
 fn from_feature(l: &LibraryUI, op: &str, i: usize) -> Feature {
     if op.starts_with("hero") || op == "step" {
         return l.get_hero();
@@ -679,6 +780,16 @@ fn filtered(v: &Value, filter: i32, order: i32, expanded: bool) -> (Vec<Value>, 
 fn identity(v: &Value) -> (String, String) {
     (text(v, "ID"), text(v, "Source"))
 }
+fn detail_choice(item: &Value, index: i32) -> Option<(String, String)> {
+    let source = rows(item, "MediaSources").get(usize::try_from(index).ok()?)?;
+    let id = text(source, "Id");
+    (!id.is_empty()).then(|| (text(item, "Id"), id))
+}
+fn version_index(items: &[Value], chosen: Option<&(String, String)>) -> Option<usize> {
+    chosen
+        .and_then(|key| items.iter().position(|i| &identity(i) == key))
+        .or_else(|| items.iter().position(|i| num(i, "Rate") > 0))
+}
 fn version_page(ui: &WindowUI) {
     let l = ui.global::<LibraryUI>();
     let (v, chosen) = state(|s| (s.library.options.clone(), s.library.chosen.clone()));
@@ -689,10 +800,7 @@ fn version_page(ui: &WindowUI) {
         l.set_expanded(true);
     }
     let (items, unknown) = filtered(&v, l.get_quality(), l.get_order(), l.get_expanded());
-    let idx = items
-        .iter()
-        .position(|i| Some(identity(i)) == chosen)
-        .or_else(|| items.iter().position(|i| num(i, "Rate") > 0));
+    let idx = version_index(&items, chosen.as_ref());
     let selected = idx.map(|n| &items[n]);
     let groups = rows(&v, "Groups");
     let all = rows(&v, "Variants");
@@ -785,7 +893,10 @@ fn version_page(ui: &WindowUI) {
     ));
     let key = selected.map(identity);
     state(|s| {
-        s.library.chosen = key;
+        // The empty loading view must not erase the detail selection.
+        if !v.is_null() {
+            s.library.chosen = key;
+        }
         s.library.shown = items;
     });
 }
@@ -910,7 +1021,7 @@ pub(super) fn search(ui: &WindowUI) {
     });
     query(ui, 0, "search", String::new());
 }
-fn versions(ui: &WindowUI, d: &Value) {
+fn versions(ui: &WindowUI, d: &Value, index: Option<i32>) {
     let id = text(d, "Id");
     if id.is_empty() || ui.get_playing() {
         return;
@@ -922,7 +1033,7 @@ fn versions(ui: &WindowUI, d: &Value) {
     l.set_sync(false);
     let gen = state(|s| {
         s.library.options = Value::Null;
-        s.library.chosen = None;
+        s.library.chosen = index.and_then(|i| detail_choice(d, i));
         s.library.picker_item = d.clone();
         s.library.picker_art.clone()
     });
@@ -1021,6 +1132,13 @@ pub(super) fn clear(ui: &WindowUI) {
     l.set_home(ModelRc::default());
     l.set_shows(ModelRc::default());
     l.set_inbox(ModelRc::default());
+    l.set_calendar(ModelRc::default());
+    l.set_calendar_days(ModelRc::default());
+    l.set_calendar_filter(0);
+    l.set_calendar_summary("".into());
+    l.set_calendar_show("".into());
+    l.set_calendar_busy(false);
+    l.set_calendar_notice("".into());
 }
 pub(super) fn dedup(ui: &WindowUI) {
     if state(|s| !rows(&s.library.tracking, "Items").is_empty()) {
@@ -1112,6 +1230,36 @@ pub(super) fn init(ui: &WindowUI) {
                 l.set_modal("remove".into())
             }
             "inbox" => l.set_modal("inbox".into()),
+            "open-calendar" => {
+                let show = if i == 1 {
+                    l.get_managed().key
+                } else {
+                    SharedString::default()
+                };
+                if l.get_calendar_busy() && l.get_calendar_show() != show {
+                    ui.set_status("正在查询排期，请稍后再试".into());
+                    return;
+                }
+                if l.get_calendar_show() != show {
+                    l.set_calendar(ModelRc::default());
+                    l.set_calendar_days(ModelRc::default());
+                    l.set_calendar_show(show);
+                }
+                l.set_calendar_filter(0);
+                l.set_modal("calendar".into());
+                calendar(&ui, false);
+            }
+            "calendar-day" => {
+                l.set_calendar_filter(if i == l.get_calendar_filter() { 0 } else { i });
+                state(|s| calendar_rows(&ui, &s.library.air));
+            }
+            "calendar" => calendar(&ui, i == 1),
+            "calendar-detail" => {
+                if let Some(d) = l.get_calendar().row_data(ix).and_then(|r| lookup(&r.key)) {
+                    l.set_modal("".into());
+                    open_item(&ui, d["Show"].clone(), Page::default());
+                }
+            }
             "through" => {
                 let d = episode(&ui);
                 let n = num(&d, "IndexNumber");
@@ -1165,14 +1313,14 @@ pub(super) fn init(ui: &WindowUI) {
                     });
                     if let Some(d) = row {
                         if op == "pick" && !f.series {
-                            versions(&ui, &d)
+                            versions(&ui, &d, None)
                         } else {
                             open_item(&ui, d, Page::default())
                         }
                     }
                 }
             }
-            "versions" => versions(&ui, &episode(&ui)),
+            "versions" => versions(&ui, &episode(&ui), Some(ui.get_version_idx())),
             "select" | "quality" | "order" | "expand" => {
                 match op.as_str() {
                     "select" => {
@@ -1194,6 +1342,37 @@ pub(super) fn init(ui: &WindowUI) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detail_version_survives_reordered_and_cross_server_results() {
+        let detail = json!({"Id":"a","MediaSources":[{"Id":"hd"},{"Id":"4k"}]});
+        let mut items = vec![
+            json!({"ID":"a","Source":"hd","Rate":8_000_000}),
+            json!({"ID":"a","Source":"4k","Rate":29_000_000}),
+        ];
+        let selected = detail_choice(&detail, 1);
+        assert_eq!(version_index(&items, selected.as_ref()), Some(1));
+        items.insert(0, json!({"ID":"lp~b~a","Source":"4k","Rate":30_000_000}));
+        assert_eq!(version_index(&items, selected.as_ref()), Some(2));
+        assert_eq!(version_index(&items[1..2], selected.as_ref()), Some(0));
+        assert!(detail_choice(&detail, -1).is_none());
+        assert!(detail_choice(&detail, 2).is_none());
+    }
+    #[test]
+    fn home_tracking_only_skips_visible_or_hidden_episodes() {
+        let mut show = json!({"Show":{"Id":"show"},"Total":4,
+            "Next":{"Id":"ep","UserData":{"PlaybackPositionTicks":120_000_000}}});
+        let mut resume = vec![("other".to_string(), "other-ep".to_string()); 8];
+        assert!(show_on_home(&show, &resume));
+        resume[7] = ("show".into(), "another".into());
+        assert!(!show_on_home(&show, &resume));
+        resume[7] = ("".into(), "ep".into());
+        assert!(!show_on_home(&show, &resume));
+        show["Next"]["UserData"]["HideFromResume"] = json!(true);
+        assert!(!show_on_home(&show, &[]));
+        show["Next"]["UserData"]["HideFromResume"] = json!(false);
+        show["Caught"] = json!(true);
+        assert!(!show_on_home(&show, &[]));
+    }
     #[test]
     fn bitrate_order_is_stable_and_never_includes_missing_rates() {
         let data = json!({"Variants":[{"Rate":0},{"Rate":25_000_000},{"Rate":9_000_000},{"Rate":20_000_000}]});

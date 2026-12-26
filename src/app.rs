@@ -297,7 +297,9 @@ fn load_continue(ui: &WindowUI) {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|it| it["UserData"]["Played"] != true)
+                .filter(|it| {
+                    it["UserData"]["Played"] != true && it["UserData"]["HideFromResume"] != true
+                })
                 .take(8)
                 .cloned()
                 .collect();
