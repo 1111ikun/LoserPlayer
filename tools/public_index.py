@@ -19,7 +19,7 @@ def get(name, url):
     if path and path.is_file():
         return path.read_bytes()
     req = urllib.request.Request(url, headers={
-        "User-Agent": "LoserPlayer/1.0.14 (https://github.com/1111ikun/LoserPlayer)"
+        "User-Agent": "LoserPlayer/1.0.15 (https://github.com/1111ikun/LoserPlayer)"
     })
     with urllib.request.urlopen(req, timeout=90) as response:
         raw = response.read()

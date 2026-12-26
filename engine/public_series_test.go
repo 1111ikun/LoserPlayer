@@ -70,6 +70,10 @@ func TestPublicCalendarWeekAndExactMapping(t *testing.T) {
 		if byID["a"].Time != "12:30" || byID["a"].Episode != "S01E02" || byID["b"].Provider != "TVmaze" || byID["b"].Time != "" || byID["c"].Date != "" || byID["c"].Day != "每周三" {
 			t.Fatal(v.Items)
 		}
+		if v.Posters["a"].Label != "明天 12:30" || v.Posters["a"].Episode != "S01E02" ||
+			v.Posters["b"].Label != "明天播出" || v.Posters["c"].Label != "每周三" {
+			t.Fatal(v.Posters)
+		}
 	}
 	if week.Load() != 4 || external.Load() != 6 {
 		t.Fatal("weekly feed and lookups not shared", week.Load(), external.Load())

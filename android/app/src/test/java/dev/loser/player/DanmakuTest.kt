@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DanmakuTest {
+    @Test fun playbackDefaultsOnlyApplyAtTheStartOfAPlayer(){
+        assertEquals("enable",firstDanmuAction(false,true))
+        assertEquals("off",firstDanmuAction(false,false))
+        assertEquals("auto",firstDanmuAction(true,true))
+        assertEquals("auto",firstDanmuAction(true,false))
+    }
+
     @Test fun filterWeekAndHighlightOnlyPendingBroadcasts(){
         val today="2026-12-31"
         val arrived=json("Date" to today,"Available" to true)

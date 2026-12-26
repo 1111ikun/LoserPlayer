@@ -7,8 +7,8 @@ export { UpdateUI, TransferUI }
 import { HistoryUI, HistoryPage, WatchRow, NodeRow } from "history.slint";
 export { HistoryUI, WatchRow, NodeRow }
 import { Look, Label, Action, Field, Round } from "common.slint";
-import { NetworkDialog, NetworkUI, ProxyLabel, EdgeRow } from "network.slint";
-export { NetworkUI, ProxyLabel, EdgeRow }
+import { NetworkDialog, NetworkUI, ProxyLabel, EdgeRow, DanmuSource } from "network.slint";
+export { NetworkUI, ProxyLabel, EdgeRow, DanmuSource }
 import { CheckBox, ComboBox, ScrollView, ListView, Palette } from "std-widgets.slint";
 import "wqy-zenhei.ttc";
 
@@ -425,6 +425,7 @@ export component WindowUI inherits Window {
     in-out property<bool> auto-next;
     in-out property<bool> preload-next;
     in-out property<bool> instant-resume;
+    in-out property<bool> danmu-default:true;
     in-out property<bool> auto-intro;
     in-out property<bool> auto-credits;
     in-out property<string> sleep-minutes;
@@ -1027,7 +1028,8 @@ export component WindowUI inherits Window {
             CheckBox{x:390px;y:185px;height:33px;text:"HDR 自动适配";checked:!root.sdr;toggled=>{root.sdr=!self.checked;}}
             CheckBox{x:540px;y:185px;height:33px;text:"杜比 P5 兼容软解";checked:!root.disable-dolby-sw;toggled=>{root.disable-dolby-sw=!self.checked;}}
             Rectangle{x:32px;y:238px;width:648px;height:1px;background:Look.edge;}
-            Label{x:32px;y:254px;height:24px;text:"剧集与记录";width:320px;color:Look.accent;font-weight:700;font-size:16px;}
+            Label{x:32px;y:254px;height:24px;text:"剧集与记录";width:155px;color:Look.accent;font-weight:700;font-size:16px;}
+            CheckBox{x:217px;y:249px;height:33px;text:"默认开启弹幕";checked<=>root.danmu-default;}
             CheckBox{x:444px;y:249px;height:33px;text:"关闭主窗口时最小化到托盘";checked<=>root.close-to-tray;}
             CheckBox{x:32px;y:290px;height:35px;text:"自动播放下一集";checked<=>root.auto-next;}
             CheckBox{x:217px;y:290px;height:35px;text:"播到 70% 预缓存下一集";checked<=>root.preload-next;}

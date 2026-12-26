@@ -524,6 +524,7 @@ mp.add_periodic_timer(2,remember_frame)
 -- backwards and changing speed never depend on previously rendered frames.
 local dm={size=26,area=50,lanes=6,opacity=85}
 local function dm_reset()
+    dm.sources,dm.selected={}, ""
     dm.enabled,dm.busy,dm.custom,dm.origin=false,false,false,""
     dm.offset,dm.note,dm.choices,dm.lines,dm.plan=0,"",{},{},nil
 end
@@ -536,9 +537,16 @@ local function dm_load(i)
     offset=0
     mp.commandv("script-message","lp-danmu",tostring(i))
 end
+mp.register_script_message("lp-danmu-loading",function()
+    dm.enabled,dm.busy=true,true
+end)
 mp.register_script_message("lp-danmu-data",function(s)
     local v=utils.parse_json(s) or {}
     dm.busy,dm.note,dm.choices=false,v.Note or "",v.Choices or {}
+    dm.sources,dm.selected={},v.Selected or ""
+    for _,s in ipairs(v.Sources or {}) do
+        if s.Enabled then table.insert(dm.sources,s) end
+    end
     if v.Enabled~=nil then dm.enabled=v.Enabled end
     if v.Custom~=nil and (dm.enabled or v.Custom) then dm.custom=v.Custom end
     if v.Lines or not dm.enabled then dm.lines,dm.plan,dm.origin=v.Lines or {},nil,v.Origin or "" end
@@ -602,12 +610,18 @@ local function dm_menu(add)
         add(clean(source..dm.note,20))
     end
     if not dm.enabled then
-        add(dm.custom and "开启后向自定义来源发送片名和季集号" or "优先本服，缺失时自动匹配哔哩哔哩")
+        add(dm.custom and "开启后向自定义来源发送片名和季集号" or "优先本服，缺失时匹配已启用的来源")
         return
     end
     add("重新匹配",false,function() dm_load(1) end)
-    add(dm.custom and "搜索自定义服务" or "在内置片库中重新选集",false,function() dm_load(2) end)
+    add("按当前片名搜索",false,function() dm_load(2) end)
     add("仅尝试本服弹幕",false,function() dm_load(3) end)
+    if #dm.sources>0 then
+        add("全部来源 · 并发匹配",dm.selected=="",function() dm_load(100000) end)
+        for i,s in ipairs(dm.sources) do
+            add("仅用 "..clean(s.Name,16),s.ID==dm.selected,function() dm_load(100000+i) end)
+        end
+    end
     for i,row in ipairs(dm.choices) do
         add(clean(row.Label,20),false,function() dm_load(i+4) end)
     end

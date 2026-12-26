@@ -1,5 +1,5 @@
 use super::*;
-use crate::{EdgeRow, NetworkUI, ProxyLabel};
+use crate::{DanmuSource, EdgeRow, NetworkUI, ProxyLabel};
 
 #[derive(Default)]
 struct Editor {
@@ -118,12 +118,36 @@ fn show_source(n: &NetworkUI, index: i32) {
             .is_some_and(|s| s["Remote"] == true)
     }));
 }
+fn reset_danmu(n: &NetworkUI) {
+    n.set_dm_edit(-1);
+    n.set_dm_remove(-1);
+    n.set_dm_name("".into());
+    n.set_danmu("".into());
+}
+
+fn populate_danmu(n: &NetworkUI, data: &Value) {
+    let sources = data["DanmuSources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| DanmuSource {
+            id: text(s, "ID").into(),
+            name: text(s, "Name").into(),
+            enabled: s["Enabled"] == true,
+            preferred: s["Preferred"] == true,
+            custom: s["Custom"] == true,
+        })
+        .collect::<Vec<_>>();
+    n.set_dm_entries(Rc::new(VecModel::from(sources)).into());
+    reset_danmu(n);
+}
+
 fn populate(n: &NetworkUI, data: &Value, first: bool) {
     n.set_server(text(data, "Server").into());
     n.set_origin(text(data, "Origin").into());
     n.set_last_url(text(data, "Last").into());
     n.set_tmdb_enabled(data["TMDBEnabled"] == true);
-    n.set_danmu_enabled(data["DanmuEnabled"] == true);
+    populate_danmu(n, data);
     if first {
         let r = &data["Rules"];
         n.set_page_id(text(r, "Page").into());
@@ -248,7 +272,7 @@ fn follow_edges(ui: &WindowUI, ticket: usize) {
 fn finish(ui: &WindowUI) {
     let n = ui.global::<NetworkUI>();
     n.set_tmdb("".into());
-    n.set_danmu("".into());
+    reset_danmu(&n);
     n.set_link("".into());
     n.set_test_file("".into());
     n.set_alias("".into());
@@ -338,6 +362,7 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             kind = "get";
         }
         "tab" => {
+            reset_danmu(&n);
             n.set_tab(if index >= 3 { index + 1 } else { index });
             n.set_confirm(false);
             if index == 2 {
@@ -467,7 +492,30 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             video = n.get_video_mode();
             reset_edges(&n);
         }
-        "apply" | "get" | "probe" | "tmdb" | "tmdb-clear" | "danmu" | "danmu-clear" => {}
+        "dm-back" => {
+            reset_danmu(&n);
+            return;
+        }
+        "dm-change" | "danmu-toggle" | "danmu-remove" | "danmu-first" | "danmu-edit"
+        | "danmu-test" => {
+            let Some(row) = n.get_dm_entries().row_data(index as usize) else {
+                return;
+            };
+            if action == "dm-change" {
+                reset_danmu(&n);
+                n.set_dm_edit(index);
+                n.set_dm_name(row.name);
+                return;
+            }
+            if action == "danmu-remove" && n.get_dm_remove() != index {
+                n.set_dm_remove(index);
+                notice(&n, "再次点击移除会删除此来源和已保存的地址。", true);
+                return;
+            }
+            n.set_dm_remove(-1);
+            id = row.id.to_string();
+        }
+        "apply" | "get" | "probe" | "tmdb" | "tmdb-clear" | "danmu-add" | "danmu-defaults" => {}
         _ => return,
     }
     let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -492,8 +540,9 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
     if action == "tmdb" {
         q["password"] = json!(n.get_tmdb().trim());
     }
-    if action == "danmu" {
+    if matches!(action, "danmu-add" | "danmu-edit") {
         q["password"] = json!(n.get_danmu().trim());
+        q["text"] = json!(n.get_dm_name().trim());
     }
     if action == "import" {
         q["password"] = json!(n.get_link().as_str());
@@ -567,10 +616,7 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
                     filter(&n);
                     n.set_tab(3);
                 }
-                "danmu" | "danmu-clear" => {
-                    n.set_danmu("".into());
-                    n.set_danmu_enabled(data["DanmuEnabled"] == true);
-                }
+                k if k.starts_with("danmu-") => populate_danmu(&n, &data),
                 "tmdb" | "tmdb-clear" => {
                     n.set_tmdb("".into());
                     n.set_tmdb_enabled(data["TMDBEnabled"] == true);

@@ -388,7 +388,7 @@ func (c *client) query(q command, types string) (*itemPage, error) {
 func (c *client) metadata(id string) (item, error) {
 	raw, err := c.pages.get(pageKey{kind: "metadata", id: id}, func() (any, error) {
 		var it item
-		err := c.call(c.ctx, c.path()+"/Items/"+url.PathEscape(id)+"?Fields=MediaSources,MediaStreams,Overview,UserData,Genres,People,OriginalTitle,Chapters,ProviderIds,Status", nil, &it)
+		err := c.call(c.ctx, c.path()+"/Items/"+url.PathEscape(id)+"?Fields=MediaSources,MediaStreams,Overview,UserData,Genres,People,OriginalTitle,Chapters,ProviderIds,Status,SeriesId,SeriesName,ParentIndexNumber,IndexNumber,ProductionYear,RunTimeTicks", nil, &it)
 		for i := range it.MediaSources {
 			it.MediaSources[i].DirectStreamUrl = ""
 			src := &it.MediaSources[i]

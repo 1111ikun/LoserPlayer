@@ -42,6 +42,40 @@ func TestLargestTarget(t *testing.T) {
 	}
 }
 
+func TestDanmuDefaultUpgradeAndSave(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
+	v, err := readSettings()
+	if err != nil || !v.DanmuDefault {
+		t.Fatal("new installs should show danmaku", err)
+	}
+	path, err := settingsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(`{"Revision":7,"Jump":17,"AutoNext":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err = readSettings()
+	if err != nil || !v.DanmuDefault || v.Jump != 17 || !v.AutoNext {
+		t.Fatal("migration changed existing settings", v, err)
+	}
+	v.Directory = filepath.Join(home, "cache")
+	for _, enabled := range []bool{false, true} {
+		v.DanmuDefault = enabled
+		if _, err = saveSettings(v); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readSettings(); err != nil || got != v {
+			t.Fatal(got, err)
+		}
+	}
+}
+
 func TestSettingsAndCacheFiles(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", home)

@@ -32,6 +32,7 @@ fn values(ui: &WindowUI) -> Result<Value, String> {
         "AutoNext":ui.get_auto_next(),
         "PreloadNext":ui.get_preload_next(),
         "InstantResume":ui.get_instant_resume(),
+        "DanmuDefault":ui.get_danmu_default(),
         "AutoIntro":ui.get_auto_intro(), "AutoCredits":ui.get_auto_credits(),
         "SleepMinutes":number(ui.get_sleep_minutes())?, "EpisodeLimit":number(ui.get_episode_limit())?,
         "QuotaGiB":number(ui.get_quota_gib())?, "Keys":ui.get_key_list().trim(),
@@ -67,6 +68,7 @@ fn populate(ui: &WindowUI, v: &Value) {
     ui.set_auto_next(v["AutoNext"] == true);
     ui.set_preload_next(v["PreloadNext"] == true);
     ui.set_instant_resume(v["InstantResume"] == true);
+    ui.set_danmu_default(v["DanmuDefault"] != false);
     ui.set_auto_intro(v["AutoIntro"] == true);
     ui.set_auto_credits(v["AutoCredits"] == true);
     ui.set_sleep_minutes(num(v, "SleepMinutes").to_string().into());

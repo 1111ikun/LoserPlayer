@@ -759,7 +759,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen(layer:View) {
         BackHandler(menu.isNotBlank()){menu="";controls()}
-        val danmu=rememberDanmu(detail.s("Id"),ready)
+        val danmu=rememberDanmu(detail.s("Id"),ready,media.optBoolean("DanmuDefault",true))
         var sliding by remember{mutableStateOf<Float?>(null)}
         val initial=remember{FocusRequester()}
         val inputs=androidx.compose.ui.platform.LocalInputModeManager.current

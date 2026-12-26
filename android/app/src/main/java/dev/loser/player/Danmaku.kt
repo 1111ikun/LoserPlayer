@@ -53,6 +53,8 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
     var enabled by mutableStateOf(false)
     var busy by mutableStateOf(false)
     var custom by mutableStateOf(false)
+    var sources by mutableStateOf(emptyList<Json>())
+    var selected by mutableStateOf("")
     var note by mutableStateOf("")
     var origin by mutableStateOf("")
     var lines by mutableStateOf(emptyList<DanmuLine>())
@@ -96,7 +98,7 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
         if(kind=="off"){lines=emptyList();choices=emptyList();enabled=false;note="";origin=""}
         else if(kind!="auto" && kind!="file")enabled=true
         busy=true
-        val search=if(kind=="search")query.trim() else ""
+        val search=if(kind=="search" || kind=="link")query.trim() else ""
         request=scope.launch{
             try{
                 val (data,comments)=withContext(Dispatchers.Default){
@@ -107,7 +109,9 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
                 ensureActive()
                 if(owner!=Api.login)return@launch
                 enabled=data.b("Enabled")
-                if(kind!="off")custom=data.b("Custom")
+                custom=data.b("Custom")
+                sources=data.list("Sources").filter{it.b("Enabled")}
+                selected=data.s("Selected")
                 note=data.s("Note")
                 if(comments.isNotEmpty() || lines.isEmpty())origin=data.s("Origin")
                 choices=data.list("Choices")
@@ -119,12 +123,26 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
     }
 }
 
-@Composable internal fun rememberDanmu(id:String,ready:Boolean):DanmuState{
+internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
+    started->"auto"
+    defaultOn->"enable"
+    else->"off"
+}
+
+@Composable internal fun rememberDanmu(id:String,ready:Boolean,defaultOn:Boolean):DanmuState{
     val prefs=LocalContext.current.preferences
     val dm=remember(id,Api.login){DanmuState(prefs,Api.login,id)}
-    val scope=rememberCoroutineScope()
+    // The Activity survives episode and source changes. Apply the saved
+    // default once, then respect the viewer's temporary choice during playback.
+    var started by remember(Api.login){mutableStateOf(false)}
+    var entered by remember(dm){mutableStateOf(false)}
+    val scope=key(dm){rememberCoroutineScope()}
     LaunchedEffect(dm,ready){
-        if(ready && dm.id.isNotBlank() && !dm.busy && !dm.enabled)dm.load(scope,"auto")
+        if(ready && dm.id.isNotBlank() && !entered){
+            entered=true
+            if(!dm.busy && !dm.enabled)dm.load(scope,firstDanmuAction(started,defaultOn))
+            started=true
+        }
     }
     return dm
 }
@@ -215,7 +233,10 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
     fun importFile(){
         runCatching{picker.launch(arrayOf("*/*"))}.onFailure{dm.note="设备没有可用的文件选择器"}
     }
-    LaunchedEffect(dm.choices){if(dm.choices.isNotEmpty())tab=1;list.scrollToItem(0)}
+    LaunchedEffect(dm.choices,dm.note){
+        if(dm.choices.isNotEmpty() || (dm.enabled && dm.lines.isEmpty() && dm.note.isNotBlank()))tab=1
+        list.scrollToItem(0)
+    }
     LaunchedEffect(tab){list.scrollToItem(0)}
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         Row(Modifier.fillMaxWidth().action(color=if(dm.enabled)Color(0xff25331d)else Panel){
@@ -227,14 +248,14 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
                     !dm.enabled->"开启弹幕"
                     dm.busy->"正在匹配…"
                     dm.lines.isNotEmpty()->dm.origin.ifBlank{"已开启"}+"  ·  "+dm.lines.size+" 条"
-                    dm.choices.isNotEmpty()->"选择对应的剧集"
+                    dm.choices.isNotEmpty()->if(dm.choices.first().s("ID").startsWith("cid:"))"选择分集" else "选择对应的作品"
                     else->"弹幕已开启"
                 }
                 Text(status,color=if(dm.enabled)Lime else TextInk,fontSize=15.sp,fontWeight=FontWeight.Bold,maxLines=1)
                 val sub=when{
                     dm.busy && dm.enabled->"匹配期间可以继续播放"
                     !dm.enabled && dm.custom->"按片名与集数查询自定义服务"
-                    !dm.enabled->"优先本服，缺失时匹配哔哩哔哩"
+                    !dm.enabled->"优先本服，缺失时并发匹配已启用的来源"
                     dm.lines.isNotEmpty() && dm.choices.isEmpty()->if(dm.origin=="本地文件")"仅当前视频有效" else "跟随播放进度 · 切集自动匹配"
                     else->dm.note
                 }
@@ -274,6 +295,14 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
                         }}
                     }
                     1->{
+                        if(dm.sources.isNotEmpty())item{Strip{
+                            Pill("全部来源",dm.selected.isEmpty()){if(!dm.busy)dm.load(scope,"pick")}
+                            dm.sources.forEach{src->
+                                Pill(src.s("Name"),src.s("ID")==dm.selected,Modifier.widthIn(max=188.dp)){
+                                    if(!dm.busy)dm.load(scope,"pick",src.s("ID"))
+                                }
+                            }
+                        }}
                         if(dm.choices.isNotEmpty()){
                             item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                 Text("匹配结果  "+dm.choices.size,Modifier.weight(1f),color=Lime,fontSize=14.sp)
@@ -287,14 +316,22 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
                         }else{
                             if(dm.note.isNotBlank() && dm.lines.isNotEmpty())item{Hint(dm.note)}
                             item{Strip{
-                                Pill("重新匹配",true){if(!dm.busy)dm.load(scope,"enable")}
+                                Pill("重新匹配",true){if(!dm.busy)dm.load(scope,"pick",dm.selected)}
                                 Pill("尝试本服"){if(!dm.busy)dm.load(scope,"local")}
                                 Pill("导入文件"){if(!dm.busy)importFile()}
                             }}
-                            item{Field("片名，留空使用当前片名",dm.query){dm.query=it.take(90)}}
-                            item{Pill(if(dm.custom)"搜索自定义服务" else "搜索内置片库",true,Modifier.fillMaxWidth()){
-                                if(!dm.busy)dm.load(scope,"search")
+                            item{Field("片名、公开分集链接或 B 站编号",dm.query){dm.query=it.take(512)}}
+                            val link=dm.query.contains("://") && !dm.query.contains("bilibili.com/",ignoreCase=true)
+                            if(link)item{Hint("仅向 danmu.zxz.ee 发送去掉参数的公开分集链接，支持爱奇艺、腾讯视频、优酷、芒果 TV。")}
+                            item{Pill(when{
+                                link->"从公共弹幕库获取"
+                                dm.query.isBlank()->"用当前片名搜索"
+                                dm.selected.isEmpty()->"搜索全部来源"
+                                else->"搜索所选来源"
+                            },true,Modifier.fillMaxWidth()){
+                                if(!dm.busy)dm.load(scope,if(link)"link" else "search")
                             }}
+                            item{Hint("「我的 → 弹幕源」可添加或停用来源。支持 B 站 ss、md、ep 编号和公开分集链接。")}
                         }
                     }
                     2->{

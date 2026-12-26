@@ -22,6 +22,7 @@ type settings struct {
 	CacheMiB                              int64  `json:",omitempty"`
 	AutoNext, AutoIntro, AutoCredits      bool
 	PreloadNext, InstantResume            bool
+	DanmuDefault                          bool
 	SleepMinutes, EpisodeLimit, QuotaGiB  int
 	Keys                                  string
 	Revision                              int
@@ -34,7 +35,7 @@ var platformCache string
 var defaultCacheGiB = 20
 
 func defaults() settings {
-	return settings{Revision: 7, InstantResume: true, Percent: 20, Speed: 1, Jump: 10, CacheGiB: defaultCacheGiB, HistoryDays: 30, Intro: 30}
+	return settings{Revision: 7, InstantResume: true, DanmuDefault: true, Percent: 20, Speed: 1, Jump: 10, CacheGiB: defaultCacheGiB, HistoryDays: 30, Intro: 30}
 }
 
 func (v *settings) validate() error {

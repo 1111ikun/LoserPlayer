@@ -5,6 +5,8 @@ use crate::{Chapter, Feature, LibraryUI, Variant};
 pub(super) struct Library {
     tracking: Value,
     air: Value,
+    posters: Value,
+    poster_req: usize,
     track_req: usize,
     #[cfg(windows)]
     receipt: String,
@@ -288,10 +290,11 @@ fn render_tracking(ui: &WindowUI) {
     let lib = ui.global::<LibraryUI>();
     let filter = lib.get_filter();
     let no_resume = ui.get_no_resume();
-    let (v, gen, resume) = state(|s| {
+    let (v, gen, posters, resume) = state(|s| {
         (
             s.library.tracking.clone(),
             s.library.track_art.clone(),
+            s.library.posters.clone(),
             s.continuing
                 .iter()
                 .filter(|_| !no_resume)
@@ -318,7 +321,7 @@ fn render_tracking(ui: &WindowUI) {
     let mut indices = Vec::new();
     let following = lib.get_page() == "following";
     for (index, d) in all.iter().enumerate() {
-        let f = tracked(d);
+        let mut f = tracked(d);
         if f.count > 0 {
             let mut msg = f.clone();
             msg.caption = format!(
@@ -333,6 +336,9 @@ fn render_tracking(ui: &WindowUI) {
         let show = accepted(d, filter);
         let continue_on_home = home.len() < 10 && show_on_home(d, &resume);
         if show && following {
+            if d["Ended"] != true {
+                set_broadcast(&mut f, &posters, false);
+            }
             indices.push(index);
             shows.push(f.clone())
         }
@@ -348,6 +354,9 @@ fn render_tracking(ui: &WindowUI) {
     protection(ui, &episode(ui));
     if let Some(d) = hero {
         let mut h = tracked(d);
+        if following && d["Ended"] != true {
+            set_broadcast(&mut h, &posters, true);
+        }
         let next = &d["Next"];
         let watched = num(d, "SeasonWatched");
         let season = num(d, "Season");
@@ -453,6 +462,65 @@ fn render_tracking(ui: &WindowUI) {
 pub(super) fn sync(ui: &WindowUI, refresh: bool) {
     track(ui, if refresh { "auto" } else { "list" }, "", 0)
 }
+
+fn set_broadcast(f: &mut Feature, dates: &Value, expanded: bool) {
+    let date = &dates[f.key.as_str()];
+    let label = text(date, "Label");
+    f.broadcast = if expanded && !label.is_empty() {
+        join(vec![text(date, "Episode"), label]).into()
+    } else {
+        label.into()
+    };
+    f.air_today = date["Today"] == true;
+}
+
+// Update in place so a slow schedule response doesn't recreate the artwork
+// model, move the scroll position or steal focus from a selected show.
+fn apply_broadcasts(ui: &WindowUI, dates: Value) {
+    let l = ui.global::<LibraryUI>();
+    if l.get_page() != "following" {
+        return;
+    }
+    let list = l.get_shows();
+    for i in 0..list.row_count() {
+        if let Some(mut row) = list.row_data(i) {
+            set_broadcast(&mut row, &dates, false);
+            list.set_row_data(i, row);
+        }
+    }
+    let mut hero = l.get_hero();
+    if !hero.key.is_empty() {
+        set_broadcast(&mut hero, &dates, true);
+        l.set_hero(hero);
+    }
+    state(|s| s.library.posters = dates);
+}
+
+fn load_broadcasts(ui: &WindowUI, refresh: bool) {
+    let l = ui.global::<LibraryUI>();
+    if l.get_page() != "following" || l.get_total() == 0 {
+        return;
+    }
+    let (owner, revision) = state(|s| {
+        s.library.poster_req += 1;
+        (s.login, s.library.poster_req)
+    });
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        for kind in ["cached", "auto"] {
+            let Ok(dates) = net::request(json!({
+                "op":"air-posters","LoginID":owner,"Kind":kind,"Refresh":refresh
+            })) else {
+                continue;
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if state(|s| s.login == owner && s.library.poster_req == revision) {
+                    apply_broadcasts(&ui, dates);
+                }
+            });
+        }
+    });
+}
 #[cfg(windows)]
 pub(super) fn scheduled(ui: &WindowUI) {
     let l = ui.global::<LibraryUI>();
@@ -525,6 +593,13 @@ fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
                     if changed {
                         state(|s| s.library.tracking = v);
                         render_tracking(&ui);
+                    }
+                    if auto
+                        || op == "refresh"
+                        || (changed
+                            && matches!(op.as_str(), "list" | "scheduled" | "add" | "remove"))
+                    {
+                        load_broadcasts(&ui, op == "refresh");
                     }
                     if op == "through" {
                         l.set_modal("".into());
@@ -627,6 +702,7 @@ fn calendar(ui: &WindowUI, refresh: bool) {
             let result = net::request(
                 json!({"op":"calendar","LoginID":owner,"ID":show,"Kind":kind,"Refresh":refresh}),
             );
+            let all_shows = show.is_empty();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 if state(|s| s.login != owner) {
                     return;
@@ -638,6 +714,9 @@ fn calendar(ui: &WindowUI, refresh: bool) {
                         calendar_rows(&ui, &v);
                         if kind == "auto" {
                             lib.set_calendar_notice(text(&v, "Notice").into());
+                            if all_shows {
+                                apply_broadcasts(&ui, v["Posters"].clone());
+                            }
                         }
                         state(|s| s.library.air = v);
                     }

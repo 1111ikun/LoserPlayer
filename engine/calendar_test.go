@@ -15,6 +15,55 @@ func calendarResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
+func TestAirPosterAcrossBreaksAndSeasonBoundaries(t *testing.T) {
+	now := time.Date(2026, 12, 31, 19, 30, 0, 0, time.FixedZone("local", 8*3600))
+	show := &followed{Show: item{Id: "a"}, Episodes: []episodeState{{ID: "1", Season: 1, Number: 1}}}
+	v := airView{}
+	for i, ep := range []airEpisode{
+		{1, 1, "2026-12-31", "21:00", "本服"},
+		{1, 2, "2026-12-31", "19:30", "平台"},
+		{2, 1, "2027-02-10", "", "Bangumi"},
+		{2, 2, "2027-02-17", "", "Bangumi"},
+		{1, 7, "2026-12-31", "21:30", "平台"},
+	} {
+		if i == 4 {
+			show.Show.Id = "b"
+		}
+		v.Items = append(v.Items, ep.entry(show, now))
+	}
+	v.Items = append(v.Items, airEntry{ShowID: "c", Date: "2026-10-10"}, airEntry{ShowID: "d", Status: "暂无排期"})
+	v.makePosters(now)
+	if len(v.Posters) != 2 || v.Posters["a"] != (airBadge{"2027/02/10播出", "S02E01", false}) || v.Posters["b"] != (airBadge{"今天 21:30", "S01E07", true}) {
+		t.Fatal(v.Posters)
+	}
+	v.makePosters(now.AddDate(0, 2, 0))
+	if len(v.Posters) != 0 {
+		t.Fatal("old labels survived a refresh")
+	}
+}
+
+func TestFollowingKeepsCaughtUpTitlesAndResumesWhenNewEpisodesArrive(t *testing.T) {
+	c := discoveryClient(t, "https://library.invalid")
+	show := &followed{Show: item{Id: "a", Type: "Series"}, Read: true}
+	f := followFile{Shows: map[string]*followed{"a": show}}
+	now := time.Now().UnixMilli()
+	watched := episodeState{ID: "one", Season: 1, Number: 1, Played: true}
+	show.merge([]episodeState{watched}, now)
+	for _, status := range []string{"Continuing", "Ended"} {
+		show.Show.Status = status
+		v := c.followList(f)
+		if len(v.Items) != 1 || !v.Items[0].Caught || v.Items[0].Ended != (status == "Ended") || v.Unread != 0 {
+			t.Fatal(v)
+		}
+	}
+	show.Show.Status = "Continuing"
+	show.merge([]episodeState{watched, {ID: "two", Season: 2, Number: 1}}, now+1000)
+	v := c.followList(f)
+	if len(v.Items) != 1 || v.Items[0].Caught || v.Items[0].New != 1 || v.Items[0].Next.Id != "two" || v.Unread != 1 {
+		t.Fatal(v)
+	}
+}
+
 func TestAirCalendarDoesNotChangeFollowingOrNotifications(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c := discoveryClient(t, "https://library.invalid")

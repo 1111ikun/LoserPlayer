@@ -133,16 +133,30 @@ assert(chosen[2]=="lp-episode" and chosen[3]=="2")
 print("PASS: reverse episode display, selection and chronological Next")
 
 start({},true,2)
+msg["lp-danmu-loading"]()
+at(120);click(604,42);at(120);check("正在读取…",true);check("关闭弹幕",true)
+msg["lp-danmu-data"]({Enabled=false,Custom=false})
+at(120);check("开启弹幕",true);check("正在读取…",false);click(604,42)
 at(120);click(604,42);at(120);check("开启弹幕",true)
 click(684,378)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="1")
 msg["lp-danmu-data"]({Enabled=true,Custom=false,Choices={{ID="cid:99999",Label="第 3 集"}},Note="请选择"})
 at(120);check("第 3 集",true)
-check("在内置片库中重新选集",true)
+check("按当前片名搜索",true)
 click(706,340)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="5")
+local providers={{ID="bili",Name="哔哩哔哩",Enabled=true},{ID="off",Name="未启用",Enabled=false},{ID="iqiyi",Name="爱奇艺",Enabled=true}}
+msg["lp-danmu-data"]({Enabled=true,Note="请选择",Sources=providers})
+at(120);check("全部来源",true);check("仅用 哔哩哔哩",true);check("仅用 爱奇艺",true);check("仅用 未启用",false)
+click(706,416)
+chosen=commands[#commands]
+assert(chosen[2]=="lp-danmu" and chosen[3]=="100002")
+msg["lp-danmu-data"]({Enabled=true,Note="请选择",Sources=providers,Selected="iqiyi"})
+at(120);click(706,340)
+chosen=commands[#commands]
+assert(chosen[2]=="lp-danmu" and chosen[3]=="100000")
 msg["lp-danmu-data"]({Enabled=true,Origin="本服",Note="已加载 2 条弹幕",Lines={
     {At=120000,Mode=5,Text="同步测试{\\pos(0,0)}",Color=16711680},
     {At=130000,Mode=1,Text="滚动测试",Color=16777215}}})

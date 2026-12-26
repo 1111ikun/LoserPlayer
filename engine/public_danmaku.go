@@ -15,97 +15,16 @@ import (
 )
 
 type publicEpisode struct {
-	CID    int64
-	Number int
+	CID      int64
+	Number   int
+	Duration int64
+	Title    string
 }
 type publicSeason struct {
 	ID      string
 	Label   string
 	Items   []publicEpisode
 	Expires time.Time
-}
-
-func (c *client) publicChoices(ctx context.Context, it item, query string, manual bool) ([]danmuChoice, bool) {
-	movie := it.Type == "Movie"
-	name, original, year := it.Name, it.OriginalTitle, it.ProductionYear
-	season := it.ParentIndexNumber
-	md := int64(0)
-	idx := seriesIndex()
-	if movie {
-		md = idx.Media["movie"+it.ProviderIds["Tmdb"]]
-	} else if it.Type == "Episode" {
-		name, original, year = it.SeriesName, "", 0
-		if shareID(it.SeriesId) {
-			if show, e := pickerAnchor(ctx, c, it.SeriesId); e == nil && show.Type == "Series" {
-				if name == "" {
-					name = show.Name
-				}
-				original, year = show.OriginalTitle, show.ProductionYear
-				if season == 1 {
-					md = idx.Media["tv"+show.ProviderIds["Tmdb"]]
-				}
-			}
-		}
-	} else {
-		return nil, false
-	}
-	if manual && strings.TrimSpace(query) != "" {
-		name, original, year, md = strings.TrimSpace(query), "", 0, 0
-	}
-	if md > 0 && !manual {
-		return []danmuChoice{{"md:" + strconv.FormatInt(md, 10), name}}, true
-	}
-	key := titleKey(name)
-	if key == "" && original == "" {
-		return nil, false
-	}
-	var choices []danmuChoice
-	var exact []danmuChoice
-	seen := map[string]bool{}
-	add := func(id, label string, ok bool) {
-		if seen[id] || len(choices) > 79 {
-			return
-		}
-		seen[id] = true
-		choice := danmuChoice{id, shortDanmu(label, 70)}
-		if ok {
-			exact = append(exact, choice)
-		}
-		choices = append(choices, choice)
-	}
-	matches := func(t string) bool { return titleMatches(t, name, season) || titleMatches(t, original, season) }
-	partial := func(t string) bool { return manual && key != "" && strings.Contains(titleKey(t), key) }
-	for _, s := range idx.Shows {
-		if s.Movie != movie || len(s.Title) == 0 {
-			continue
-		}
-		same := slices.ContainsFunc(s.Title, matches)
-		if !same && !slices.ContainsFunc(s.Title, partial) {
-			continue
-		}
-		label := s.Title[0]
-		if s.Year > 0 {
-			label += fmt.Sprintf(" · %d", s.Year)
-		}
-		add("md:"+strconv.FormatInt(s.ID, 10), label, same && (year == 0 || s.Year == year || season > 1))
-	}
-	// For ongoing series, the public program guide also covers domestic titles
-	// missing from bangumi-data. Download the guide without sending a search term.
-	if !movie && (len(exact) == 0 || manual) {
-		for _, w := range c.weekly(ctx, false) {
-			if w.SeasonID == 0 {
-				continue
-			}
-			same := matches(w.Title)
-			if same || partial(w.Title) {
-				add("ss:"+strconv.FormatInt(w.SeasonID, 10), w.Title, same)
-			}
-		}
-	}
-	if len(exact) == 1 && !manual {
-		return exact, true
-	}
-	return choices, false
 }
 
 func (c *client) publicSeason(ctx context.Context, key string) (publicSeason, error) {
@@ -118,7 +37,7 @@ func (c *client) publicSeason(ctx context.Context, key string) (publicSeason, er
 	}
 	prefix, raw, _ := strings.Cut(key, ":")
 	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 || (prefix != "md" && prefix != "ss") {
+	if err != nil || id <= 0 || (prefix != "md" && prefix != "ss" && prefix != "ep") {
 		return publicSeason{}, errPublicData
 	}
 	ss := id
@@ -138,7 +57,11 @@ func (c *client) publicSeason(ctx context.Context, key string) (publicSeason, er
 		}
 		ss = review.Result.Media.Season
 	}
-	b, err := c.publicGet(ctx, fmt.Sprintf(biliAPI+"/pgc/view/web/season?season_id=%d", ss), 6*mib)
+	q := fmt.Sprintf("season_id=%d", ss)
+	if prefix == "ep" {
+		q = fmt.Sprintf("ep_id=%d", id)
+	}
+	b, err := c.publicGet(ctx, biliAPI+"/pgc/view/web/season?"+q, 6*mib)
 	var page struct {
 		Code   int
 		Result struct {
@@ -147,35 +70,40 @@ func (c *client) publicSeason(ctx context.Context, key string) (publicSeason, er
 			Title    string
 			Type     int
 			Episodes []struct {
-				Title   string
-				CID     int64
-				Section int `json:"section_type"`
-				Rights  struct {
+				ID       int64
+				Duration int64
+				Title    string
+				CID      int64
+				Section  int `json:"section_type"`
+				Rights   struct {
 					Allow *int `json:"allow_dm"`
 					Area  int  `json:"area_limit"`
 				}
 			}
 		}
 	}
-	if err != nil || json.Unmarshal(b, &page) != nil || page.Code != 0 || page.Result.ID != ss ||
+	if err != nil || json.Unmarshal(b, &page) != nil || page.Code != 0 || page.Result.ID <= 0 ||
+		prefix != "ep" && page.Result.ID != ss ||
 		prefix == "md" && page.Result.Media != id {
 		return publicSeason{}, errPublicData
 	}
 	result := publicSeason{ID: key, Label: shortDanmu(page.Result.Title, 36), Expires: time.Now().Add(time.Hour)}
 	for _, ep := range page.Result.Episodes {
-		if ep.CID <= 0 || ep.Section != 0 || ep.Rights.Area != 0 || (ep.Rights.Allow != nil && *ep.Rights.Allow == 0) {
+		if ep.CID <= 0 || ep.Section != 0 || ep.Rights.Area != 0 || (ep.Rights.Allow != nil && *ep.Rights.Allow == 0) || prefix == "ep" && ep.ID != id {
 			continue
 		}
 		n := regularNumber(ep.Title)
 		if page.Result.Type == 2 && len(page.Result.Episodes) == 1 {
 			n = 1
 		}
-		if n > 0 {
-			result.Items = append(result.Items, publicEpisode{ep.CID, n})
+		// Split editions and dated variety episodes need an explicit choice.
+		// Never turn their position in the list into an episode number.
+		if n > 0 || prefix == "ep" || (page.Result.Type == 7 && ep.Title != "") {
+			result.Items = append(result.Items, publicEpisode{CID: ep.CID, Number: n, Duration: ep.Duration, Title: shortDanmu(ep.Title, 24)})
 		}
 	}
 	if len(result.Items) == 0 {
-		return publicSeason{}, errors.New("当前剧集没有可用的公开弹幕")
+		return publicSeason{}, errors.New("已找到作品，来源未提供可用的正片弹幕")
 	}
 	d.Lock()
 	if ctx.Err() == nil {
@@ -205,36 +133,56 @@ func publicXML(b []byte) ([]danmuLine, error) {
 	return parseDanmu(b)
 }
 
-func (c *client) builtInComments(ctx context.Context, q command, v *danmuView) error {
+func (c *client) builtInComments(ctx context.Context, q command, it item, v *danmuView) error {
 	key := q.Source
-	var it item
+	d := &c.danmu
 	if q.Kind != "select" {
-		var err error
-		it, err = pickerAnchor(ctx, c, q.ID)
-		if err != nil {
-			return errors.New("暂时无法读取影片信息")
-		}
-		options, matched := c.publicChoices(ctx, it, q.Text, q.Kind == "search")
-		if !matched {
-			v.Choices = options
-			if len(options) == 0 {
-				v.Note = "未找到对应的公开弹幕，可以换片名搜索或导入文件"
-			} else {
-				v.Note = "选择对应的作品，再核对集数"
+		key = ""
+		if q.Kind == "auto" {
+			d.Lock()
+			saved := d.manual
+			d.Unlock()
+			if saved.series == it.SeriesId && saved.season == it.ParentIndexNumber && !strings.HasPrefix(saved.source, "iq:") {
+				key = saved.source
 			}
-			return nil
 		}
-		key = options[0].ID
+		if key == "" {
+			options, matched := c.publicChoices(ctx, it, q.Text, q.Kind == "search")
+			if !matched {
+				v.Choices = options
+				switch {
+				case len(options) > 0:
+					v.Note = "选择对应的作品，再核对集数"
+				case q.Text == "" && it.Type == "Episode" && it.SeriesName == "" && !shareID(it.SeriesId):
+					v.Note = "媒体库缺少剧名，请按剧名搜索"
+				default:
+					c.week.Lock()
+					failed := c.week.platformFailed
+					c.week.Unlock()
+					if failed && !strings.EqualFold(it.Type, "Movie") {
+						v.Note = "本机未匹配，公开播出表暂时不可用"
+					} else {
+						v.Note = "内置目录未匹配，可换译名或导入弹幕"
+					}
+				}
+				return nil
+			}
+			key = options[0].ID
+		}
 	}
 	var cid int64
+	var binding publicBinding
 	if strings.HasPrefix(key, "cid:") {
 		id, err := strconv.ParseInt(strings.TrimPrefix(key, "cid:"), 10, 64)
-		d := &c.danmu
 		d.Lock()
 		season := d.season
 		d.Unlock()
-		if err != nil || id <= 0 || !slices.ContainsFunc(season.Items, func(ep publicEpisode) bool { return ep.CID == id }) {
+		n := slices.IndexFunc(season.Items, func(ep publicEpisode) bool { return ep.CID == id })
+		if err != nil || id <= 0 || n < 0 || !time.Now().Before(season.Expires) {
 			return errors.New("匹配结果已过期，请重新匹配")
+		}
+		if shareID(it.SeriesId) && it.ParentIndexNumber > 0 && it.IndexNumber > 0 && season.Items[n].Number == it.IndexNumber && !strings.HasPrefix(season.ID, "ep:") {
+			binding = publicBinding{it.SeriesId, season.ID, it.ParentIndexNumber}
 		}
 		cid = id
 	} else {
@@ -247,16 +195,37 @@ func (c *client) builtInComments(ctx context.Context, q command, v *danmuView) e
 			want = 1
 		}
 		matches := 0
+		durationMismatch := false
 		for _, ep := range show.Items {
-			if ep.Number == want {
+			if want > 0 && ep.Number == want {
 				cid = ep.CID
 				matches++
+				// A full-length film and a short edit can share a name and
+				// number. Never silently align two very different timelines.
+				if differentCut(it.RunTimeTicks, ep.Duration) {
+					durationMismatch = true
+				}
 			}
 		}
-		if q.Kind == "select" || matches != 1 || (it.Type == "Episode" && it.ParentIndexNumber < 1) {
-			v.Note = "请选择对应集数"
+		if q.Kind == "select" || matches != 1 || durationMismatch || (it.Type == "Episode" && it.ParentIndexNumber < 1) {
+			switch {
+			case q.Kind == "select":
+				v.Note = "请选择对应集数"
+			case durationMismatch:
+				v.Note = "片长差异较大，请核对版本和集数"
+			default:
+				v.Note = "已找到作品，集号未能唯一对应，请选集"
+			}
 			for _, ep := range show.Items {
-				v.Choices = append(v.Choices, danmuChoice{fmt.Sprintf("cid:%d", ep.CID), fmt.Sprintf("第 %d 集 · %s", ep.Number, show.Label)})
+				label := ep.Title
+				if ep.Number > 0 {
+					label = fmt.Sprintf("第 %d 集", ep.Number)
+				}
+				if ep.Duration > 0 {
+					seconds := ep.Duration / 1000
+					label += fmt.Sprintf(" · %02d:%02d", seconds/60, seconds%60)
+				}
+				v.Choices = append(v.Choices, danmuChoice{fmt.Sprintf("cid:%d", ep.CID), label + " · " + show.Label})
 			}
 			return nil
 		}
@@ -266,5 +235,12 @@ func (c *client) builtInComments(ctx context.Context, q command, v *danmuView) e
 		return err
 	}
 	v.Lines, err = publicXML(b)
+	if err == nil && len(v.Lines) > 0 && q.Kind == "select" {
+		d.Lock()
+		if ctx.Err() == nil {
+			d.manual = binding
+		}
+		d.Unlock()
+	}
 	return err
 }

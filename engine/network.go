@@ -21,11 +21,12 @@ const networkLimit = 12 * mib
 // Treat published snapshots as immutable. Never hold networkMu across I/O
 // to a subscription, edge or proxy server.
 type networkDB struct {
-	Danmu   map[string]string `json:",omitempty"`
-	TMDB    map[string]string `json:",omitempty"`
-	Version int
-	Servers map[string]routeRules
-	Sources []proxySource
+	DanmuSources map[string][]dmProvider `json:",omitempty"`
+	Danmu        map[string]string       `json:",omitempty"`
+	TMDB         map[string]string       `json:",omitempty"`
+	Version      int
+	Servers      map[string]routeRules
+	Sources      []proxySource
 }
 
 var networkMu sync.Mutex
@@ -102,6 +103,7 @@ func (db *networkDB) index(id string) int {
 }
 func (db *networkDB) clone() *networkDB {
 	next := &networkDB{Version: 1, TMDB: maps.Clone(db.TMDB), Danmu: maps.Clone(db.Danmu), Servers: make(map[string]routeRules, len(db.Servers)), Sources: slices.Clone(db.Sources)}
+	next.DanmuSources = maps.Clone(db.DanmuSources)
 	for k, v := range db.Servers {
 		next.Servers[k] = v
 	}
@@ -128,7 +130,8 @@ func (db *networkDB) view(u *url.URL, note, focus string) any {
 			last = *h
 		}
 	}
-	return map[string]any{"DanmuEnabled": db.Danmu[serverKey(u)] != "", "TMDBEnabled": db.TMDB[serverKey(u)] != "", "Server": u.String(), "Origin": origin(u), "Rules": db.Servers[serverKey(u)], "Sources": list, "Notice": note, "Focus": focus, "Last": last}
+	labels, custom := sourceLabels(db.dmProviders(serverKey(u)))
+	return map[string]any{"DanmuSources": labels, "DanmuEnabled": custom, "TMDBEnabled": db.TMDB[serverKey(u)] != "", "Server": u.String(), "Origin": origin(u), "Rules": db.Servers[serverKey(u)], "Sources": list, "Notice": note, "Focus": focus, "Last": last}
 }
 
 func prepareSource(ctx context.Context, q command, db *networkDB, r routeRules, usedIP *string) (proxySource, error) {
@@ -261,13 +264,20 @@ func networkCommand(q command) (any, error) {
 	var source proxySource
 	var note, focus, usedIP string
 	switch q.Kind {
-	case "danmu", "danmu-clear":
-		if q.Kind == "danmu" {
-			q.Password, err = danmuEndpoint(q.Password)
-			if err != nil {
-				return nil, err
+	case "danmu-test":
+		for _, s := range db.dmProviders(key) {
+			if s.ID == q.ID && s.Base != "" {
+				tester, e := newClient(u.String())
+				if e != nil {
+					return nil, e
+				}
+				defer tester.cancel()
+				defer tester.network.active.Load().close()
+				return db.probeDanmu(ctx, u, tester, s)
 			}
 		}
+		return nil, errors.New("请先保存自定义弹幕源")
+	case "danmu", "danmu-clear", "danmu-add", "danmu-edit", "danmu-toggle", "danmu-first", "danmu-defaults", "danmu-remove":
 	case "tmdb", "tmdb-clear":
 		q.Password = strings.TrimSpace(q.Password)
 		if q.Kind == "tmdb" && (len(q.Password) > 2048 || !tmdbCredential.MatchString(q.Password)) {
@@ -337,16 +347,10 @@ func networkCommand(q command) (any, error) {
 	}
 	next := db.clone()
 	switch q.Kind {
-	case "danmu", "danmu-clear":
-		if q.Kind == "danmu-clear" {
-			delete(next.Danmu, key)
-			note = "已移除自定义弹幕服务"
-		} else {
-			if next.Danmu == nil {
-				next.Danmu = map[string]string{}
-			}
-			next.Danmu[key] = q.Password
-			note = "已保存，在播放界面点「弹幕」开启"
+	case "danmu", "danmu-clear", "danmu-add", "danmu-edit", "danmu-toggle", "danmu-first", "danmu-defaults", "danmu-remove":
+		note, err = next.updateDanmu(key, q)
+		if err != nil {
+			return nil, err
 		}
 	case "tmdb", "tmdb-clear":
 		if q.Kind == "tmdb-clear" {
@@ -421,7 +425,7 @@ func networkCommand(q command) (any, error) {
 		}
 		return nil, err
 	}
-	if (q.Kind == "danmu" || q.Kind == "danmu-clear") && active != nil && serverKey(active.root) == key {
+	if strings.HasPrefix(q.Kind, "danmu") && active != nil && serverKey(active.root) == key {
 		active.danmu.reset()
 	}
 	if (q.Kind == "tmdb" || q.Kind == "tmdb-clear") && active != nil && serverKey(active.root) == key {

@@ -438,6 +438,7 @@ pub fn run(
     let (dm_tx, dm_rx) = channel();
     let mut dm_revision = 0u64;
     let mut dm_ids = Vec::<String>::new();
+    let mut dm_sources = Vec::<String>::new();
     let load_comments = |kind: &str, source: &str, revision: u64| {
         let tx = dm_tx.clone();
         let q = json!({"op":"danmaku","id":args["id"],"loginID":args["loginID"],"kind":kind,"source":source});
@@ -449,7 +450,14 @@ pub fn run(
                 .flatten()
                 .map(|row| row["ID"].as_str().unwrap_or_default().to_owned())
                 .collect();
-            let _ = tx.send((revision, ids, reply.to_string()));
+            let sources = reply["Sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["Enabled"] == true)
+                .map(|s| s["ID"].as_str().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>();
+            let _ = tx.send((revision, ids, sources, reply.to_string()));
         });
     };
     let mut notified = false;
@@ -485,9 +493,10 @@ pub fn run(
             ]);
         }
         preview.poll(p, &meta);
-        for (revision, ids, payload) in dm_rx.try_iter() {
+        for (revision, ids, sources, payload) in dm_rx.try_iter() {
             if revision == dm_revision {
                 dm_ids = ids;
+                dm_sources = sources;
                 let _ = p.command(&["script-message", "lp-danmu-data", &payload]);
             }
         }
@@ -561,6 +570,11 @@ pub fn run(
                     2 => ("search", ""),
                     3 => ("local", ""),
                     4 => ("file", ""),
+                    100_000 => ("pick", ""),
+                    100_001.. => match dm_sources.get(i - 100_001) {
+                        Some(id) => ("pick", id.as_str()),
+                        None => continue,
+                    },
                     _ => match dm_ids.get(i - 5) {
                         Some(id) => ("select", id.as_str()),
                         None => continue,
@@ -667,7 +681,15 @@ pub fn run(
         }
         if !headless && dm_revision == 0 && state_sent && sample.ready_ms.is_some() {
             dm_revision = 1;
-            load_comments("auto", "", dm_revision);
+            let kind = if tr(&args, "played") > 0 || args["switching"] == true {
+                "auto"
+            } else if meta["DanmuDefault"] == false {
+                "off"
+            } else {
+                let _ = p.command(&["script-message", "lp-danmu-loading"]);
+                "enable"
+            };
+            load_comments(kind, "", dm_revision);
         }
         if list_update && !headless {
             let labels: Vec<_> = episodes

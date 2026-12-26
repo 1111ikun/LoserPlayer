@@ -17,7 +17,10 @@
 
 - 内置作品索引取自 [bangumi-data 贡献者](https://github.com/bangumi-data/bangumi-data) 的 0.3.242 版数据（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）和 [Wikidata 贡献者](https://www.wikidata.org/wiki/Wikidata:Licensing) 的公开数据（CC0）。本项目提取并合并了译名、年份、类型与作品编号，去重后压缩。转换脚本为 `tools/public_index.py`。
 - 日历参考 LinPlayer 的 [Bangumi 放送表](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/sync/bangumi.go) 和 [哔哩哔哩时间表](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/sync/bilibili.go) 实现。部分剧集排期来自 [TVmaze](https://www.tvmaze.com/)，数据遵循 [CC BY-SA 许可](https://www.tvmaze.com/api#licensing)。
-- 公开弹幕按播放时的请求读取，安装包不含弹幕内容。作品、地区和服务可用性会影响结果。
+- `tools/danmu_index.py` 从[哔哩哔哩公开作品目录](https://www.bilibili.com/bangumi/index/)提取片名、作品编号、季度编号和电影分类，用于本机检索与别名去重。公开弹幕按播放时的请求读取，安装包不含弹幕内容。作品、地区和服务可用性会影响结果。
+
+- `tools/iqiyi_index.py` 整理[爱奇艺](https://www.iqiyi.com/)公开目录中的剧名、年份和专辑编号，供本机匹配。按用户粘贴的公开分集链接查找弹幕使用[公共弹幕库](https://danmu.zxz.ee/)。
+- 多源搜索和分集匹配参考 [LinPlayer 的匹配流程](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/danmaku/match.go)，爱奇艺分段读取参考 [Selene TV 的弹幕来源文档](https://github.com/MoonTechLab/Selene-TV-source/blob/master/docs/danmaku-sources.md)。播放器独立实现候选合并、来源切换与超时处理。
 
 ## 网络与播放
 

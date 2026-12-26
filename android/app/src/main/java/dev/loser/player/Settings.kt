@@ -32,12 +32,13 @@ import kotlinx.coroutines.*
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(13.dp)){
         Identity(Api.server)
         if(tv)TvZoomOption()
-        for ((kind,title) in listOf("home-editor" to "首页与搜索偏好","remote" to (if(tv && TVRemote.link!=null)"已连接手机 · 断开遥控" else "电视配对与遥控"),"history" to "播放统计","settings" to "播放设置","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
-            Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network")Api.server else ""))}.padding(horizontal=17.dp,vertical=15.dp),
+        for ((kind,title) in listOf("home-editor" to "首页与搜索偏好","remote" to (if(tv && TVRemote.link!=null)"已连接手机 · 断开遥控" else "电视配对与遥控"),"history" to "播放统计","settings" to "播放设置","danmu-sources" to "弹幕源","network" to "网络与代理","accounts" to "服务器与账号","backup" to "账号备份","updates" to "播放器更新")){
+            Row(Modifier.fillMaxWidth().action{r.go(Page(kind,title,if(kind=="network"||kind=="danmu-sources")Api.server else ""))}.padding(horizontal=17.dp,vertical=15.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                 Icon(when(kind){
                     "history"->Icons.AutoMirrored.Filled.List
                     "settings"->Icons.Default.PlayArrow
+                    "danmu-sources"->Icons.AutoMirrored.Filled.List
                     "network"->Icons.Default.Settings
                     "accounts"->Icons.Default.Person
                     "backup"->Icons.Default.Lock
@@ -84,6 +85,7 @@ import kotlinx.coroutines.*
             val initialLimit=v.n("CacheMiB").takeIf{it>0} ?: (v.n("CacheGiB")*1024)
             fields["CacheMiB"]=initialLimit.toString()
             toggles.forEach{flags[it.first]=v.b(it.first)}
+            flags["DanmuDefault"]=v.optBoolean("DanmuDefault",true)
             note=result.s("Notice");used=result.n("VideoUsed");settings=v
         }.onFailure{note=it.explain()}
     }
@@ -134,6 +136,9 @@ import kotlinx.coroutines.*
             Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")
             Heading("字幕样式")
             CaptionControls()
+            Heading("弹幕")
+            Toggle("默认开启弹幕",flags["DanmuDefault"]!=false){flags["DanmuDefault"]=it}
+            Hint("播放时自动匹配弹幕，可能访问公开来源或你设置的服务。播放中临时切换会沿用到本次连播结束。")
             if(!tv){
                 Heading("手势")
                 Hint("双击两侧快退或快进，双击中间暂停或播放。横滑定位，双指开合切换铺满或原比例。长按临时倍速，松手恢复。")

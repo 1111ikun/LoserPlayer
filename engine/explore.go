@@ -180,6 +180,16 @@ func readLibraryItem(ctx context.Context, c *client, id string) (item, error) {
 // The detail screen has usually just loaded this record. Reuse its immutable
 // snapshot without triggering the playback fallback for incomplete metadata.
 func pickerAnchor(ctx context.Context, c *client, id string) (item, error) {
+	if it, ok := cachedAnchor(ctx, c, id); ok {
+		return it, nil
+	}
+	if ctx.Err() != nil {
+		return item{}, ctx.Err()
+	}
+	return readLibraryItem(ctx, c, id)
+}
+
+func cachedAnchor(ctx context.Context, c *client, id string) (item, bool) {
 	c.pages.Lock()
 	r := c.pages.rows[pageKey{kind: "metadata", id: id}]
 	fresh := r != nil && (r.expires.IsZero() || time.Now().Before(r.expires))
@@ -187,14 +197,14 @@ func pickerAnchor(ctx context.Context, c *client, id string) (item, error) {
 	if fresh {
 		select {
 		case <-ctx.Done():
-			return item{}, ctx.Err()
+			return item{}, false
 		case <-r.done:
 			if it, ok := r.data.(item); ok && r.err == nil && it.Id == id {
-				return it, nil
+				return it, true
 			}
 		}
 	}
-	return readLibraryItem(ctx, c, id)
+	return item{}, false
 }
 func querySearch(ctx context.Context, c *client, term string, offset int) ([]item, bool, error) {
 	args := url.Values{"UserId": {c.user}, "IncludeItemTypes": {"Movie,Series"}, "Recursive": {"true"}, "SearchTerm": {term}, "Fields": {"ProviderIds,UserData,ProductionYear"}, "EnableTotalRecordCount": {"true"}, "Limit": {"24"}, "StartIndex": {strconv.Itoa(offset)}}

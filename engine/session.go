@@ -66,7 +66,7 @@ type playback struct {
 	Plan                                         cachePlan
 	Speed                                        float64
 	Jump                                         int
-	AutoNext                                     bool
+	AutoNext, DanmuDefault                       bool
 	Intro, Credits                               int
 	Software, Fullscreen                         bool
 	SDR, DolbyVision, AutoDolbySW                bool
@@ -241,6 +241,9 @@ func (c *client) invoke(q command) (any, error) {
 	switch q.Op {
 	case "calendar":
 		return c.airCalendar(q)
+	case "air-posters":
+		v, err := c.airCalendar(q)
+		return v.Posters, err
 	case "danmaku":
 		return c.danmaku(q)
 	case "follow":
@@ -542,6 +545,7 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	p.AudioDelay, p.SubDelay = prior.options.AudioDelay, prior.options.SubDelay
 	p.SleepMinutes, p.EpisodeLimit, p.QuotaGiB, p.Keys = prefs.SleepMinutes, prefs.EpisodeLimit, prefs.QuotaGiB, prefs.Keys
 	p.AutoIntro, p.AutoCredits = prefs.AutoIntro, prefs.AutoCredits
+	p.DanmuDefault = prefs.DanmuDefault
 	detail := q.Chapters
 	if len(grant.chapters) > 0 && (src.ItemId == "" || src.ItemId == q.ID) {
 		detail = playbackChapters(source{Chapters: grant.chapters}, detail)

@@ -28,9 +28,56 @@ type airEntry struct {
 type airView struct {
 	Items    []airEntry
 	Week     []airDay
+	Posters  map[string]airBadge
 	Notice   string
 	External bool
 }
+type airBadge struct {
+	Label, Episode string
+	Today          bool
+}
+
+// The date strip is a shortcut. Choose each show's first unstocked broadcast
+// from the full, chronologically sorted schedule, even across a season break.
+func (v *airView) makePosters(now time.Time) {
+	v.Posters = make(map[string]airBadge)
+	today := now.Format(time.DateOnly)
+	tomorrow := now.AddDate(0, 0, 1).Format(time.DateOnly)
+	for _, row := range v.Items {
+		if _, ok := v.Posters[row.ShowID]; ok || row.Available {
+			continue
+		}
+		if row.Date == "" {
+			if row.Status == "常规放送日" {
+				v.Posters[row.ShowID] = airBadge{Label: row.Day}
+			}
+			continue
+		}
+		if row.Date < today || row.Status == "待入库" {
+			continue
+		}
+		day, err := time.ParseInLocation(time.DateOnly, row.Date, now.Location())
+		if err != nil {
+			continue
+		}
+		label := day.Format("1月2日")
+		switch {
+		case row.Date == today:
+			label = "今天"
+		case row.Date == tomorrow:
+			label = "明天"
+		case day.Year() != now.Year():
+			label = day.Format("2006/01/02")
+		}
+		if row.Time != "" {
+			label += " " + row.Time
+		} else {
+			label += "播出"
+		}
+		v.Posters[row.ShowID] = airBadge{label, row.Episode, row.Date == today}
+	}
+}
+
 type airDay struct {
 	Date, Label, Number string
 	Count               int
@@ -62,8 +109,9 @@ type airCache struct {
 	sync.Mutex
 	records    map[string]airRecord
 	generation uint64
-	busy       bool
+	loading    chan struct{}
 	server     map[string][]airEpisode
+	serverAt   time.Time
 }
 
 func (a *airCache) clear() {
@@ -101,6 +149,16 @@ func (e airEpisode) entry(t *followed, now time.Time) airEntry {
 		row.Status = "预计播出"
 	}
 	return row
+}
+
+func hasBroadcast(rows []airEpisode, t *followed, now time.Time) bool {
+	return slices.ContainsFunc(rows, func(e airEpisode) bool {
+		if e.date < now.Format(time.DateOnly) {
+			return false
+		}
+		row := e.entry(t, now)
+		return !row.Available && row.Status != "待入库"
+	})
 }
 
 func (c *client) tmdbAir(ctx context.Context, id, token string) ([]airEpisode, error) {
@@ -211,6 +269,30 @@ func (c *client) mazeEpisodes(ctx context.Context, n uint64, key, id string) ([]
 
 func (c *client) airCalendar(q command) (airView, error) {
 	var v airView
+	a := &c.calendar
+	// Opening the calendar while posters are loading must not report a busy
+	// error. Cached reads remain immediate and never wait for the network.
+	if q.Kind != "cached" {
+		a.Lock()
+		for a.loading != nil {
+			done := a.loading
+			a.Unlock()
+			select {
+			case <-c.ctx.Done():
+				return v, c.ctx.Err()
+			case <-done:
+			}
+			a.Lock()
+		}
+		a.loading = make(chan struct{})
+		a.Unlock()
+		defer func() {
+			a.Lock()
+			close(a.loading)
+			a.loading = nil
+			a.Unlock()
+		}()
+	}
 	now := time.Now()
 	followMu.Lock()
 	f, err := readFollowing(c)
@@ -237,16 +319,9 @@ func (c *client) airCalendar(q command) (airView, error) {
 		}
 	}
 	slices.Sort(pending)
-	a := &c.calendar
 	a.Lock()
-	if a.busy && q.Kind != "cached" {
-		a.Unlock()
-		return v, errors.New("正在查询播出预告，请稍后再试")
-	}
-	if q.Kind != "cached" {
-		a.busy = true
-		defer func() { a.Lock(); a.busy = false; a.Unlock() }()
-	}
+	reuseServer := q.Kind == "cached" || len(pending) == 0 ||
+		(q.Kind == "auto" && !q.Refresh && now.Sub(a.serverAt) < visitInterval)
 	generation := a.generation
 	a.Unlock()
 	ctx, stop := context.WithTimeout(c.ctx, 12*time.Second)
@@ -271,18 +346,20 @@ func (c *client) airCalendar(q command) (airView, error) {
 	var upcoming itemPage
 	sub, cancel := context.WithTimeout(ctx, 4*time.Second)
 	var serverErr error
-	if q.Kind == "cached" || len(pending) == 0 {
+	if reuseServer {
 		a.Lock()
 		serverRows = maps.Clone(a.server)
 		a.Unlock()
 		if serverRows == nil {
 			serverRows = map[string][]airEpisode{}
 		}
-		c.week.Lock()
-		if now.Before(c.week.until) {
-			week = c.week.rows
+		if q.Kind == "cached" {
+			c.week.Lock()
+			if now.Before(c.week.until) {
+				week = c.week.rows
+			}
+			c.week.Unlock()
 		}
-		c.week.Unlock()
 	} else if len(pending) > 0 {
 		serverErr = c.call(sub, "/Shows/Upcoming?"+args.Encode(), nil, &upcoming)
 	}
@@ -305,9 +382,10 @@ func (c *client) airCalendar(q command) (airView, error) {
 			serverRows = maps.Clone(a.server)
 		}
 		a.Unlock()
-	} else if q.Kind != "cached" && len(pending) > 0 {
+	} else if !reuseServer {
 		a.Lock()
 		a.server = maps.Clone(serverRows)
+		a.serverAt = now
 		a.Unlock()
 	}
 	// Work serially within a bounded visit. Subsequent visits reuse successful
@@ -348,18 +426,23 @@ func (c *client) airCalendar(q command) (airView, error) {
 		hasMaze := ids["Tvdb"] != "" || ids["Imdb"] != "" || mapped > 0
 		canQuery := useTMDB || hasMaze || subject != nil
 		lookupFailed := false
-		if online && canQuery && platform == nil && (!ok || now.Sub(record.at) > 4*time.Hour || q.Refresh && now.Sub(record.at) > time.Minute) {
+		// An entry on a weekly feed can be just the previous episode. Still
+		// check the episode guides for a later date, including a new season.
+		needGuide := platform == nil || !hasBroadcast(platform.Episodes, t, now)
+		if online && canQuery && needGuide && (!ok || now.Sub(record.at) > 4*time.Hour || q.Refresh && now.Sub(record.at) > time.Minute) {
 			sub, cancel := context.WithTimeout(ctx, 5*time.Second)
 			var rows []airEpisode
 			e := sub.Err()
-			if subject != nil && platform == nil && e == nil {
+			if subject != nil && e == nil {
 				rows, e = c.subjectDates(sub, subject.Subject, season)
 			}
-			if useTMDB && len(rows) == 0 && sub.Err() == nil {
-				rows, e = c.tmdbAir(sub, ids["Tmdb"], token)
+			if useTMDB && !hasBroadcast(rows, t, now) && sub.Err() == nil {
+				extra, err := c.tmdbAir(sub, ids["Tmdb"], token)
+				if len(extra) != 0 || len(rows) == 0 {
+					rows, e = append(rows, extra...), err
+				}
 			}
-			hasNext := slices.ContainsFunc(rows, func(ep airEpisode) bool { return ep.date >= now.Format(time.DateOnly) })
-			if !hasNext && sub.Err() == nil && hasMaze && platform == nil {
+			if !hasBroadcast(rows, t, now) && sub.Err() == nil && hasMaze {
 				if wait := time.Until(nextMaze); wait > 0 {
 					select {
 					case <-time.After(wait):
@@ -404,7 +487,7 @@ func (c *client) airCalendar(q command) (airView, error) {
 		entries := map[[2]int]airEpisode{}
 		for _, e := range append(slices.Clone(record.rows), serverRows[id]...) {
 			k := [2]int{e.season, e.number}
-			if e.date < now.AddDate(0, 0, -7).Format(time.DateOnly) || (e.source == "Bangumi" && e.date > now.AddDate(0, 0, 30).Format(time.DateOnly)) {
+			if e.date < now.AddDate(0, 0, -7).Format(time.DateOnly) {
 				continue
 			}
 			if entries[k].clock == "" {
@@ -413,11 +496,13 @@ func (c *client) airCalendar(q command) (airView, error) {
 		}
 		hasUpcoming := false
 		for _, e := range entries {
-			if e.date >= now.Format(time.DateOnly) {
+			row := e.entry(t, now)
+			v.Items = append(v.Items, row)
+			if !row.Available && row.Status != "待入库" {
 				hasUpcoming = true
 			}
 		}
-		if subject != nil && !hasUpcoming && platform == nil {
+		if subject != nil && !hasUpcoming {
 			v.External = true
 			v.Items = append(v.Items, airEntry{Title: t.Show.Name, ShowID: id, Day: "每周" + string([]rune("日一二三四五六")[subject.Weekday%7]), Status: "常规放送日", Provider: "Bangumi"})
 		} else if len(entries) == 0 {
@@ -433,9 +518,6 @@ func (c *client) airCalendar(q command) (airView, error) {
 				status = "暂无本服排期"
 			}
 			v.Items = append(v.Items, airEntry{Title: t.Show.Name, ShowID: id, Day: "暂无排期", Status: status})
-		}
-		for _, e := range entries {
-			v.Items = append(v.Items, e.entry(t, now))
 		}
 	}
 	slices.SortFunc(v.Items, func(a, b airEntry) int {
@@ -460,6 +542,7 @@ func (c *client) airCalendar(q command) (airView, error) {
 		return strings.Compare(a.Date+a.Day+a.Time+a.Title+a.Episode, b.Date+b.Day+b.Time+b.Title+b.Episode)
 	})
 	v.makeWeek(now)
+	v.makePosters(now)
 	switch {
 	case len(pending) == 0:
 		v.Notice = "已完结的剧集无需预告"

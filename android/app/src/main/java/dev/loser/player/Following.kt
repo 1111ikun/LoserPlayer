@@ -50,7 +50,10 @@ internal suspend fun Router.track(op:String,id:String="",offset:Int=0,force:Bool
     val stamp=++followStamp
     val result=Api.call("follow","Kind" to op,"ID" to id,"LoginID" to owner,"Offset" to offset,"Refresh" to force,"Series" to series,"Save" to confirmed)
     currentCoroutineContext().ensureActive()
-    if(owner==login && followStamp==stamp && !id.startsWith("lp~"))following=result
+    if(owner==login && followStamp==stamp && !id.startsWith("lp~")){
+        following=result
+        if(force)posterRefresh++
+    }
     return result
 }
 @Composable private fun rememberTrack(r:Router):(String,String,Int)->Unit{
@@ -165,7 +168,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
     !it.b("Available") && it.s("Date").isNotBlank() && it.s("Date")>=today && it.s("Status")!="待入库"
 }
 
-@Composable private fun AirCalendar(r:Router,series:String="",close:()->Unit){
+@Composable private fun AirCalendar(r:Router,series:String="",close:()->Unit,onDates:(Json)->Unit={}){
     val owner=r.login
     var view by remember(owner,series){mutableStateOf(json())}
     var busy by remember{mutableStateOf(true)}
@@ -181,7 +184,10 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
             suspend fun load(kind:String){
                 val result=Api.call("calendar","LoginID" to owner,"ID" to series,"Kind" to kind,"Refresh" to (query>0))
                 ensureActive()
-                if(owner==r.login)view=result
+                if(owner==r.login){
+                    view=result
+                    onDates(result.obj("Posters"))
+                }
             }
             if(query==0)load("cached")
             load("auto")
@@ -282,7 +288,22 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
     }
 }
 
-@Composable private fun FollowHero(r:Router,x:Json){
+@Composable private fun AirBadge(air:Json,modifier:Modifier=Modifier,expanded:Boolean=false){
+    val label=air.s("Label")
+    if(label.isBlank())return
+    val ink=if(air.b("Today"))Neon else Color(0xffe8f3ff)
+    Row(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xdb0b1219))
+        .border(1.dp,ink.copy(alpha=.18f),RoundedCornerShape(8.dp))
+        .padding(horizontal=if(expanded)10.dp else 7.dp,vertical=if(expanded)5.dp else 3.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+        Icon(Icons.Default.DateRange,"播出预告",tint=ink,modifier=Modifier.size(if(expanded)15.dp else 13.dp))
+        val episode=air.s("Episode")
+        Text(if(expanded && episode.isNotBlank())"$episode  ·  $label" else label,
+            fontSize=if(expanded)13.sp else 12.sp,color=ink,fontWeight=FontWeight.SemiBold,
+            maxLines=1,overflow=TextOverflow.Ellipsis)
+    }
+}
+@Composable private fun FollowHero(r:Router,x:Json,air:Json){
     val ctx=LocalContext.current
     val ep=x.episode()
     val show=x.show()
@@ -299,6 +320,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
                 .fillMaxWidth(if(wide).53f else 1f).padding(horizontal=Inset,vertical=17.dp),
                 horizontalAlignment=if(wide)Alignment.Start else Alignment.CenterHorizontally){
                 TitleArt(show,center=!wide,large=wide)
+                AirBadge(air,Modifier.padding(top=7.dp),expanded=true)
                 Text("第 ${ep.n("ParentIndexNumber")} 季 第 $num 集    ·    "+if(part)"已看 "+duration(ep.progress()/10000)
                     else if(ep.n("RunTimeTicks")>0)duration(ep.n("RunTimeTicks")/10000)else "待看",Modifier.padding(vertical=8.dp),color=Color.White,fontSize=14.sp)
                 Row(horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically){
@@ -326,7 +348,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
         }
     }
 }
-@Composable private fun FollowingTile(r:Router,x:Json,home:Boolean,modifier:Modifier=Modifier){
+@Composable private fun FollowingTile(r:Router,x:Json,home:Boolean,modifier:Modifier=Modifier,air:Json?=null){
     val ctx=LocalContext.current
     val show=x.show()
     val ep=x.episode()
@@ -346,8 +368,14 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color(0xbc000000)))))
             if(state!="")Text(state,Modifier.padding(8.dp).background(if(x.n("New")>0)Neon else Color(0xbc111111),RoundedCornerShape(7.dp)).padding(7.dp,3.dp),
                 color=if(x.n("New")>0)Carbon else Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold)
+            val badge=air?.takeIf{it.s("Label").isNotBlank() && !x.b("Ended")}
+            if(badge!=null)AirBadge(badge,Modifier.align(Alignment.BottomStart)
+                .padding(start=8.dp,end=8.dp,bottom=if(x.b("Caught"))8.dp else 16.dp))
             if(!x.b("Caught")){
-                Text("${x.n("Watched")} / ${x.n("Total")}",Modifier.align(Alignment.BottomEnd).padding(end=10.dp,bottom=12.dp),fontSize=12.sp,color=Color.White)
+                val count=if(badge!=null)Modifier.align(Alignment.TopEnd).padding(8.dp)
+                    .background(Color(0xb511151b),RoundedCornerShape(7.dp)).padding(6.dp,3.dp)
+                    else Modifier.align(Alignment.BottomEnd).padding(end=10.dp,bottom=12.dp)
+                Text("${x.n("Watched")} / ${x.n("Total")}",count,fontSize=12.sp,color=Color.White)
                 Box(Modifier.align(Alignment.BottomStart).padding(9.dp).fillMaxWidth().height(3.dp).background(Color.White.copy(.35f),CircleShape)){
                     Box(Modifier.fillMaxHeight().fillMaxWidth((x.n("Watched").toFloat()/x.n("Total").coerceAtLeast(1)).coerceIn(0f,1f)).background(Neon,CircleShape))
                 }
@@ -382,11 +410,32 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
     var filter by rememberSaveable{mutableIntStateOf(0)}
     var dialog by remember{mutableStateOf("")}
     val current=rows.filter{matchesFollow(it,filter)}
+    val owner=r.login
+    var dates by remember(owner){mutableStateOf(json())}
+    var lastRefresh by remember(owner){mutableIntStateOf(r.posterRefresh)}
+    // Load once for the whole page. Scrolling, filtering and sorting do not
+    // initiate a lookup per tile. The calendar uses the same per-login cache.
+    val active=rows.filterNot{it.b("Ended")}.associate{it.show().s("Id") to it.n("Total")}
+    LaunchedEffect(owner,active,r.posterRefresh,r.refresh){
+        if(active.isEmpty() || owner<=0){dates=json();return@LaunchedEffect}
+        val force=lastRefresh!=r.posterRefresh
+        lastRefresh=r.posterRefresh
+        suspend fun loadDates(kind:String){
+            try{
+                val result=Api.call("air-posters","LoginID" to owner,"Kind" to kind,"Refresh" to force)
+                ensureActive()
+                if(owner==r.login)dates=result
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){/* Keep the last available schedule while offline. */}
+        }
+        loadDates("cached")
+        loadDates("auto")
+    }
     val h=rows.filter{!it.b("Caught")&&it.n("Total")>0}.maxByOrNull{maxOf(it.n("LastWatch"),it.n("Added"))}
     val order=listOf("最近观看","最近更新","最近加入","剧名排序")
     if(dialog=="sync")FollowSyncDialog(r){dialog=""}
     if(dialog=="news")NewEpisodes(r){dialog=""}
-    if(dialog=="calendar")AirCalendar(r){dialog=""}
+    if(dialog=="calendar")AirCalendar(r,close={dialog=""},onDates={dates=it})
     if(dialog=="sort")RemoteAlertDialog(onDismissRequest={dialog=""},title={Heading("排序")},text={
         Column{order.forEachIndexed{i,s->Pill(s,state.n("Sort").toInt()==i){choose("sort","",i);dialog=""}}}
     },confirmButton={Pill("关闭"){dialog=""}})
@@ -394,7 +443,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
     LaunchedEffect(filter){if(g.firstVisibleItemIndex>0&&filter!=0)g.scrollToItem(0)}
     val columns=if(tv)GridCells.Adaptive(180.dp)else if(currentPad!=PadLayout.Compact)GridCells.Adaptive(199.dp) else GridCells.Fixed(2)
     LazyVerticalGrid(columns,state=g,verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=32.dp)){
-        if(h!=null&&filter==0)item(span={GridItemSpan(maxLineSpan)},key="hero"){FollowHero(r,h)}
+        if(h!=null&&filter==0)item(span={GridItemSpan(maxLineSpan)},key="hero"){FollowHero(r,h,dates.obj(h.show().s("Id")))}
         item(span={GridItemSpan(maxLineSpan)},key="head"){
             Column(Modifier.fillMaxWidth().padding(horizontal=Inset-5.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
@@ -422,6 +471,6 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
                 if(rows.isEmpty())Pill("去搜索"){r.go(Page("search","搜索"))}else Pill("查看全部"){filter=0}
             }
         }
-        items(current,key={it.show().s("Id")}){x->FollowingTile(r,x,false,Modifier.padding(horizontal=5.dp))}
+        items(current,key={it.show().s("Id")}){x->FollowingTile(r,x,false,Modifier.padding(horizontal=5.dp),dates.obj(x.show().s("Id")))}
     }
 }

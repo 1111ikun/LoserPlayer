@@ -4,6 +4,7 @@ import { Look, Label, Action, Round } from "common.slint";
 
 export struct Feature {
     key: string, title: string, info: string, caption: string, badge: string, art: image, progress: float,
+    broadcast: string, air-today:bool,
     pinned:bool, muted:bool, unread:bool, finished:bool, series:bool, count:int, number:int,
 }
 export struct Variant {
@@ -88,6 +89,15 @@ component Thumbnail inherits Rectangle {
         animate width, height { duration:230ms;easing:ease-out; }
     }
 }
+component AirBadge inherits Rectangle {
+    in property <Feature> data;
+    in property <length> limit;
+    property <color> ink:data.air-today?Look.neon:#e8f3ff;
+    height:26px;width:min(limit,caption.preferred-width+38px);
+    border-radius:8px;background:#0b1219dc;border-width:1px;border-color:ink.with-alpha(0.2);
+    Image{x:8px;y:6px;width:14px;height:14px;source:@image-url("calendar.svg");colorize:root.ink;}
+    caption:=Label{x:27px;width:root.width - 33px;height:parent.height;text:root.data.broadcast;font-size:13px;font-weight:600;color:root.ink;}
+}
 component ShowTile inherits Rectangle {
     in property <Feature> data;
     in property <bool> compact;
@@ -96,6 +106,9 @@ component ShowTile inherits Rectangle {
         Rectangle{background:@linear-gradient(180deg,#00000000 48%,#06080ba6);border-radius:13px;border-color:hit.has-hover ? #c1f86a9a : transparent;border-width:1px;}
         if root.data.badge!="":Rectangle{x:10px;y:10px;width:80px;height:25px;border-radius:8px;background:root.data.count>0?Look.neon:#08090ccc;
             Label{text:root.data.badge;color:root.data.count>0?Look.carbon:white;font-weight:650;font-size:12px;horizontal-alignment:center;}}
+        if !root.compact && root.data.broadcast!="":AirBadge{
+            data:root.data;limit:parent.width - (root.data.badge!=""?109px:20px);x:parent.width - self.width - 10px;y:10px;
+        }
         Label{x:parent.width - 116px;y:parent.height - 43px;width:101px;height:25px;text:root.data.info;horizontal-alignment:right;color:white;font-size:13px;}
         if !root.data.finished:Rectangle{x:13px;y:parent.height - 11px;width:parent.width - 26px;height:3px;background:#ffffff47;
             Rectangle{x:0;width:parent.width*root.data.progress;background:Look.neon;}}
@@ -129,6 +142,7 @@ component NextUp inherits Rectangle {
     Rectangle{background:@linear-gradient(90deg,Look.canvas 21%,#0d0e11da 34%,#0d0e110d 76%);}
     Rectangle{background:@linear-gradient(180deg,#070a0f85,#080a0c0e 49%,Look.canvas);}
     Label{x:parent.width*0.041;y:86px;height:28px;text:root.data.info;color:Look.neon;font-weight:600;}
+    if root.data.broadcast!="":AirBadge{data:root.data;limit:parent.width*0.41;x:parent.width*0.959 - self.width;y:86px;}
     if LibraryUI.logo.width>0:Image{x:parent.width*0.041;y:123px;height:parent.height - 261px;width:parent.width*0.39;source:LibraryUI.logo;image-fit:contain;horizontal-alignment:left;}
     if LibraryUI.logo.width==0:Heading{x:parent.width*0.041;y:117px;height:parent.height - 256px;width:parent.width*0.49;text:root.data.title;font-size:47px;}
     Heading{x:parent.width*0.041;y:parent.height - 134px;width:parent.width*0.51;height:32px;font-size:18px;text:root.data.title+"   ·   "+root.data.caption;}

@@ -178,6 +178,7 @@ internal fun Json.destination(currentSeries:String):Page? {
 internal class Router{
     var openAlerts by mutableStateOf(false)
     var following by mutableStateOf(json())
+    var posterRefresh by mutableIntStateOf(0)
     var followStamp=0
     val resumeFirst=FocusRequester()
     val tvHomeTab=FocusRequester()
@@ -213,6 +214,7 @@ internal class Router{
     }
     fun signed(view:Json,server:String){
         following=json()
+        posterRefresh=0
         followStamp++
         Api.restoreAttempted=true
         if(Api.login!=view.n("LoginID")){
@@ -388,7 +390,7 @@ class MainActivity:ComponentActivity(){
                     IconButton(onClick={r.go(Page("search","搜索"))}){Icon(Icons.Default.Search,"搜索")}
                 }
             }
-            val bounded=(tv || wide) && p.kind in listOf("more","settings","history","network","backup","updates")
+            val bounded=(tv || wide) && p.kind in listOf("more","settings","history","network","danmu-sources","backup","updates")
             Box(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max=if(bounded)840.dp else androidx.compose.ui.unit.Dp.Infinity).fillMaxWidth()){
                 state.SaveableStateProvider("${r.login}-${p.nonce}"){
                     when(p.kind){
@@ -404,6 +406,7 @@ class MainActivity:ComponentActivity(){
                         "remote"->if(tv)TVPairing(r)else PhoneRemote(r)
                         "backup"->Backup()
                         "network"->Network(p.id)
+                        "danmu-sources"->Network(p.id,danmuOnly=true)
                         "accounts"->Login(r)
                         "more"->SettingsIndex(r){
                             val old=Api.login
