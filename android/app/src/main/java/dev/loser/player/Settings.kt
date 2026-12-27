@@ -101,7 +101,7 @@ import kotlinx.coroutines.*
             if(playback){
             Heading("播放内核")
             Strip{listOf("mpv" to "兼容 mpv","auto" to "自动","exo" to "系统 Exo").forEach{(id,title)->Pill(title,core==id){core=id}}}
-            Hint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")
+            ReadingHint("自动模式优先为高分辨率视频选择 Exo 硬解，复杂字幕或内封章节可选 mpv。切换失败会尝试恢复原内核。")
             }
             if(section=="all"){
             Heading("字幕样式")
@@ -117,11 +117,11 @@ import kotlinx.coroutines.*
             toggles.forEach{(k,t)->
                 Toggle(t,flags[k]==true){flags[k]=it}
                 if(k=="PreloadNext" && flags[k]==true){
-                    Hint(if(mode=="memory")"请在播放缓存中选择智能或手动模式，纯内存模式不预缓存下一集。"
+                    ReadingHint(if(mode=="memory")"请在播放缓存中选择智能或手动模式，纯内存模式不预缓存下一集。"
                         else "非计费网络下支持本地和网盘。单独保存一集，不占视频缓存额度，清理缓存时一起删除。命中时先播放并同步校验，会产生额外流量。")
                 }
             }
-            Hint("优先使用影片标记的片头和片尾。缺少标记时使用以下设置，续播不跳片头。")
+            ReadingHint("优先使用影片标记的片头和片尾。缺少标记时使用以下设置，续播不跳片头。")
             }
             numbers.chunked(2).forEachIndexed{index,pair->
                 if(!cache && index in 2..4 || !playback && index !in 2..4)return@forEachIndexed
@@ -147,12 +147,12 @@ import kotlinx.coroutines.*
                         if(mode!="memory"){
                             Toggle("优先从本地缓存起播",instant){instant=it}
                             Box(Modifier.padding(horizontal=10.dp)){
-                                Hint("从头播放和续播都可先读缓存。校验失败会停播。如需每次先等授权，请同时关闭下一集预缓存。")
+                                ReadingHint("从头播放和续播都可先读缓存。校验失败会停播。如需每次先等授权，请同时关闭下一集预缓存。")
                             }
                         }
                         Toggle("计费网络仅预读 15 秒",metered){metered=it}
                     }
-                    if(mode!="memory")Hint("按大小、时间和百分比中的最大值预读，实际用量受设备和空间限制。")
+                    if(mode!="memory")ReadingHint("按大小、时间和百分比中的最大值预读，实际用量受设备和空间限制。")
                 }
                 if(index==4)Heading("统计与流量")
                 if(index==5)Heading("定时与连播")
@@ -162,8 +162,8 @@ import kotlinx.coroutines.*
                     }
                 }
             }
-            if(playback)Hint("定时和连播上限设为 0 即关闭。")
-            if(cache)Hint("月流量提醒设为 0 即关闭。")
+            if(playback)ReadingHint("定时和连播上限设为 0 即关闭。")
+            if(cache)ReadingHint("月流量提醒设为 0 即关闭。")
         }
         Notice(note)
         Lead(if(saving)"保存中…" else "保存设置",Modifier.fillMaxWidth().padding(vertical=8.dp),wide=true){save()}
@@ -175,13 +175,13 @@ import kotlinx.coroutines.*
     val ram=info.n("MemoryBytes")
     Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
         when {
-            !valid -> Hint("视频缓存上限为 64 到 4194304 MiB")
-            info.s("Mode")!=mode -> Hint("正在计算可用空间…")
-            mode=="memory" -> Hint("仅内存  ·  视频缓冲最多 "+bytes(ram)+"。不读写视频和图片磁盘缓存，已保存的文件会保留。")
-            limit==0L -> Hint("当前仅用内存缓冲，新视频不写入磁盘。已有缓存仍可读取，预留空间 "+bytes(reserve)+"。")
+            !valid -> ReadingHint("视频缓存上限为 64 到 4194304 MiB")
+            info.s("Mode")!=mode -> ReadingHint("正在计算可用空间…")
+            mode=="memory" -> ReadingHint("仅内存  ·  视频缓冲最多 "+bytes(ram)+"。不读写视频和图片磁盘缓存，已保存的文件会保留。")
+            limit==0L -> ReadingHint("当前仅用内存缓冲，新视频不写入磁盘。已有缓存仍可读取，预留空间 "+bytes(reserve)+"。")
             else -> {
-                Hint("视频实际上限 "+bytes(limit)+"   ·   图片上限 "+bytes(info.n("ImageBytes")))
-                Hint("预读最多 "+bytes(info.n("AheadBytes"))+"，为系统预留 "+bytes(reserve)+"。达到上限后循环使用空间。")
+                ReadingHint("视频实际上限 "+bytes(limit)+"   ·   图片上限 "+bytes(info.n("ImageBytes")))
+                ReadingHint("预读最多 "+bytes(info.n("AheadBytes"))+"，为系统预留 "+bytes(reserve)+"。达到上限后循环使用空间。")
             }
         }
     }
@@ -200,7 +200,7 @@ import kotlinx.coroutines.*
     }
     LazyColumn(Modifier.fillMaxSize(),state=historyScroll,contentPadding=PaddingValues(Inset),verticalArrangement=Arrangement.spacedBy(10.dp)){
         item{
-            Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+            Column(Modifier.fillMaxWidth().tvReading().background(Panel,Shape).padding(16.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
                 Text("近 "+h.n("Days")+" 天  ·  "+h.n("Count")+" 次播放",color=Lime)
                 Heading(duration(h.n("WatchedMs")))
                 Hint("下载 "+bytes(h.n("Received"))+"   代理 "+bytes(h.n("Proxied"))+"   本地复用 "+bytes(h.n("Reused")))
@@ -210,9 +210,9 @@ import kotlinx.coroutines.*
         }
         item{Strip{Pill("播放记录",!routes){routes=false};Pill("线路用量",routes){routes=true}}}
         val rows=h.list(if(routes)"Routes" else "Rows")
-        if(rows.isEmpty())item{Hint("暂无记录")}
+        if(rows.isEmpty())item{ReadingHint("暂无记录")}
         items(rows){row->
-            Column(Modifier.fillMaxWidth().background(Panel,Shape).focusable().padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+            Column(Modifier.fillMaxWidth().tvReading().background(Panel,Shape).padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                 if(routes){Text(row.s("Name"));Hint(bytes(row.n("Bytes")))}
                 else {
                     Text(row.s("Title"))
@@ -254,7 +254,7 @@ import kotlinx.coroutines.*
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){transfer(it,true)}
     val load=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){transfer(it,false)}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Hint("备份包含登录令牌。使用单独的长口令，妥善保存文件和口令。支持导入 Windows 版加密备份。")
+        ReadingHint("备份包含登录令牌。使用单独的长口令，妥善保存文件和口令。支持导入 Windows 版加密备份。")
         Field("备份口令，至少 10 个字符",pass,secret=true){pass=it}
         Strip{Pill("导出备份"){runCatching{require(pass.length>=10){"口令至少 10 个字符"};save.launch("LoserPlayer.lpvault")}.onFailure{notice=it.explain()}}
             Pill("导入备份"){runCatching{load.launch(arrayOf("*/*"))}.onFailure{notice=it.explain()}}}

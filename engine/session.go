@@ -400,7 +400,10 @@ func (c *client) invoke(q command) (any, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				defer c.http.CloseIdleConnections()
-				_ = c.call(ctx, "/Sessions/Logout", struct{}{}, nil)
+				// A LAN sign-in borrows the phone session. Only its owner may revoke it.
+				if !c.shared {
+					_ = c.call(ctx, "/Sessions/Logout", struct{}{}, nil)
+				}
 			}()
 			if q.ID != "" && q.ID == profileKey(c.root.String(), c.user) {
 				return accounts(command{Op: "forget", ID: q.ID})

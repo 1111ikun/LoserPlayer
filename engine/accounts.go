@@ -25,6 +25,7 @@ type accountLabel struct{ ID, Server, Name, User string }
 type accountRecord struct {
 	accountLabel
 	UID, Token, Device string
+	Shared             bool `json:",omitempty"`
 }
 type vault struct {
 	Version  int
@@ -212,11 +213,11 @@ func remember(c *client, q command) (accountView, error) {
 		name = c.root.Host
 	}
 	id := profileKey(c.root.String(), c.user)
-	v.put(accountRecord{accountLabel{id, c.root.String(), name, q.User}, c.user, c.token, c.device})
+	v.put(accountRecord{accountLabel{id, c.root.String(), name, q.User}, c.user, c.token, c.device, c.shared})
 	v.Active = id
 	return v.view(""), v.save()
 }
-func use(c *client) {
+func prepareLogin(c *client) {
 	go func() {
 		if v, err := readSettings(); err == nil {
 			pruneHistory(v.HistoryDays)
@@ -224,6 +225,9 @@ func use(c *client) {
 	}()
 	c.loginID = seq.Add(1)
 	c.setupImages()
+}
+func use(c *client) {
+	prepareLogin(c)
 	if previous := current.Swap(c); previous != nil {
 		previous.cancel()
 		previous.http.CloseIdleConnections()
@@ -342,6 +346,7 @@ func accounts(q command) (any, error) {
 			return nil, err
 		}
 		c.device, c.user, c.token = a.Device, a.UID, a.Token
+		c.userName, c.shared = a.User, a.Shared
 		ctx, cancel := context.WithTimeout(c.ctx, 8*time.Second)
 		defer cancel()
 		if err := c.resumeIdentity(ctx); err != nil {

@@ -90,6 +90,7 @@ func tvCommand(q command) (any, error) {
 			return nil, errors.New("电视登录已取消")
 		}
 		c.user = data.User.Id
+		c.userName = data.User.Name
 		c.token = data.AccessToken
 		c.viewOrder = data.User.orderedViews()
 		use(c)

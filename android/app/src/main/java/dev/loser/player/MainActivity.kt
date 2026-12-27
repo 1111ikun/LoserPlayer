@@ -88,7 +88,7 @@ internal val Shape=RoundedCornerShape(13.dp)
         Button(modifier=modifier.heightIn(min=44.dp),shape=Shape,colors=ButtonDefaults.buttonColors(containerColor=Neon,contentColor=Carbon),onClick=click){Text(text,fontWeight=FontWeight.Bold)}
     }
 }
-@Composable internal fun Field(label:String,value:String,modifier:Modifier=Modifier.fillMaxWidth(),secret:Boolean=false,numeric:Boolean=false,trailing:(@Composable ()->Unit)?=null,change:(String)->Unit){
+@Composable internal fun Field(label:String,value:String,modifier:Modifier=Modifier.fillMaxWidth(),secret:Boolean=false,numeric:Boolean=false,trailing:(@Composable ()->Unit)?=null,submit:((String)->Unit)?=null,change:(String)->Unit){
     val kind=when{secret->KeyboardType.Password;numeric->KeyboardType.Decimal;else->KeyboardType.Text}
     val mask=if(secret)PasswordVisualTransformation() else VisualTransformation.None
     if(!tv){
@@ -110,9 +110,18 @@ internal val Shape=RoundedCornerShape(13.dp)
         var draft by remember{mutableStateOf(TextFieldValue(value,androidx.compose.ui.text.TextRange(0,value.length)))}
         val editor=remember{FocusRequester()}
         fun finish(save:Boolean){
-            if(save)change(draft.text)
+            if(save){change(draft.text);submit?.invoke(draft.text)}
             editing=false
             runCatching{origin.requestFocus()}
+        }
+        var keyboard by remember{mutableStateOf(false)}
+        val remote=TVRemote.link
+        if(!keyboard && remote!=null && TVRemote.tools.b("Supported")){
+            TVPhoneEditor(remote,label,secret,numeric,{keyboard=true}){text->
+                if(text!=null){change(text);submit?.invoke(text)}
+                finish(false)
+            }
+            return
         }
         RemoteAlertDialog(initialFocus=false,onDismissRequest={finish(false)},title={Heading(label)},text={
             val ime=LocalSoftwareKeyboardController.current
@@ -280,6 +289,7 @@ class MainActivity:ComponentActivity(){
 
 @Composable private fun Browser(r:Router){
     ObserveFollowing(r)
+    if(tv && r.login==0L)TVLoginApproval(r)
     val state=rememberSaveableStateHolder()
     val home=key(r.login){
         val scroll=rememberLazyListState()
@@ -516,13 +526,17 @@ class MainActivity:ComponentActivity(){
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=if(tv)10.dp else 22.dp),
                 verticalArrangement=Arrangement.spacedBy(14.dp)){
+                if(r.login==0L){
+                    if(!split)Brand()
+                    RemoteEntry{r.go(Page("remote","电视配对与遥控"))}
+                }
                 if(r.login>0){
                     val active=rows.firstOrNull{it.s("ID")==Api.profile}
                     val host=android.net.Uri.parse(Api.server).host.orEmpty()
                     val account=active?.s("User").orEmpty()
                     PreferenceBanner(R.drawable.pref_user,account.ifBlank{"当前账号"},
                         listOf("已连接",active?.s("Name").orEmpty().ifBlank{host},deviceName).filter{it.isNotBlank()}.joinToString("  ·  "))
-                }else if(!split){Brand();Spacer(Modifier.height(6.dp))}
+                }
                 Column(Modifier.fillMaxWidth().background(Tile,RoundedCornerShape(23.dp))
                     .border(1.dp,Color.White.copy(.065f),RoundedCornerShape(23.dp)).padding(if(tv)15.dp else 18.dp),
                     verticalArrangement=Arrangement.spacedBy(if(tv)8.dp else 12.dp)){
@@ -553,7 +567,7 @@ class MainActivity:ComponentActivity(){
                 if(rows.isNotEmpty())Pill("‹  已保存的服务器"){if(!busy){add=false;error="";pwd="";visible=false}}
                 Hint("填写完整地址，包括协议、端口和路径。")
                 Field("服务器地址   https://",url){url=it}
-                if(tv && r.login==0L)Pill("手机扫码登录"){
+                if(tv && r.login==0L)Pill("MG 扫码登录"){
                     if(url.isBlank())error="请先填写服务器地址" else r.go(Page("tv-login","扫码登录",url.trim(),desc=save))
                 }
                 Field("用户名",user){user=it}
@@ -566,9 +580,6 @@ class MainActivity:ComponentActivity(){
                 Notice(error)
                 Lead(if(busy)"连接中…" else "登录",Modifier.fillMaxWidth(),wide=true){connect()}
                 }
-                }
-                if(r.login==0L)Pill(if(TVRemote.link==null)"局域网遥控 · 无需登录" else "已连接局域网遥控",modifier=Modifier.fillMaxWidth()){
-                    r.go(Page("remote","电视配对与遥控"))
                 }
                 Strip{Pill("播放设置"){r.go(Page("settings","播放设置"))}
                     Pill("网络与代理"){if(url.isBlank())error="请先填写服务器地址" else r.go(Page("network","网络与代理",url.trim()))}}
@@ -981,8 +992,13 @@ private class HomeFeed(val scroll:LazyListState){
         }
         if(search)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
             if(multiple)Pill(if(allScope)"全部来源" else "当前服",allScope){allScope=!allScope;offset=0;term=query.trim();allTerm=if(allScope)term else "";error=""}
-            Field("搜索片名",query,Modifier.weight(1f)){query=it}
-            Lead("搜索"){offset=0;term=query.trim();allTerm=if(allScope)term else "";rememberTerm(term);r.refresh++}
+            fun find(text:String){
+                offset=0;term=text.trim();allTerm=if(allScope)term else ""
+                if(term.isNotEmpty())rememberTerm(term)
+                r.refresh++
+            }
+            Field("搜索片名",query,Modifier.weight(1f),submit=::find){query=it}
+            Lead("搜索"){find(query)}
         }
         if(search && allTerm.isNotBlank()){
             key(allTerm,r.refresh){AcrossServers(r,allTerm)}

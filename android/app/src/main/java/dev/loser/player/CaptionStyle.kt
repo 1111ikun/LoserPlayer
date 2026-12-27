@@ -53,7 +53,7 @@ internal data class CaptionStyle(val scale:Int=100,val ink:Int=0,val shade:Int=0
         applyLive(next)
     }
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-        Box(Modifier.fillMaxWidth().background(Color(0xff353e49),Shape).padding(8.dp),contentAlignment=androidx.compose.ui.Alignment.Center){
+        Box(Modifier.fillMaxWidth().tvReading().background(Color(0xff353e49),Shape).padding(8.dp),contentAlignment=androidx.compose.ui.Alignment.Center){
             Text("字幕预览",Modifier.background(Color(android.graphics.Color.parseColor(style.background))).padding(horizontal=6.dp),
                 textAlign=TextAlign.Center,color=Color(android.graphics.Color.parseColor(style.foreground)),fontSize=(style.scale*.17f).sp)
         }
@@ -67,6 +67,6 @@ internal data class CaptionStyle(val scale:Int=100,val ink:Int=0,val shade:Int=0
         Strip{inkLabels.forEachIndexed{i,s->Pill(s,style.ink==i){set(style.copy(ink=i))}}}
         Hint("字幕背景")
         Strip{shadeLabels.forEachIndexed{i,s->Pill(s,style.shade==i){set(style.copy(shade=i))}}}
-        Hint("自动保存到本机。硬字幕无法调整，图形字幕和内嵌特效可能保留原样。")
+        ReadingHint("自动保存到本机。硬字幕无法调整，图形字幕和内嵌特效可能保留原样。")
     }
 }

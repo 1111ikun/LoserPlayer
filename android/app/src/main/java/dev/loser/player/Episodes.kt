@@ -1,6 +1,7 @@
 package dev.loser.player
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
@@ -12,7 +13,12 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -279,6 +285,19 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
     }
 }
 
+// Stop only the vertical remainder after the episode list has scrolled.
+// At either edge (including a pending page) it can still scroll the other way.
+// If the entire season fits, leave the gesture to the details page.
+internal class EpisodeScrollBoundary(private val state:ScrollableState):NestedScrollConnection {
+    private val scrollable get()=state.canScrollBackward || state.canScrollForward
+
+    override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset =
+        if(scrollable)Offset(0f,available.y) else Offset.Zero
+
+    override suspend fun onPostFling(consumed:Velocity,available:Velocity):Velocity =
+        if(scrollable)Velocity(0f,available.y) else Velocity.Zero
+}
+
 @Composable internal fun EpisodeShelf(r:Router,feed:EpisodeFeed,selected:String,seasonTitle:String,select:(Json)->Unit){
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         Row(Modifier.fillMaxWidth().padding(horizontal=Inset),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -292,8 +311,14 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
                 if(feed.initialId.isNotEmpty())state.scrollToItem(feed.initialIndex())
             }
             if(!tv){
-                // Bounded viewport keeps long seasons lazy, even in the two-pane layout.
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max=if(currentPad==PadLayout.Split)540.dp else 370.dp),
+                val viewport=if(pad){
+                    Modifier.heightIn(max=if(currentPad==PadLayout.Split)540.dp else 370.dp)
+                }else{
+                    // Leave room to scroll the page outside the list on short screens.
+                    Modifier.heightIn(max=minOf(370.dp,LocalConfiguration.current.screenHeightDp.dp*.6f))
+                        .nestedScroll(remember(state){EpisodeScrollBoundary(state)})
+                }
+                LazyColumn(Modifier.fillMaxWidth().then(viewport),
                     state=state,contentPadding=PaddingValues(horizontal=Inset),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     if(feed.before>0)item{EarlierEpisodes(feed)}
                     items(feed.rows,key={it.s("Id")}){ep->

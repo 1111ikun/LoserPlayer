@@ -133,15 +133,15 @@ import kotlinx.coroutines.*
                 }
                 else->{
                     Strip{
-                        Pill("附近电视",mode=="nearby"){mode="nearby";error=""}
+                        Pill("局域网",mode=="nearby"){mode="nearby";error=""}
                         if(owner>0L)Pill("Emby 遥控",mode=="emby"){mode="emby";error=""}
-                        if(owner>0L)Pill("登录电视",mode=="login"){if(owner==0L)error="手机登录后才能为电视授权登录" else{mode="login";error=""}}
+                        if(owner>0L)Pill("MG 登录",mode=="login"){if(owner==0L)error="手机登录后才能为电视授权登录" else{mode="login";error=""}}
                     }
                     when(mode){
                         "nearby"->{
                             SavedDeviceList()
                             Heading(if(SavedRemote.saved.isEmpty())"局域网直连" else "添加其他电视")
-                            Hint("电视在登录页或「我的 → 电视配对与遥控」开启直连。只需同一局域网，切换服务器不必重连。")
+                            Hint("电视打开「手机登录与遥控」，扫码或选择附近电视。配对后可用手机键盘，已登录的手机还可授权原版 Emby 或 MG 登录。")
                             nearby.forEach{device->Pill(device.name,true,Modifier.fillMaxWidth()){pair(device)}}
                             if(nearby.isEmpty())Hint(if(unavailable)"当前网络无法发现设备，请扫码配对" else "正在搜索附近的电视…")
                             Lead("扫描电视二维码",Modifier.fillMaxWidth()){scan()}

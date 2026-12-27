@@ -104,7 +104,7 @@ import androidx.compose.ui.unit.*
     var confirm by remember{mutableStateOf(false)}
     LaunchedEffect(enabled){edit=false;confirm=false}
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(15.dp)){
-        Box(Modifier.fillMaxWidth().height(156.dp).clip(Shape)){
+        Box(Modifier.fillMaxWidth().height(156.dp).tvReading().clip(Shape)){
             Image(painterResource(R.drawable.horizon),null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0x9f08090c),Color.Transparent))))
             Column(Modifier.align(Alignment.BottomStart).padding(19.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
@@ -118,7 +118,7 @@ import androidx.compose.ui.unit.*
             Spacer(Modifier.width(15.dp))
             Text("本机所有服务器共用",color=Gray,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
-        Column(Modifier.fillMaxWidth().background(Tile,Shape).padding(15.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
+        Column(Modifier.fillMaxWidth().tvReading().background(Tile,Shape).padding(15.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
             listOf("首页横图" to "影片或整部剧的横图。","追剧预告" to "有排期时显示下次播出日期。").forEachIndexed{i,pair->
                 if(i==1)HorizontalDivider(color=Gray.copy(.1f))
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)){
@@ -137,16 +137,16 @@ import androidx.compose.ui.unit.*
                 Text(if(enabled)"已连接" else "可选",color=if(enabled)Lime else Gray,fontSize=12.sp)
             }
             Text("用 TMDB 补充横图与排期",fontSize=18.sp,fontWeight=FontWeight.Bold)
-            Hint("凭据在本机加密保存，所有服务器共用。横图不可用时自动回退到媒体服务器。不配置也能看追剧日历。")
+            ReadingHint("凭据在本机加密保存，所有服务器共用。横图不可用时自动回退到媒体服务器。不配置也能看追剧日历。")
             if(edit)Field("API Read Access Token 或 API Key",keyText,secret=true,change=change)
             Strip{
                 Lead(if(edit)"保存并启用" else if(enabled)"更换凭据" else "连接 TMDB"){if(edit)request("tmdb")else edit=true}
                 Pill(if(edit)"取消" else "如何获取凭据"){if(edit){edit=false;change("")}else help=!help}
             }
-            if(help)Hint("登录 themoviedb.org，在个人设置 → API 申请密钥，复制 API 读取访问令牌或 API 密钥到上方。请勿公开分享。")
+            if(help)ReadingHint("登录 themoviedb.org，在个人设置 → API 申请密钥，复制 API 读取访问令牌或 API 密钥到上方。请勿公开分享。")
             if(enabled)Pill(if(confirm)"确认断开连接" else "断开连接"){if(confirm)request("tmdb-clear")else confirm=true}
         }
-        Hint("播出日期仅供参考。只有新集实际入库，播放器才会发出提醒。")
-        Hint("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+        ReadingHint("播出日期仅供参考。只有新集实际入库，播放器才会发出提醒。")
+        ReadingHint("This product uses the TMDB API but is not endorsed or certified by TMDB.")
     }
 }

@@ -155,6 +155,9 @@ private fun deliverKey(activity:ComponentActivity,action:String){
 internal object TVRemote{
     var link by mutableStateOf<TVLink?>(null)
         private set
+    var tools by mutableStateOf(json())
+        private set
+    var editor:RemoteEditor?=null
     var note by mutableStateOf("")
     private var receiver:Job?=null
     private var presses:Channel<RemotePress>?=null
@@ -163,6 +166,8 @@ internal object TVRemote{
     fun close(){
         val current=link
         link=null
+        tools=json()
+        editor=null
         presses?.cancel()
         presses=null
         receiver?.cancel()
@@ -179,38 +184,52 @@ internal object TVRemote{
         presses=queue
         receiver=appScope.launch(Dispatchers.Main.immediate){
             try{
-                if(tv){
-                    while(isActive && grant===link && grant.valid()){
-                        val msg=grant.call("receive")
-                        if(grant!==link || !grant.valid())break
-                        val action=msg.s("Action")
-                        if(action.isEmpty())continue
-                        if(grant.lan && action=="play" && (Api.login==0L || msg.n("LoginID")!=Api.login))continue
-                        if(action=="search" && Api.login==0L)continue
-                        val window=player?:main?:continue
-                        when(action){
-                            "play","search"->if(window.hasWindowFocus() || activeDialog(window)!=null){
-                                activeDialog(window)?.dismiss?.invoke()
-                                if(player!=null)player?.remoteAction(msg) else main?.remoteAction(msg)
-                            }
-                            "pause","resume","toggle","seek","seekTo","stop"->player?.remoteAction(msg)
-                            else->deliverKey(window,action)
+                coroutineScope{
+                    if(grant.lan && grant.peer.isNotEmpty())launch{
+                        var revision=-1L
+                        while(isActive && grant===link){
+                            val update=grant.call("tools",pos=revision)
+                            if(grant!==link)break
+                            if(revision!=update.n("Revision"))tools=update
+                            revision=update.n("Revision")
                         }
                     }
-                }else coroutineScope{
-                    if(grant.lan)launch{while(isActive)grant.call("watch")}
-                    for(press in queue){
-                        if(grant!==link || !grant.valid())break
-                        if(SystemClock.elapsedRealtime()-press.at>550)continue
-                        try{
-                            if(press.key=="play" && press.login!=Api.login)continue
-                            grant.call("send",press.key,press.text,press.pos,press.title)
-                            if(link===grant)note=""
-                        }catch(e:CancellationException){throw e}
-                        catch(e:Exception){
-                            val reason=e.explain()
-                            if(grant.lan || reason.contains("结束") || reason.contains("离线"))throw e
-                            if(link===grant)note=reason
+                    if(tv){
+                        while(isActive && grant===link && grant.valid()){
+                            val msg=grant.call("receive")
+                            if(grant!==link || !grant.valid())break
+                            val action=msg.s("Action")
+                            if(action.isEmpty() || tools.s("Offer").isNotEmpty())continue
+                            if(grant.lan && action=="play" && (Api.login==0L || msg.n("LoginID")!=Api.login))continue
+                            if(action=="search" && Api.login==0L)continue
+                            val window=player?:main?:continue
+                            when(action){
+                                "input","input-cancel"->if(grant.lan && activeDialog(window)!=null){
+                                    editor?.takeIf{it.id==msg.n("Position")}?.finish?.invoke(if(action=="input")msg.s("Value") else null)
+                                }
+                                "play","search"->if(window.hasWindowFocus() || activeDialog(window)!=null){
+                                    activeDialog(window)?.dismiss?.invoke()
+                                    if(player!=null)player?.remoteAction(msg) else main?.remoteAction(msg)
+                                }
+                                "pause","resume","toggle","seek","seekTo","stop"->player?.remoteAction(msg)
+                                else->deliverKey(window,action)
+                            }
+                        }
+                    }else{
+                        if(grant.lan && grant.peer.isEmpty())launch{while(isActive)grant.call("watch")}
+                        for(press in queue){
+                            if(grant!==link || !grant.valid())break
+                            if(SystemClock.elapsedRealtime()-press.at>550)continue
+                            try{
+                                if(press.key=="play" && press.login!=Api.login)continue
+                                grant.call("send",press.key,press.text,press.pos,press.title)
+                                if(link===grant)note=""
+                            }catch(e:CancellationException){throw e}
+                            catch(e:Exception){
+                                val reason=e.explain()
+                                if(grant.lan || reason.contains("结束") || reason.contains("离线"))throw e
+                                if(link===grant)note=reason
+                            }
                         }
                     }
                 }

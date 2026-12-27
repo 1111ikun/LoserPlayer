@@ -112,7 +112,7 @@ import kotlin.math.abs
     var touch by rememberSaveable{mutableStateOf(true)}
     var search by rememberSaveable{mutableStateOf(false)}
     BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter){
-        val height=(maxHeight-310.dp).coerceIn(218.dp,354.dp)
+        val height=(maxHeight-if(link.lan)382.dp else 310.dp).coerceIn(218.dp,354.dp)
         Column(Modifier.widthIn(max=460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=Inset,vertical=8.dp),
             horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(13.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
@@ -124,6 +124,7 @@ import kotlin.math.abs
                 Pill("断开"){SavedRemote.disconnect()}
             }
             Notice(TVRemote.note)
+            if(link.lan)RemoteTools(link)
             if(search){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     Field("在电视上搜索",term,Modifier.weight(1f)){term=it.take(128)}

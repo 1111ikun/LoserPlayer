@@ -25,7 +25,7 @@ import kotlinx.coroutines.*
         val pixels=IntArray(540*540){i->if(bits[i%540,i/540])android.graphics.Color.BLACK else android.graphics.Color.WHITE}
         Bitmap.createBitmap(pixels,540,540,Bitmap.Config.ARGB_8888).asImageBitmap()
     }
-    Image(bitmap,"电视配对码",Modifier.size(196.dp))
+    Image(bitmap,"电视配对码",Modifier.size(196.dp).tvReading())
 }
 
 @Composable internal fun TVPairing(r:Router,address:String="",save:Boolean=false){
@@ -117,7 +117,7 @@ import kotlinx.coroutines.*
         if(!login)Strip{
             Pill("局域网直连",!standard){if(!busy)standard=false}
             if(owner>0)Pill("Emby 遥控",standard){if(!busy)standard=true}
-        } else Heading("手机扫码登录电视")
+        } else Heading("MG 扫码登录")
         Notice(error)
         if(!login && !standard && !invite){
             SavedDeviceList()
@@ -148,7 +148,7 @@ import kotlinx.coroutines.*
             if(pending.isEmpty()){
                 if(!login){
                     AnnounceTV(grant.s("Address"),grant.s("Pin")){discoveryFailed=true}
-                    Heading("在手机上选择附近电视，或扫描二维码")
+                    Heading(if(owner==0L)"手机扫码登录与遥控" else "手机扫码配对")
                 }
                 val qr=if(login)"loserplayer://pair/login/"+grant.s("Code")+"?server="+Uri.encode(grant.s("Server"))
                     else "loserplayer://pair/lan?address="+Uri.encode(grant.s("Address"))+"&fp="+grant.s("Pin")
@@ -156,7 +156,7 @@ import kotlinx.coroutines.*
                 if(login)Heading(grant.s("Code"))
                 Hint(if(login)address else android.os.Build.MODEL+"  ·  同一局域网即可  ·  "+seconds+" 秒")
                 if(discoveryFailed)Hint("无法广播设备，请直接扫码")
-                Hint("手机打开「我的 → 电视配对与遥控」"+if(login)"  ·  "+seconds+" 秒" else "")
+                Hint(if(login)"手机打开「电视配对与遥控 → MG 登录」 · $seconds 秒" else "手机打开「电视配对与遥控」扫码，核对数字后可用手机输入"+if(owner==0L)"或选择「登录电视」。" else "。")
             }else{
                 Text(if(login)pending+"   ·   "+grant.s("Code") else pending,color=Lime,fontSize=36.sp,letterSpacing=3.sp)
                 Hint(when{

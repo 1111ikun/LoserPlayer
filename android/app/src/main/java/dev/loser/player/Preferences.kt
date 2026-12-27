@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
@@ -27,7 +29,7 @@ import kotlinx.coroutines.sync.withLock
 internal val Tile=Color(0xff1b1d21)
 
 @Composable internal fun PreferenceBanner(icon:Int,title:String,detail:String){
-    Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Selection,Tile,Tile)),Shape)
+    Row(Modifier.fillMaxWidth().tvReading().background(Brush.horizontalGradient(listOf(Selection,Tile,Tile)),Shape)
         .border(1.dp,Color.White.copy(.055f),Shape).padding(16.dp),verticalAlignment=Alignment.CenterVertically,
         horizontalArrangement=Arrangement.spacedBy(14.dp)){
         if(icon==R.drawable.launcher)Image(painterResource(icon),null,Modifier.size(44.dp))
@@ -133,12 +135,15 @@ private fun options()=listOf(
     var query by rememberSaveable{mutableStateOf("")}
     var current by rememberSaveable{mutableStateOf("danmu-sources")}
     val groups=remember{options()}
+    val contentTop=remember{FocusRequester()}
+    val updateAction=remember{FocusRequester()}
     val shortcut=listOf(Option("history","播放统计","观看记录、下载与缓存流量",R.drawable.pref_history),
         Option("remote","电视遥控","手机配对与遥控",R.drawable.pref_remote))
     val prefs=commentPrefs()
     val server=settingServer()
+    fun inline(o:Option)=split && o.id !in listOf("accounts","remote","home-editor")
     fun select(o:Option){
-        if(split && o.id !in listOf("accounts","remote","home-editor"))current=o.id
+        if(inline(o))current=o.id
         else r.go(Page(o.id,o.title,Api.server))
     }
     Row(Modifier.fillMaxSize()){
@@ -156,7 +161,7 @@ private fun options()=listOf(
                     }
                 }
             }
-            if(!tv)PrefSearch(query){query=it}
+            PrefSearch(query){query=it}
             if(!split && query.isBlank())Row(horizontalArrangement=Arrangement.spacedBy(11.dp)){
                 for(o in shortcut)Row(Modifier.weight(1f).height(50.dp).action(color=Tile){select(o)},
                     horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
@@ -177,7 +182,12 @@ private fun options()=listOf(
                     rows.forEachIndexed{idx,o->
                         val active=split && current==o.id
                         Row(Modifier.fillMaxWidth().heightIn(min=if(split)41.dp else 72.dp)
-                            .action(active,color=Color.Transparent){select(o)}.padding(horizontal=if(split)11.dp else 15.dp,vertical=6.dp),
+                            .onPreviewKeyEvent{
+                                if(tv && inline(o) && it.type==KeyEventType.KeyDown && it.key==Key.DirectionRight){
+                                    current=o.id
+                                    contentTop.requestFocus();true
+                                }else false
+                            }.action(active,color=Color.Transparent){select(o)}.padding(horizontal=if(split)11.dp else 15.dp,vertical=6.dp),
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                             Icon(painterResource(o.icon),null,Modifier.size(if(split)18.dp else 21.dp),tint=if(active || !split && o.id=="danmu-sources")Lime else Gray)
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
@@ -196,14 +206,15 @@ private fun options()=listOf(
                 }
             }
             if(matches==0)Hint("没找到相关设置，试试「缓存」或「弹幕」。")
-            if(tv){PrefSearch(query){query=it};TvZoomOption()}
+            if(tv)TvZoomOption()
             if(query.isBlank())Pill("退出登录",modifier=Modifier.fillMaxWidth(),click=signOut)
         }
         if(split){
             Box(Modifier.width(1.dp).fillMaxHeight().background(Gray.copy(.09f)))
             Column(Modifier.weight(1f).fillMaxHeight()){
                 val option=(groups.flatten()+shortcut).first{it.id==current}
-                Column(Modifier.padding(horizontal=Inset,vertical=12.dp)){
+                Column(Modifier.fillMaxWidth().padding(horizontal=Inset,vertical=4.dp)
+                    .focusRequester(contentTop).focusProperties{if(tv && current=="updates")down=updateAction}.tvReading().padding(horizontal=8.dp,vertical=6.dp)){
                     Heading(option.title)
                     Hint(option.detail)
                 }
@@ -216,7 +227,7 @@ private fun options()=listOf(
                         "captions"->CaptionPage()
                         "follow-options"->FollowPageOptions(r)
                         "backup"->Backup()
-                        "updates"->Updates()
+                        "updates"->Updates(updateAction)
                         else->Settings(current)
                     }
                 }
@@ -242,6 +253,6 @@ private fun options()=listOf(
         }
         FollowSystemOption(r)
         Pill("查看追剧日历   ›"){calendar=true}
-        Hint("播出预告仅供参考，只有新集入库才会提醒。看完的剧集会保留在追剧列表中。")
+        ReadingHint("播出预告仅供参考，只有新集入库才会提醒。看完的剧集会保留在追剧列表中。")
     }
 }

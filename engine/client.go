@@ -19,7 +19,7 @@ import (
 
 var deviceLabel = "Windows"
 
-const version = "1.0.18"
+const version = "1.0.19"
 
 func platformAgent(label string) string {
 	return "LoserPlayer/" + version + " (" + label + ")"
@@ -58,6 +58,8 @@ type client struct {
 	pages               pageCache
 	warming             atomic.Int32
 	user, token, device string
+	userName            string
+	shared              bool
 	viewOrder           []string
 	http                *http.Client
 	art                 artworkCache
@@ -219,6 +221,10 @@ func (c *client) login(user, password string) error {
 		return errors.New("服务器没有返回登录凭据")
 	}
 	c.user, c.token = auth.User.Id, auth.AccessToken
+	c.userName = auth.User.Name
+	if c.userName == "" {
+		c.userName = user
+	}
 	if auth.User.ServerId == "" {
 		auth.User.ServerId = auth.ServerId
 	}

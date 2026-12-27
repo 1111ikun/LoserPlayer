@@ -12,7 +12,7 @@ func TestBackupVault(t *testing.T) {
 	v := vault{Version: 1}
 	for _, server := range []string{"https://example.invalid", "https://example.invalid/test"} {
 		for _, uid := range []string{"a", "b"} {
-			a := accountRecord{accountLabel{profileKey(server, uid), server, "测试", "登录名"}, uid, "sensitive-auth", strings.Repeat("ab", 16)}
+			a := accountRecord{accountLabel{profileKey(server, uid), server, "测试", "登录名"}, uid, "sensitive-auth", strings.Repeat("ab", 16), false}
 			v.put(a)
 			v.put(a)
 		}

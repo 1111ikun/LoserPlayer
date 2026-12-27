@@ -223,7 +223,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
             if(section==0){
                 item {
                     Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        Hint(server)
+                        ReadingHint(server)
                         Strip{
                             if(video)Pill("跟随页面",selected==""){select("")}
                             val direct=if(video)"direct" else ""
@@ -233,7 +233,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                         Toggle("仅在跨域播放时切换线路",rules.b("SameOriginPage")){same->
                             applyRule{put("SameOriginPage",same);if(same && s("VideoOrigin")==model.s("Origin"))put("VideoIP","")}
                         }
-                        Hint("开启后，同域播放沿用页面线路。关闭后，同一个域名也能分开设置。")
+                        ReadingHint("开启后，同域播放沿用页面线路。关闭后，同一个域名也能分开设置。")
                         if(sources.isEmpty())Pill("添加订阅或单个节点"){tab(1)}
                     }
                 }
@@ -244,7 +244,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                         Field("订阅 URL 或节点分享链接",link){if(busy.isEmpty())link=it}
                         Pill("本次订阅线路  ·  "+transfer.name+"   ›",true){if(busy.isEmpty())pick=true}
                         Strip{Pill("添加订阅"){request("feed")};Pill("添加单个节点"){request("node")}}
-                        Hint("链接明文显示，保存时加密。更新失败后可选 CF 优选或已有节点重试。")
+                        ReadingHint("链接明文显示，保存时加密。更新失败后可选 CF 优选或已有节点重试。")
                     }
                 }
             }
@@ -258,7 +258,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                             Heading("弹幕源")
                             Lead("＋ 添加来源"){if(busy.isEmpty()){editProvider();editing="";note=""}}
                         }
-                        Hint("本机所有服务器共用。先读本服，缺少弹幕时同时查询 $enabled 个已启用来源，优先显示首选结果。")
+                        ReadingHint("本机所有服务器共用。先读本服，缺少弹幕时同时查询 $enabled 个已启用来源，优先显示首选结果。")
                     }
                 }
                 item{
@@ -300,9 +300,9 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                                     val saved=providers.any{it.s("ID")==id && it.b("Signed")}
                                     Field(if(saved)"AppId，留空保留" else "AppId",dmAppID){if(busy.isEmpty())dmAppID=it}
                                     Field(if(saved)"AppSecret，两项留空保留" else "AppSecret",dmSecret,secret=true){if(busy.isEmpty())dmSecret=it}
-                                    Hint("仅填写该来源分配的凭据。官方地址为 https://api.dandanplay.net。更换地址需重填两项，关闭签名并保存会移除凭据。")
-                                }else Hint("普通兼容源只需填写地址。官方接口或要求 AppId 的来源请打开签名。")
-                                Hint("启用后会发送片名、年份、季集号和搜索词。地址与签名凭据在本机加密保存。")
+                                    ReadingHint("仅填写该来源分配的凭据。官方地址为 https://api.dandanplay.net。更换地址需重填两项，关闭签名并保存会移除凭据。")
+                                }else ReadingHint("普通兼容源只需填写地址。官方接口或要求 AppId 的来源请打开签名。")
+                                ReadingHint("启用后会发送片名、年份、季集号和搜索词。地址与签名凭据在本机加密保存。")
                                 Notice(note)
                             }
                         },confirmButton={Lead(if(id.isEmpty())"添加并设为首选" else "保存修改"){
@@ -334,8 +334,8 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                                 if(model.s("Last").isNotEmpty())Pill("使用上次播放源"){origin(model.s("Last"))}
                                 Pill("使用页面域名"){origin(model.s("Origin"))}
                             }
-                        }else Hint(model.s("Origin"))
-                        Hint("只测试 IPv4，按下载速度排序，每轮最多使用 200 MB。")
+                        }else ReadingHint(model.s("Origin"))
+                        ReadingHint("只测试 IPv4，按下载速度排序，每轮最多使用 200 MB。")
                         val ip=rules.s(mode+"IP")
                         Strip{
                             Pill("开始测速"){request("edges")}

@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -79,7 +80,7 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
-@Composable internal fun Updates(){
+@Composable internal fun Updates(primary:FocusRequester?=null){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var route by remember { mutableStateOf(TransferRoute()) }
@@ -158,6 +159,53 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
         if(retry.isNotBlank())run(retry,picked)
         else if(!info.b("Available"))run("check",picked)
         retry=""
+    }
+    if(tv){
+        val action=primary?:remember{FocusRequester()}
+        val reading=remember{FocusRequester()}
+        LaunchedEffect(busy){
+            if(busy=="download")reading.requestFocus()
+        }
+        val size=info.n("Size").coerceAtLeast(1)
+        val fraction=(progress.toFloat()/size).coerceIn(0f,1f)
+        Column(Modifier.fillMaxSize().padding(horizontal=Inset,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(14.dp,10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(note.ifBlank{"更新失败"},Modifier.weight(1f),color=if(error.isBlank())Lime else Warning,
+                        fontWeight=FontWeight.Bold,fontSize=16.sp)
+                    if(busy=="download")Text(bytes(progress)+" / "+bytes(size)+"   "+(fraction*100).toInt()+"%",color=TextInk,fontSize=14.sp)
+                }
+                if(busy=="download")LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),color=Lime)
+                else if(busy!="")LinearProgressIndicator(Modifier.fillMaxWidth(),color=Lime)
+                Strip{
+                    // Keep one focus target as check / download / install changes state.
+                    val next=when{
+                        busy=="install"->"正在验证…"
+                        stopping && busy!=""->"正在取消…"
+                        busy!=""->"取消"
+                        !info.b("Available")->"检查更新"
+                        info.s("Path").isBlank()->"下载更新   ·   "+bytes(size)
+                        else->"安装更新"
+                    }
+                    Lead(next,Modifier.focusRequester(action).focusProperties{down=reading}){
+                        when{
+                            busy=="install" || stopping && busy!=""->Unit
+                            busy!=""->stop()
+                            !info.b("Available")->run("check")
+                            info.s("Path").isBlank()->run("download")
+                            else->run("install")
+                        }
+                    }
+                    if(busy=="")Pill("线路 · "+route.name){select=true}
+                    else Text(route.name,color=Gray,fontSize=14.sp)
+                }
+            }
+            val notes=if(info.b("Available"))info.s("Notes") else ""
+            val detail=listOf(error,notes).filter{it.isNotBlank()}.joinToString("\n\n")
+            TvReadingPane(detail.ifBlank{"当前版本 "+BuildConfig.VERSION_NAME+"\n下载较慢时，可切换线路。线路选择仅对本次更新生效。"},
+                Modifier.fillMaxWidth().weight(1f).focusRequester(reading).focusProperties{up=action})
+        }
+        return
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(14.dp)){
         PreferenceBanner(R.drawable.launcher,"Loser Player",deviceName+"  ·  当前版本 "+BuildConfig.VERSION_NAME)

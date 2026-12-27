@@ -38,11 +38,13 @@ var localDevice = lanDevice{account: current.Load, store: lanStore{crypt: localC
 
 type lanMessage struct {
 	tvEvent
-	Scope string `json:",omitempty"`
-	Title string `json:",omitempty"`
+	Login *lanLogin `json:",omitempty"`
+	Scope string    `json:",omitempty"`
+	Title string    `json:",omitempty"`
 }
 
 type lanSession struct {
+	tools           lanTools
 	store           *lanStore
 	auto            bool
 	identity        tls.Certificate
@@ -100,6 +102,8 @@ func (c *lanDevice) lanCommand(q command) (any, error) {
 		case <-time.After(time.Second):
 			return lanInfo{}, nil
 		}
+	case "tools", "input-open", "input-close", "input-send", "input-cancel", "login-info", "login-offer", "login-decline", "login-accept":
+		return s.toolCommand(q)
 	case "watch":
 		select {
 		case <-s.ctx.Done():
@@ -134,6 +138,10 @@ func (c *lanDevice) lanCommand(q command) (any, error) {
 	case "send":
 		select {
 		case <-s.active:
+			// Do not queue presses on the phone while the TV owns the decision.
+			if !s.tv && s.tools.confirming() {
+				return true, nil
+			}
 			ev := tvEvent{q.Event, q.Text, q.Position}
 			if !s.tv && validLANEvent(ev) && ev.Action == "play" {
 				user := c.account()
@@ -144,7 +152,7 @@ func (c *lanDevice) lanCommand(q command) (any, error) {
 				if scope == "" {
 					return nil, errLAN
 				}
-				if s.writeFrame(lanMessage{ev, scope, shortTitle(q.Title)}) {
+				if s.writeFrame(lanMessage{tvEvent: ev, Scope: scope, Title: shortTitle(q.Title)}) {
 					return true, nil
 				}
 			} else if !s.tv && validLANEvent(ev) && s.send(ev) {
@@ -378,7 +386,7 @@ func shortTitle(s string) string {
 }
 func lanFrames(conn *tls.Conn) *bufio.Scanner {
 	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 4096), 4096)
+	sc.Buffer(make([]byte, 4096), 256<<10)
 	return sc
 }
 func (s *lanSession) info() lanInfo {
@@ -502,6 +510,7 @@ func (s *lanSession) read(scan *bufio.Scanner) {
 		}
 		close(s.active)
 		go func() {
+			s.send(tvEvent{Action: "ping", Position: 1})
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -535,20 +544,25 @@ func (s *lanSession) read(scan *bufio.Scanner) {
 		default:
 			return
 		}
-		if !s.tv {
-			if ev.Action != "pong" {
+		if s.tv && ev.Action == "ping" || !s.tv && ev.Action == "pong" {
+			// An old peer ignores Position and replies with a plain pong.
+			// Write the acknowledgement before advertising tools to the TV UI.
+			if s.tv && !s.send(tvEvent{Action: "pong", Position: ev.Position}) {
 				return
+			}
+			if ev.Position == 1 && len(s.peer.Cert) > 0 {
+				s.tools.enable()
 			}
 			continue
 		}
-		if ev.Action == "ping" {
-			if !s.send(tvEvent{Action: "pong"}) {
-				return
-			}
+		if s.handleTool(packet) {
 			continue
 		}
-		if !validLANEvent(ev) {
+		if !s.tv || !validLANEvent(ev) {
 			return
+		}
+		if s.tools.confirming() {
+			continue
 		}
 		if ev.Action == "play" {
 			// Validate against the active TV library at dequeue time.
