@@ -176,7 +176,14 @@ func TestDiskAheadAndReuse(t *testing.T) {
 	if s.snapshot().DiskAhead != 64*mib {
 		t.Fatal(s.snapshot())
 	}
+	s.buffer(command{Paused: true, Duration: s.session.Duration, Buffered: 16})
+	end := s.snapshot().BufferEndMs
 	assertRead(t, s, 1024, 4*mib)
+	assertRead(t, s, 32*mib, 1024)
+	s.buffer(command{Paused: true, Duration: s.session.Duration, Position: 32 * 10_000_000})
+	if end != 80_000 || s.snapshot().BufferEndMs != end {
+		t.Fatal(end, s.snapshot())
+	}
 	if s.snapshot().Requests != m.Requests {
 		t.Fatal("missed prefetch")
 	}
@@ -248,5 +255,41 @@ func TestSpaceBudgetAndReuse(t *testing.T) {
 	}
 	if d.through(start+500, size, size) != start+500 {
 		t.Fatal("evicted interval still cached")
+	}
+}
+
+func TestSeekKeepsOnlyContiguousBufferedEnd(t *testing.T) {
+	const second = 10_000_000
+	s := &stream{size: 100 * mib, cursor: 20 * mib}
+	sample := command{Position: 10 * second, Duration: 100 * second, Buffered: 10}
+	s.measureBuffer(sample, 60*mib)
+	if m := s.snapshot(); m.BufferEndMs != 60000 || m.DiskAhead != 40*mib {
+		t.Fatal(m)
+	}
+	// Decoder queue is temporarily empty but the same extent is cached.
+	s.cursor = 44 * mib
+	sample.Position, sample.Buffered = 34*second, 0
+	s.measureBuffer(sample, 60*mib)
+	if m := s.snapshot(); m.BufferEndMs != 60000 || m.DiskAhead != 16*mib {
+		t.Fatal(m)
+	}
+	// A real cache gap after a backwards seek must still be reflected.
+	s.cursor = 4 * mib
+	sample.Position = 4 * second
+	s.measureBuffer(sample, 12*mib)
+	if m := s.snapshot(); m.BufferEndMs != 12000 {
+		t.Fatal(m)
+	}
+	// Do not project 8 MiB from the previous location onto uncached data.
+	s.cursor = 90 * mib
+	sample.Position = 90 * second
+	s.measureBuffer(sample, s.cursor)
+	if m := s.snapshot(); m.BufferEndMs != 90000 || m.DiskAhead != 0 {
+		t.Fatal(m)
+	}
+	sample.Buffered = 20
+	s.measureBuffer(sample, s.cursor)
+	if m := s.snapshot(); m.BufferEndMs != 100000 {
+		t.Fatal(m)
 	}
 }

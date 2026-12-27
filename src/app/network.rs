@@ -120,9 +120,12 @@ fn show_source(n: &NetworkUI, index: i32) {
 }
 fn reset_danmu(n: &NetworkUI) {
     n.set_dm_edit(-1);
-    n.set_dm_remove(-1);
+    n.set_dm_remove(SharedString::default());
     n.set_dm_name("".into());
     n.set_danmu("".into());
+    n.set_dm_signed(false);
+    n.set_dm_app_id("".into());
+    n.set_dm_secret("".into());
 }
 
 fn populate_danmu(n: &NetworkUI, data: &Value) {
@@ -136,6 +139,7 @@ fn populate_danmu(n: &NetworkUI, data: &Value) {
             enabled: s["Enabled"] == true,
             preferred: s["Preferred"] == true,
             custom: s["Custom"] == true,
+            signed: s["Signed"] == true,
         })
         .collect::<Vec<_>>();
     n.set_enabled_count(sources.iter().filter(|r| r.enabled).count() as i32);
@@ -321,8 +325,15 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
         }
         return;
     }
+    if action == "dm-back" {
+        reset_danmu(&n);
+        return;
+    }
     if n.get_busy() {
         return;
+    }
+    if action.starts_with("danmu-") || action == "dm-change" {
+        ui.set_setting_note("".into());
     }
     notice(&n, "", false);
     let mut kind = action;
@@ -503,10 +514,6 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             video = n.get_video_mode();
             reset_edges(&n);
         }
-        "dm-back" => {
-            reset_danmu(&n);
-            return;
-        }
         "dm-change" | "danmu-toggle" | "danmu-remove" | "danmu-first" | "danmu-edit"
         | "danmu-test" => {
             let Some(row) = n.get_dm_entries().row_data(index as usize) else {
@@ -516,14 +523,20 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
                 reset_danmu(&n);
                 n.set_dm_edit(index);
                 n.set_dm_name(row.name);
+                n.set_dm_signed(row.signed);
                 return;
             }
-            if action == "danmu-remove" && n.get_dm_remove() != index {
-                n.set_dm_remove(index);
-                notice(&n, "再次点击移除会删除此来源和已保存的地址。", true);
-                return;
+            if action == "danmu-remove" {
+                if !row.custom || row.id.is_empty() {
+                    return;
+                }
+                if n.get_dm_remove() != row.id {
+                    n.set_dm_remove(row.id);
+                    return;
+                }
+            } else {
+                n.set_dm_remove(SharedString::default());
             }
-            n.set_dm_remove(-1);
             id = row.id.to_string();
         }
         "apply" | "get" | "probe" | "tmdb" | "tmdb-clear" | "danmu-add" | "danmu-defaults" => {}
@@ -554,6 +567,11 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
     if matches!(action, "danmu-add" | "danmu-edit") {
         q["password"] = json!(n.get_danmu().trim());
         q["text"] = json!(n.get_dm_name().trim());
+        if n.get_dm_signed() {
+            q["DanmuAuth"] = json!({
+                "AppID":n.get_dm_app_id().trim(),"AppSecret":n.get_dm_secret().trim()
+            });
+        }
     }
     if action == "import" {
         q["password"] = json!(n.get_link().as_str());
@@ -569,6 +587,7 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             "test-nodes" => "正在通过节点连接当前服务器…",
             "edges" => "正在准备 IPv4 优选，可随时停止…",
             "probe" => "正在测试连接，不发送登录信息…",
+            "danmu-test" => "正在搜索并读取测试集弹幕…",
             "feed" | "refresh" => "正在下载并读取订阅…",
             "get" => "正在读取线路…",
             _ => "正在保存…",

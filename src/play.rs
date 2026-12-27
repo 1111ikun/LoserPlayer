@@ -742,13 +742,12 @@ pub fn run(
                     .property("demuxer-cache-state/fw-bytes")
                     .parse::<i64>()
                     .unwrap_or_default();
-                stats = json!({"op":"stats","key":key,"ready":true,"duration":ticks(sample.duration),"paused":p.property("pause")=="yes","buffered":sample.buffered,"forward":forward});
+                stats = json!({"op":"stats","key":key,"ready":true,"position":ticks(position),"duration":ticks(sample.duration),"paused":p.property("pause")=="yes","buffered":sample.buffered,"forward":forward});
             }
             if meta["PreloadNext"] == true && ready && !seeking {
                 // The engine can recover a missing playlist. Send the settled
                 // playhead even when the asynchronous list hasn't arrived yet.
                 stats["DiskNext"] = json!(true);
-                stats["Position"] = json!(ticks(position));
                 stats["Constrained"] = json!(p.property("paused-for-cache") == "yes");
                 if let Some(n) = next_episode(&episodes, current) {
                     stats["NextID"] = episodes[n]["Id"].clone();
@@ -775,12 +774,10 @@ pub fn run(
                         }
                     }
                 }
-                let ahead = sample.stat["DiskAhead"].as_f64().unwrap_or_default();
-                let extra = ahead * sample.duration / size as f64;
-                sample.stat["AheadSeconds"] = json!(extra);
-                sample.buffered += extra;
+                let end = sample.stat["BufferEndMs"].as_f64().unwrap_or_default() / 1000.;
+                sample.buffered = sample.buffered.max(end - position);
                 if sample.duration > 0. {
-                    sample.buffered = sample.buffered.min((sample.duration - sample.pos).max(0.));
+                    sample.buffered = sample.buffered.min((sample.duration - position).max(0.));
                 }
             }
             if ready {

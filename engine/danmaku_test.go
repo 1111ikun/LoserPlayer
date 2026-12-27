@@ -101,7 +101,7 @@ func TestDanmuServiceMatchingAndPrivacy(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c := discoveryClient(t, "https://library.invalid")
 	for _, bad := range []string{"https://user:secret@host", "https://api.dandanplay.net", "https://host/?key=secret", "file:///tmp", "https://host#key"} {
-		if _, e := danmuEndpoint(bad); e == nil {
+		if _, e := danmuEndpoint(bad, false); e == nil {
 			t.Fatal("accepted invalid endpoint")
 		}
 	}
@@ -126,7 +126,7 @@ func TestDanmuServiceMatchingAndPrivacy(t *testing.T) {
 		switch r.URL.Path {
 		case "/private/api/v2/match":
 			raw, _ := io.ReadAll(r.Body)
-			if r.Method != "POST" || string(raw) != `{"fileName":"追剧测试 S02E03.mkv","matchMode":"fileNameOnly"}` {
+			if r.Method != "POST" || string(raw) != `{"fileName":"追剧测试 S02E03"}` {
 				t.Fatal("unexpected data sent to service")
 			}
 			if matched {

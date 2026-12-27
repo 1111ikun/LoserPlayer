@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -76,14 +74,20 @@ func (d *danmuSession) reset() {
 var errDanmu = errors.New("弹幕服务不可用，请检查地址或稍后重试")
 var errDanmuData = errors.New("弹幕格式不支持，请使用弹弹play JSON 或 B 站 XML")
 
-func danmuEndpoint(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
+func danmuEndpoint(raw string, signed bool) (string, error) {
+	raw = strings.TrimFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) })
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 2048 || !mediaTarget(u) || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "\\\r\n\t#") {
 		return "", errors.New("请填写弹幕服务根地址，可含路径，不能包含账号密码、查询串或片段")
 	}
-	if strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "api.dandanplay.net") {
-		return "", errors.New("官方接口需要应用授权，请填写已授权的兼容服务地址")
+	if strings.EqualFold(u.Hostname(), "github.com") {
+		return "", errors.New("这是 GitHub 项目页，请填写部署后的弹幕服务地址")
+	}
+	if signed && u.Scheme != "https" {
+		return "", errors.New("签名验证需要 HTTPS 服务地址")
+	}
+	if !signed && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "api.dandanplay.net") {
+		return "", errors.New("弹弹play 官方接口需要开启签名验证并填写 AppId 和 AppSecret")
 	}
 	base := strings.TrimRight(u.String(), "/")
 	for _, suffix := range []string{"/api/v2/match", "/api/v2/search/episodes", "/api/v2/search/anime"} {
@@ -91,7 +95,9 @@ func danmuEndpoint(raw string) (string, error) {
 			return strings.TrimSuffix(base, suffix) + "/api/v2", nil
 		}
 	}
-	if !strings.HasSuffix(base, "/api/v2") {
+	if strings.HasSuffix(base, "/api") {
+		base += "/v2"
+	} else if !strings.HasSuffix(base, "/api/v2") {
 		base += "/api/v2"
 	}
 	return base, nil
@@ -109,93 +115,6 @@ func shortDanmu(s string, limit int) string {
 	return s
 }
 
-func parseDanmu(raw []byte) ([]danmuLine, error) {
-	raw = bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	if len(raw) > 6*mib {
-		return nil, errDanmuData
-	}
-	var out []danmuLine
-	add := func(p, msg string, xmlStyle bool) {
-		if len(out) >= 50000 || len(p) > 512 || len(msg) > 1024 {
-			return
-		}
-		parts := strings.SplitN(p, ",", 5)
-		idx := 2
-		if xmlStyle {
-			idx = 3
-		}
-		if len(parts) <= idx {
-			return
-		}
-		at, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-		if err != nil || math.IsNaN(at) || at < 0 || at > 86400 {
-			return
-		}
-		mode, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
-		switch mode {
-		case 1, 2, 3:
-			mode = 1
-		case 4, 5:
-		default:
-			return
-		}
-		color, err := strconv.ParseUint(strings.TrimSpace(parts[idx]), 10, 32)
-		if err != nil || color > 0xffffff {
-			color = 0xffffff
-		}
-		if s := shortDanmu(msg, 70); s != "" {
-			out = append(out, danmuLine{int(math.Round(at * 1000)), mode, int(color), s})
-		}
-	}
-	if raw[0] == '<' {
-		dec := xml.NewDecoder(bytes.NewReader(raw))
-		var valid bool
-		for {
-			token, err := dec.Token()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, errDanmuData
-			}
-			start, ok := token.(xml.StartElement)
-			if !ok {
-				continue
-			}
-			if start.Name.Local == "i" {
-				valid = true
-			}
-			if start.Name.Local != "d" {
-				continue
-			}
-			var m string
-			if dec.DecodeElement(&m, &start) != nil {
-				return nil, errDanmuData
-			}
-			for _, attr := range start.Attr {
-				if attr.Name.Local == "p" {
-					add(attr.Value, m, true)
-				}
-			}
-		}
-		if !valid {
-			return nil, errDanmuData
-		}
-	} else {
-		type comment struct{ P, M string }
-		var v struct{ Comments []comment }
-		if json.Unmarshal(raw, &v) != nil || v.Comments == nil {
-			return nil, errDanmuData
-		}
-		for _, x := range v.Comments {
-			add(x.P, x.M, false)
-		}
-	}
-	return filterDanmu(out), nil
-}
 func filterDanmu(out []danmuLine) []danmuLine {
 	slices.SortStableFunc(out, func(a, b danmuLine) int { return a.At - b.At })
 	// Keep a bounded, time-distributed sample on very dense episodes.
@@ -219,41 +138,73 @@ func filterDanmu(out []danmuLine) []danmuLine {
 	}
 	if len(rows) > 12000 {
 		for i := 0; i < 12000; i++ {
-			rows[i] = rows[i*len(rows)/12000]
+			rows[i] = rows[int64(i)*int64(len(rows)-1)/11999]
 		}
-		rows = rows[:12000]
+		rows = slices.Clone(rows[:12000])
 	}
+	clear(out[len(rows):])
 	return slices.Clip(rows)
 }
 
-func (c *client) dmRequest(ctx context.Context, endpoint string, body []byte, library bool) ([]byte, error) {
+// Only library requests may carry media-server credentials. Service paths
+// are built locally from a validated provider, never from a search response.
+func (c *client) dmOpen(ctx context.Context, provider *dmProvider, endpoint string, body []byte) (io.ReadCloser, error) {
 	method := "GET"
 	if body != nil {
 		method = "POST"
+	}
+	if provider != nil {
+		endpoint = provider.Base + endpoint
 	}
 	req, e := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 	if e != nil {
 		return nil, errDanmu
 	}
 	req.Header.Set("User-Agent", agent)
-	if library {
+	if provider == nil {
 		c.authorize(req)
+	} else if provider.Auth != nil {
+		if err := provider.Auth.sign(req, time.Now()); err != nil {
+			return nil, err
+		}
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, e := c.http.Do(req)
 	if e != nil {
+		if provider != nil {
+			return nil, dmConnectionError(e)
+		}
 		return nil, errDanmu
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp.Body, nil
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 404 && library {
+	if resp.StatusCode == 404 && provider == nil {
 		return nil, nil
 	}
-	if resp.StatusCode != 200 {
-		return nil, errDanmu
+	if provider != nil && resp.StatusCode == http.StatusNotFound && strings.Contains(req.URL.Path, "/comment/") {
+		var v struct{ Comments []json.RawMessage }
+		raw, _ := readLimited(resp.Body, 4096)
+		if json.Unmarshal(raw, &v) == nil && v.Comments != nil && len(v.Comments) == 0 {
+			return nil, nil
+		}
 	}
-	b, e := readLimited(resp.Body, 6*mib)
+	if provider != nil {
+		return nil, dmResponseError(resp)
+	}
+	return nil, errDanmu
+}
+
+func (c *client) dmRequest(ctx context.Context, provider *dmProvider, endpoint string, body []byte) ([]byte, error) {
+	stream, err := c.dmOpen(ctx, provider, endpoint, body)
+	if err != nil || stream == nil {
+		return nil, err
+	}
+	defer stream.Close()
+	b, e := readLimited(stream, 6*mib)
 	if e != nil {
 		return nil, errDanmu
 	}
@@ -263,6 +214,9 @@ func (c *client) dmRequest(ctx context.Context, endpoint string, body []byte, li
 type dmHit struct {
 	EpisodeID                json.Number
 	AnimeTitle, EpisodeTitle string
+	Type, TypeDescription    string
+	EpisodeNumber            json.RawMessage
+	byTMDB                   bool // Set locally for official searches restricted to this work.
 }
 
 func dmChoices(hits []dmHit) []danmuChoice {
@@ -270,7 +224,7 @@ func dmChoices(hits []dmHit) []danmuChoice {
 	seen := map[string]bool{}
 	for _, h := range hits {
 		id := h.EpisodeID.String()
-		if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 || seen[id] {
+		if !validDanmuID(id) || seen[id] {
 			continue
 		}
 		seen[id] = true
@@ -284,135 +238,6 @@ func dmChoices(hits []dmHit) []danmuChoice {
 		}
 	}
 	return list
-}
-func (c *client) dmMatch(ctx context.Context, base string, it item, query string, manual bool) ([]danmuChoice, bool, error) {
-	it = commentItem(it)
-	name := it.Name
-	original := commentTitle(it.OriginalTitle)
-	if it.Type == "Episode" {
-		name = it.SeriesName
-		original = ""
-		if query == "" && name == "" && shareID(it.SeriesId) {
-			if show, e := pickerAnchor(ctx, c, it.SeriesId); e == nil && show.Type == "Series" {
-				name, original = commentTitle(show.Name), commentTitle(show.OriginalTitle)
-			}
-		}
-	}
-	if name == "" {
-		name = original
-	}
-	name = shortDanmu(name, 120)
-	if query != "" {
-		name = shortDanmu(commentTitle(query), 120)
-	}
-	if name == "" {
-		return nil, false, errors.New("缺少片名，无法搜索弹幕")
-	}
-	var failed bool
-	if !manual && (it.Type != "Episode" || it.ParentIndexNumber > 0 && it.IndexNumber > 0) {
-		file := name
-		if it.Type == "Episode" {
-			file += fmt.Sprintf(" S%02dE%02d", it.ParentIndexNumber, it.IndexNumber)
-		}
-		body, _ := json.Marshal(map[string]any{"fileName": file + ".mkv", "matchMode": "fileNameOnly"})
-		attempt, stop := context.WithTimeout(ctx, 2500*time.Millisecond)
-		raw, e := c.dmRequest(attempt, base+"/match", body, false)
-		stop()
-		var match struct {
-			IsMatched bool
-			Matches   []dmHit
-		}
-		if e == nil && json.Unmarshal(raw, &match) == nil {
-			if list := dmChoices(match.Matches); len(list) > 0 {
-				return list, match.IsMatched && len(list) == 1, nil
-			}
-		} else {
-			failed = true
-		}
-	}
-	args := url.Values{}
-	if query == "" && it.Type == "Episode" && it.IndexNumber > 0 {
-		args.Set("episode", strconv.Itoa(it.IndexNumber))
-	}
-	list, err := c.searchComments(ctx, base, args, name)
-	if err != nil || len(list) > 0 || query != "" {
-		return list, false, err
-	}
-	// Only retry an alternative display title when the primary search is
-	// empty. An episode's own OriginalTitle can be a spoiler, not a series.
-	if it.Type == "Episode" && shareID(it.SeriesId) && original == "" {
-		if show, e := pickerAnchor(ctx, c, it.SeriesId); e == nil && show.Type == "Series" {
-			original = commentTitle(show.OriginalTitle)
-		}
-	}
-	if original != "" && titleKey(original) != titleKey(name) {
-		list, err = c.searchComments(ctx, base, args, shortDanmu(original, 120))
-	}
-	if failed && len(list) == 0 {
-		err = errDanmu
-	}
-	return list, false, err
-}
-
-func (c *client) searchComments(ctx context.Context, base string, args url.Values, name string) ([]danmuChoice, error) {
-	attempt, stop := context.WithTimeout(ctx, 2*time.Second)
-	episodes, err := c.searchEpisodes(attempt, base, args, name)
-	stop()
-	if ctx.Err() != nil || len(episodes) > 0 {
-		return episodes, err
-	}
-	// Some v2 servers only expose the title -> bangumi -> episodes flow.
-	// Never infer an episode ID from a work ID, even if there is just one hit.
-	raw, e := c.dmRequest(ctx, base+"/search/anime?"+url.Values{"keyword": {name}}.Encode(), nil, false)
-	var data struct {
-		Animes []struct {
-			AnimeID    json.Number
-			AnimeTitle string
-		}
-	}
-	if e != nil || json.Unmarshal(raw, &data) != nil || data.Animes == nil {
-		return nil, err
-	}
-	var list []danmuChoice
-	seen := map[string]bool{}
-	for _, a := range data.Animes {
-		id := a.AnimeID.String()
-		title := shortDanmu(a.AnimeTitle, 80)
-		if n, e := strconv.ParseUint(id, 10, 64); e != nil || n == 0 || seen[id] || title == "" {
-			continue
-		}
-		seen[id] = true
-		list = append(list, danmuChoice{"a" + id, title + " · 选择分集"})
-		if len(list) >= 100 {
-			break
-		}
-	}
-	return list, nil
-}
-
-func (c *client) searchEpisodes(ctx context.Context, base string, args url.Values, name string) ([]danmuChoice, error) {
-	args.Set("anime", name)
-	raw, e := c.dmRequest(ctx, base+"/search/episodes?"+args.Encode(), nil, false)
-	if e != nil {
-		return nil, e
-	}
-	var data struct {
-		Animes []struct {
-			AnimeTitle string
-			Episodes   []dmHit
-		}
-	}
-	if json.Unmarshal(raw, &data) != nil || data.Animes == nil {
-		return nil, errDanmu
-	}
-	var hits []dmHit
-	for _, a := range data.Animes {
-		for _, ep := range a.Episodes {
-			ep.AnimeTitle = a.AnimeTitle
-			hits = append(hits, ep)
-		}
-	}
-	return dmChoices(hits), nil
 }
 func readDanmuFile(name string) ([]danmuLine, error) {
 	path, err := selectDanmuFile(name)
@@ -538,7 +363,11 @@ func (c *client) danmaku(q command) (danmuView, error) {
 	if q.Kind != "search" {
 		d.lastID, d.last = "", danmuView{}
 	}
-	ctx, cancel := context.WithTimeout(owner.ctx, 15*time.Second)
+	timeout := 15 * time.Second
+	if custom && q.Kind != "local" && q.Kind != "link" {
+		timeout = dmFetchTimeout + 3*time.Second
+	}
+	ctx, cancel := context.WithTimeout(owner.ctx, timeout)
 	d.stop = cancel
 	d.Unlock()
 	defer cancel()
@@ -549,7 +378,7 @@ func (c *client) danmaku(q command) (danmuView, error) {
 		if q.Kind == "local" || (!legacy && v.Selected == "" && (q.Kind == "enable" || q.Kind == "auto")) {
 			v.Origin = "本服"
 			sub, stop := context.WithTimeout(ctx, 2200*time.Millisecond)
-			raw, localErr := owner.dmRequest(sub, owner.root.String()+"/emby/api/danmu/"+url.PathEscape(q.ID)+"/raw", nil, true)
+			raw, localErr := owner.dmRequest(sub, nil, owner.root.String()+"/emby/api/danmu/"+url.PathEscape(q.ID)+"/raw", nil)
 			stop()
 			if localErr == nil {
 				v.Lines, localErr = parseDanmu(raw)

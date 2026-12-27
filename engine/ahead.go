@@ -5,12 +5,42 @@ import (
 	"time"
 )
 
+// Keep an absolute endpoint. During a seek the decoder temporarily reports
+// an empty packet queue. A previously measured end is still valid while the
+// same contiguous disk run covers it. A hole or eviction must release it.
+// Called under diskMu. Position and Duration are media ticks, Buffered is seconds.
+func (s *stream) measureBuffer(q command, through int64) {
+	ahead := through - s.cursor
+	prior := s.bufferedThrough
+	s.bufferedThrough = through
+	s.update(func(m *metrics) {
+		m.DiskAhead = ahead
+		duration := q.Duration / 10000
+		if duration <= 0 {
+			m.BufferEndMs = 0
+			return
+		}
+		queue := int64(min(float64(duration), max(0, q.Buffered)*1000))
+		extra := int64(float64(ahead) / float64(s.size) * float64(duration))
+		end := min(duration, max(0, q.Position/10000)+queue+extra)
+		if ahead > 0 && s.cursor <= prior && prior <= through {
+			end = max(end, min(duration, m.BufferEndMs))
+		}
+		m.BufferEndMs = end
+	})
+}
+
 // mpv owns the packet queue. Only fill the shortfall on disk, after playback
 // starts. Never issue a metadata probe or start a second body connection.
 func (s *stream) buffer(q command) {
 	s.diskMu.Lock()
 	defer s.diskMu.Unlock()
 	if s.ctx.Err() != nil || s.size <= 0 {
+		return
+	}
+	if q.Paused {
+		// Decoder reads may have moved after a paused seek. Sample only.
+		s.measureBuffer(q, s.cache.through(s.cursor, s.size, s.size))
 		return
 	}
 	s.checkStorage(time.Now())
@@ -37,7 +67,8 @@ func (s *stream) buffer(q command) {
 		}
 	}
 	through := s.cache.through(cursor, s.size, s.size)
-	s.update(func(m *metrics) { m.Plan = plan; m.DiskAhead = through - cursor })
+	s.update(func(m *metrics) { m.Plan = plan })
+	s.measureBuffer(q, through)
 	// mpv is still filling its first few packets. Avoid taking the stream
 	// away from it or making tiny extra requests at every clock tick.
 	if !s.filling && !s.fillFailed && s.limit-through >= page && (queued > 0 || q.Buffered > 0) {

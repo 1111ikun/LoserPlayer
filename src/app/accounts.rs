@@ -2,6 +2,7 @@ use super::*;
 use crate::Profile;
 
 fn clear(ui: &WindowUI) {
+    ui.set_settings_parent(false);
     library::clear(ui);
     detail::reset(ui);
     history::clear(ui);
@@ -96,7 +97,13 @@ pub(super) fn account_action(ui: &WindowUI, q: Value, op: &'static str) {
                 "switch" | "auto" | "login" => {
                     clear(&ui);
                     ui.set_dialog("".into());
-                    let name=ui.get_profiles().iter().find(|p|p.id==active).map(|p|p.name).filter(|n|!n.is_empty()).unwrap_or_else(||user.clone());
+                    let name = ui
+                        .get_profiles()
+                        .iter()
+                        .find(|p| p.id == active)
+                        .map(|p| p.name)
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| user.clone());
                     ui.set_server_name(name);
                     ui.set_account(user);
                     ui.set_active_id(active.into());
@@ -148,12 +155,13 @@ pub(super) fn init(ui: &WindowUI) {
             "close" => {
                 ui.set_password("".into());
                 if ui.get_dialog() == "accounts" {
-                    ui.set_dialog("".into());
+                    ui.invoke_dismiss_child();
                 } else {
                     ui.set_dialog("accounts".into());
                 }
             }
             "accounts" => {
+                ui.set_settings_parent(ui.get_dialog() == "playback");
                 ui.set_dialog("accounts".into());
                 account_action(&ui, json!({"op":"profiles"}), "list");
             }

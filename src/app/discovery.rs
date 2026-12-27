@@ -79,6 +79,7 @@ pub(super) fn init(ui: &WindowUI) {
        _=>return
     }
     let dest=dest.to_owned();
+    let origin=ui.get_dialog().to_string();
     let login=state(|s|s.login);
     cmd["loginID"]=json!(login);
     ui.set_busy(true);
@@ -88,10 +89,18 @@ pub(super) fn init(ui: &WindowUI) {
        let _=weak.upgrade_in_event_loop(move|ui|{
            if state(|s|s.login)!=login{return}
            ui.set_busy(false);
+           if ui.get_dialog()!=origin.as_str(){return}
            let v=match result{Ok(v)=>v,Err(e)=>{ui.set_status(e.clone().into());ui.set_notice(e.into());return}};
            match dest.as_str(){
               "apply"=>{ui.set_dialog("".into());load(&ui,Page{offset:0,..page},"replace");return}
-              "save"=>{ui.set_dialog("".into());navigate(&ui,"latest");return}
+              "save"=>{
+                  let settings=ui.get_settings_parent();
+                  ui.invoke_dismiss_child();
+                  if !settings || (page.kind=="latest" && !ui.get_drawer() && ui.global::<crate::LibraryUI>().get_page().is_empty()){
+                      navigate(&ui,"latest");
+                  }
+                  return
+              }
               "filter"=>{
                  let raw=text(&v,"Filter");
                  let parts=raw.split('|').collect::<Vec<_>>();
@@ -113,6 +122,7 @@ pub(super) fn init(ui: &WindowUI) {
               "recent"=>choices(&ui,v["Recent"].as_array().cloned().unwrap_or_default()),
               _=>{}
            }
+           if origin=="playback" { ui.set_settings_parent(true); }
            ui.set_dialog(dest.into());
        });
     });

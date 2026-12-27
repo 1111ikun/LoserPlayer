@@ -11,33 +11,50 @@ import (
 )
 
 func (db *networkDB) probeDanmu(ctx context.Context, u *url.URL, tester *client, s dmProvider) (any, error) {
-	ctx, stop := context.WithTimeout(ctx, 8*time.Second)
+	ctx, stop := context.WithTimeout(ctx, dmFetchTimeout)
 	defer stop()
 	start := time.Now()
-	list, e := tester.searchComments(ctx, s.Base, url.Values{"episode": {"1"}}, "三国演义")
-	if e != nil {
-		return nil, errors.New("测试失败，请检查地址、授权和 API v2 搜索接口")
+	episode := item{Type: "Episode", SeriesName: "三国演义", ProductionYear: 1994, ParentIndexNumber: 1, IndexNumber: 1}
+	var v danmuView
+	lookup := newDMLookup(tester, s, episode, &v)
+	err := lookup.searchEpisodes(ctx, episode.SeriesName, false, false)
+	if !dmStop(err) && len(v.Lines) == 0 && len(v.Choices) == 0 && ctx.Err() == nil {
+		if e := lookup.searchWorks(ctx, episode.SeriesName, true); e == nil || dmStop(e) {
+			err = e
+		}
 	}
-	note := fmt.Sprintf("%s · 搜索接口可用 · %d ms · %d 个候选", s.Name, time.Since(start).Milliseconds(), len(list))
+	if err != nil {
+		return nil, fmt.Errorf("测试失败 · %w", err)
+	}
+	status := fmt.Sprintf("搜索可用 · %d 个候选，未核实弹幕", len(v.Choices))
+	if len(v.Lines) > 0 {
+		status = fmt.Sprintf("已读取测试集弹幕 %d 条", len(v.Lines))
+	} else if lookup.lastErr != nil {
+		return nil, fmt.Errorf("搜索可用，读取弹幕失败 · %w", lookup.lastErr)
+	} else if len(lookup.downloads) > 0 {
+		status = "搜索可用，测试集暂无弹幕"
+	}
+	note := fmt.Sprintf("%s · %s · %d ms", s.Name, status, time.Since(start).Milliseconds())
 	return db.view(u, note, s.ID), nil
 }
 
 const (
 	biliSource       = "bili"
 	iqSource         = "iqiyi"
-	maxCustomSources = 6
+	maxCustomSources = 8
 )
 
 // Persist the priority order per media server. UI selections carry only
 // the source ID and a label, never the endpoint path or access token.
 type dmProvider struct {
 	ID, Name string
-	Disabled bool   `json:",omitempty"`
-	Base     string `json:",omitempty"`
+	Disabled bool    `json:",omitempty"`
+	Base     string  `json:",omitempty"`
+	Auth     *dmAuth `json:",omitempty"`
 }
 type dmLabel struct {
-	ID, Name                   string
-	Custom, Enabled, Preferred bool
+	ID, Name                           string
+	Custom, Enabled, Preferred, Signed bool
 }
 
 func builtinSources() []dmProvider {
@@ -75,7 +92,7 @@ func sourceLabels(rows []dmProvider) ([]dmLabel, bool) {
 	var labels []dmLabel
 	preferred, custom := false, false
 	for _, s := range rows {
-		labels = append(labels, dmLabel{s.ID, s.Name, s.Base != "", !s.Disabled, !s.Disabled && !preferred})
+		labels = append(labels, dmLabel{ID: s.ID, Name: s.Name, Custom: s.Base != "", Enabled: !s.Disabled, Preferred: !s.Disabled && !preferred, Signed: s.Auth != nil})
 		preferred = preferred || !s.Disabled
 		custom = custom || (!s.Disabled && s.Base != "")
 	}
@@ -94,7 +111,7 @@ func (db *networkDB) updateDanmu(key string, q command) (string, error) {
 			delete(db.Danmu, key)
 			return "已恢复内置来源", nil
 		}
-		base, e := danmuEndpoint(q.Password)
+		base, e := danmuEndpoint(q.Password, false)
 		if e != nil {
 			return "", e
 		}
@@ -110,17 +127,30 @@ func (db *networkDB) updateDanmu(key string, q command) (string, error) {
 			return "", missing
 		}
 		if !edit && len(rows) >= len(builtinSources())+maxCustomSources {
-			return "", errors.New("最多添加 6 个自定义来源，请先移除不用的来源")
+			return "", fmt.Errorf("最多添加 %d 个自定义来源，请先移除不用的来源", maxCustomSources)
 		}
 		raw := strings.TrimSpace(q.Password)
 		if edit && raw == "" {
 			raw = rows[at].Base
 		}
-		base, err := danmuEndpoint(raw)
+		base, err := danmuEndpoint(raw, q.DanmuAuth != nil)
 		if err != nil {
 			return "", err
 		}
 		row := customSource(base, q.Text)
+		if auth := q.DanmuAuth; auth != nil {
+			next := dmAuth{AppID: strings.TrimSpace(auth.AppID), AppSecret: strings.TrimSpace(auth.AppSecret)}
+			if edit && next == (dmAuth{}) && rows[at].Auth != nil {
+				if rows[at].Base != base {
+					return "", errors.New("地址已更改，请重新填写该来源的 AppId 和 AppSecret")
+				}
+				next = *rows[at].Auth
+			}
+			if !next.valid() {
+				return "", errors.New("请同时填写有效的 AppId 和 AppSecret")
+			}
+			row.Auth = &next
+		}
 		for i, other := range rows {
 			if edit && i == at {
 				continue

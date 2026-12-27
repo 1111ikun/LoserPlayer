@@ -8,6 +8,7 @@ pub(super) struct Library {
     posters: Value,
     poster_req: usize,
     track_req: usize,
+    batch_job: i64,
     #[cfg(windows)]
     receipt: String,
     track_art: Arc<AtomicUsize>,
@@ -541,6 +542,84 @@ fn notify(ui: &WindowUI, v: &Value, owner: i64) {
             let _ = net::request(json!({"op":"follow","Kind":"ack","Text":token,"LoginID":owner}));
         });
     }
+}
+
+fn batch_watch(ui: &WindowUI, action: &str) {
+    let l = ui.global::<LibraryUI>();
+    let (owner, id, job) = state(|s| (s.login, s.library.series.clone(), s.library.batch_job));
+    if owner == 0 || id.is_empty() || id.starts_with("lp~") || l.get_modal() != "batch" {
+        return;
+    }
+    let phase = l.get_batch_stage();
+    if matches!(action, "status" | "stop") {
+        if phase != "save" {
+            return;
+        }
+        // Reads only the in-memory progress counter in the native engine.
+        if let Ok(v) = net::request(
+            json!({"op":"watch-batch","LoginID":owner,"ID":id,"Kind":action,"Job":job}),
+        ) {
+            if num(&v, "Job") == job {
+                l.set_batch_completed(num(&v, "Completed") as i32);
+                if action == "stop" {
+                    l.set_batch_stopping(true)
+                }
+            }
+        }
+        return;
+    }
+    if phase != "edit" && phase != "preview" {
+        return;
+    }
+    let save = phase == "preview";
+    let number = |v: SharedString| v.trim().parse::<u32>().unwrap_or(0);
+    let q = json!({"op":"watch-batch","LoginID":owner,"ID":id,
+        "Kind":if l.get_batch_whole(){"series"}else{"range"},
+        "FromSeason":number(l.get_from_season()),"ToSeason":number(l.get_to_season()),
+        "FromEpisode":number(l.get_from_episode()),"ToEpisode":number(l.get_to_episode()),
+        "Save":save,"Job":job});
+    l.set_batch_stage(if save { "save" } else { "loading" }.into());
+    l.set_batch_stopping(false);
+    l.set_batch_completed(0);
+    l.set_batch_note("".into());
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let result = net::request(q);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if !state(|s| s.login == owner && s.library.series == id) {
+                return;
+            }
+            let l = ui.global::<LibraryUI>();
+            if l.get_modal() != "batch" {
+                return;
+            }
+            match result {
+                Err(err) => {
+                    l.set_batch_stage("edit".into());
+                    l.set_batch_note(err.into());
+                }
+                Ok(v) => {
+                    state(|s| s.library.batch_job = num(&v, "Job"));
+                    l.set_batch_note(text(&v, "Note").into());
+                    l.set_batch_label(text(&v, "Label").into());
+                    l.set_batch_pending(num(&v, "Pending") as i32);
+                    l.set_batch_stage(
+                        if num(&v, "Job") > 0 {
+                            "preview"
+                        } else {
+                            "done"
+                        }
+                        .into(),
+                    );
+                    if save {
+                        episodes::after_batch(&ui, &v);
+                        load_continue(&ui);
+                        sync(&ui, false);
+                    }
+                }
+            }
+        });
+    });
 }
 
 fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
@@ -1259,6 +1338,11 @@ pub(super) fn init(ui: &WindowUI) {
             }
             "leave" => leave(&ui),
             "close" => {
+                if l.get_modal() == "batch"
+                    && matches!(l.get_batch_stage().as_str(), "loading" | "save")
+                {
+                    return;
+                }
                 if l.get_modal() == "sync" {
                     ui.global::<crate::ShareUI>()
                         .invoke_action("close".into(), "".into());
@@ -1339,6 +1423,22 @@ pub(super) fn init(ui: &WindowUI) {
                     open_item(&ui, d["Show"].clone(), Page::default());
                 }
             }
+            "batch" => {
+                let d = episode(&ui);
+                let season = num(&d, "ParentIndexNumber").max(1).to_string();
+                let number = num(&d, "IndexNumber").max(1).to_string();
+                l.set_from_season(season.clone().into());
+                l.set_to_season(season.into());
+                l.set_from_episode("1".into());
+                l.set_to_episode(number.into());
+                l.set_batch_whole(false);
+                l.set_batch_stage("edit".into());
+                l.set_batch_note("".into());
+                l.set_modal("batch".into());
+            }
+            "batch-run" => batch_watch(&ui, "run"),
+            "batch-status" => batch_watch(&ui, "status"),
+            "batch-stop" => batch_watch(&ui, "stop"),
             "through" => {
                 let d = episode(&ui);
                 let n = num(&d, "IndexNumber");

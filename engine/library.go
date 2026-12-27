@@ -82,6 +82,7 @@ type item struct {
 	ImageTags                                             map[string]string `json:",omitempty"`
 	BackdropImageTags, ParentBackdropImageTags, Genres    []string          `json:",omitempty"`
 	CommunityRating                                       float64           `json:",omitempty"`
+	IndexNumberEnd                                        int               `json:",omitempty"`
 	IndexNumber, ParentIndexNumber                        int
 	ProductionYear                                        int   `json:",omitempty"`
 	RunTimeTicks                                          int64 `json:",omitempty"`

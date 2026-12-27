@@ -138,11 +138,10 @@ internal fun nextIndex(episodes:List<Json>,id:String):Int {
     return -1
 }
 
-// Decoder queue is time-based. Only contiguous cached bytes after its read
-// cursor count toward the estimate. VBR and sparse files cannot give exact times.
-internal fun bufferUntil(position:Long,length:Long,queue:Double,disk:Long,size:Long):Long{
+// The last engine sample includes both the packet queue and contiguous
+// disk data. Use the live queue if it has already passed that endpoint.
+internal fun bufferUntil(position:Long,length:Long,queue:Double,measuredEnd:Long):Long{
     if(length<=0)return position
-    val extra=if(size>0)disk.coerceIn(0,size).toDouble()/size*length else 0.0
     val queued=if(queue.isFinite())queue.coerceAtLeast(0.0)*1000 else 0.0
-    return (position+queued+extra).toLong().coerceIn(position.coerceAtMost(length),length)
+    return maxOf((position+queued).toLong(),measuredEnd).coerceIn(position.coerceAtMost(length),length)
 }

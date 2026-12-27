@@ -176,14 +176,21 @@ func TestCustomMatchNeverUsesStrmPathAndRetriesOriginalTitle(t *testing.T) {
 	c := discoveryClient(t, "https://library.invalid")
 	c.http.Transport = edgeRoundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "library.invalid" {
-			return calendarResponse(200, `{"Type":"Series","Id":"parent","OriginalTitle":"Original Title","Name":"译名"}`), nil
+			switch r.URL.Path {
+			case "/emby/Users/1/Items/ep":
+				return calendarResponse(200, `{"Type":"Episode","Id":"ep","SeriesId":"parent","SeriesName":"译名 S02E04.strm","Name":"剧透","OriginalTitle":"Spoiler","ParentIndexNumber":2,"IndexNumber":4,"ProviderIds":{"Tmdb":999},"MediaSources":[{"Name":"private.strm","DirectStreamUrl":"https://private.invalid/?token=private"}]}`), nil
+			case "/emby/Users/1/Items/parent":
+				return calendarResponse(200, `{"Type":"Series","Id":"parent","OriginalTitle":"Original Title","Name":"译名","ProviderIds":{"Tmdb":42},"Genres":["动画"]}`), nil
+			default:
+				t.Fatal("unexpected library request")
+			}
 		}
 		if r.Header.Get("X-Emby-Token") != "" || r.URL.Host != "comments.invalid" {
 			t.Fatal("incorrect destination")
 		}
 		if r.URL.Path == "/match" {
 			b, _ := io.ReadAll(r.Body)
-			if string(b) != `{"fileName":"译名 S02E04.mkv","matchMode":"fileNameOnly"}` {
+			if string(b) != `{"fileName":"译名 S02E04"}` {
 				t.Fatalf("custom match %s", b)
 			}
 			return calendarResponse(200, `{"matches":[]}`), nil
@@ -204,10 +211,14 @@ func TestCustomMatchNeverUsesStrmPathAndRetriesOriginalTitle(t *testing.T) {
 			return nil, nil
 		}
 	})
-	it := item{Type: "Episode", Name: "剧透", SeriesName: "译名 S02E04.strm", SeriesId: "parent", ParentIndexNumber: 2, IndexNumber: 4,
-		MediaSources: []source{{Name: "private.strm", DirectStreamUrl: "https://private.invalid/?token=private"}}}
-	list, matched, err := c.dmMatch(t.Context(), "https://comments.invalid", it, "", false)
-	if matched || err != nil || len(list) != 1 || list[0].ID != "8" {
-		t.Fatal(list, err)
+	q := command{ID: "ep", Kind: "auto"}
+	it, err := c.dmItem(t.Context(), q, true)
+	if err != nil || it.OriginalTitle != "Original Title" || it.ProviderIds["Tmdb"] != "42" || len(it.Genres) != 1 || it.Genres[0] != "动画" {
+		t.Fatal("missing series metadata", err)
+	}
+	var v danmuView
+	err = c.customComments(t.Context(), q, dmProvider{Base: "https://comments.invalid"}, it, true, &v)
+	if len(v.Lines) != 0 || err != nil || len(v.Choices) != 1 || v.Choices[0].ID != "8" {
+		t.Fatal(v, err)
 	}
 }

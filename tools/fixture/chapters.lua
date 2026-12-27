@@ -4,19 +4,38 @@ local noop=function() end
 local msg,keys,events={}, {}, {}
 local now,cur,dur,paused,drawn,embedded,x,y=10,0,1500,false,"",{},0,0
 local commands,refresh,observe={},nil,nil
-local osd={update=function(s) drawn=s.data end,remove=function() drawn="" end}
+local speed,waiting,seeking,ahead=1,false,false,0
+local layers,animation={},nil
+local function overlay()
+    local layer={data="",update=function(s)s.visible=s.data end,remove=function(s)s.visible="" end}
+    layers[#layers+1]=layer
+    return layer
+end
+local cache_edge
 local function draw()
-    return setmetatable({text="",append=function(a,s) a.text=a.text..s end},{__index=function()return noop end})
+    return setmetatable({text="",append=function(a,s) a.text=a.text..s end,
+        round_rect_cw=function(a,l,t,r)
+            if a.text:find("8E8173&",math.max(1,#a.text-50),true) then cache_edge=r end
+        end,
+        pos=function(a,x,y) a.text=a.text..("@%.3f,%.3f@"):format(x,y) end},{__index=function()return noop end})
 end
 local mp={
-    create_osd_overlay=function() return osd end, get_time=function() return now end,
+    create_osd_overlay=overlay, get_time=function() return now end,
     get_osd_size=function()return 1000,600 end,get_mouse_pos=function()return x,y end,
-    get_property_number=function(k,d) if k=="duration" then return dur elseif k=="time-pos" then return cur end return d end,
-    get_property_bool=function(k,d)if k=="pause" then return paused end return d end,
+    get_property_number=function(k,d) if k=="duration" then return dur elseif k=="time-pos" then return cur
+        elseif k=="speed" then return speed elseif k=="demuxer-cache-duration" then return ahead end return d end,
+    get_property_bool=function(k,d)if k=="pause" then return paused elseif k=="paused-for-cache" then return waiting elseif k=="seeking" then return seeking end return d end,
     get_property_native=function(k,d) if k=="chapter-list" then return embedded end return d end,
     get_property=function(k,d)return d end, set_property_native=noop, set_property_number=noop,
     add_forced_key_binding=function(k,name,f)keys[k]=f end,remove_key_binding=noop,
-    add_periodic_timer=function(sec,f)if sec<1 then refresh=f end end,
+    add_periodic_timer=function(sec,f,disabled)
+        if sec<.04 then
+            animation={active=not disabled,step=f,interval=sec,
+                is_enabled=function(s)return s.active end,
+                kill=function(s)s.active=false end,resume=function(s)s.active=true end}
+            return animation
+        elseif sec<1 then refresh=f end
+    end,
     register_script_message=function(name,f)msg[name]=f end,register_event=function(k,f)events[k]=f end,
     observe_property=function(k,t,f)if k=="chapter-list" then observe=f end end,
     commandv=function(...) commands[#commands+1]={...} end,
@@ -27,6 +46,8 @@ package.loaded["mp.utils"]={parse_json=function(t)return t end}
 dofile("ui/controls.lua")
 local function at(t)
     cur=t;now=now+.1;refresh()
+    if animation.active then animation.step() end
+    drawn=(layers[1].visible or "")..(layers[2].visible or "")
 end
 local function check(text,shown)
     assert((drawn:find(text,1,true)~=nil)==shown,("time=%g expected %s %s, got %s"):format(cur,text,tostring(shown),drawn:sub(-200)))
@@ -182,3 +203,66 @@ assert(chosen[2]=="lp-danmu" and chosen[3]=="4")
 msg["lp-options"]({danmu_disabled=true})
 at(121);check("开启总开关",true);check("导入本地弹幕",false)
 print("PASS: danmaku menu, match selection, escaping, hidden controls, pause, seek and episode reset")
+
+-- Decoder timestamps can be quantized to 24 fps. Motion should still make
+-- one small step at every animation tick, even on a mid-line rate change.
+start({},true,2)
+msg["lp-danmu-data"]({Enabled=true,Lines={
+    {At=0,Mode=1,Text="沿途"},
+    {At=2750,Mode=5,Text="按媒体时间出现"}}})
+at(0)
+local function left()
+    return assert(tonumber((layers[2].visible or ""):match("@([%d.%-]+),")),layers[2].visible)
+end
+local function second(rate)
+    local initial,t=left(),cur
+    speed=rate
+    for i=1,60 do
+        now=now+1/60;cur=t+math.floor(i*24/60)*speed/24
+        assert(animation.active and animation.interval<=1/60)
+        animation.step()
+        assert(math.abs(left()-(initial-i*125/60))<.01,"uneven scroll")
+    end
+end
+second(1)
+assert(not layers[2].visible:find("按媒体时间出现",1,true))
+second(2)
+assert(layers[2].visible:find("按媒体时间出现",1,true))
+second(.5)
+paused=true;at(cur);local frozen=left()
+at(cur);assert(left()==frozen and not animation.active)
+paused=false;waiting=true;at(cur)
+assert(left()==frozen and not animation.active)
+waiting=false;at(cur);assert(left()==frozen)
+second(1.5)
+events.seek()
+assert(layers[2].visible=="" and not animation.active)
+at(97);check("沿途",false)
+at(0);assert(left()==1000)
+msg["lp-standby"]()
+assert(layers[2].visible=="" and not animation.active)
+print("PASS: 24 fps video, 60 Hz danmaku, speed changes, media cues, pause, stall, seek and standby")
+
+-- Inspect the real gray rectangle, with the same 38 px margins as the OSD.
+start({},true,2)
+dur=100
+paused=true
+local function edge(pos,expected)
+    cache_edge=nil
+    at(pos)
+    assert(cache_edge and math.abs(cache_edge-(38+924*expected/100))<.01,
+        ("position %d expected cache end %d got %s"):format(pos,expected,tostring(cache_edge)))
+end
+msg["lp-stats"]({BufferEndMs=65000})
+ahead=10;edge(10,65)
+ahead=52;edge(15,67)
+seeking=true;ahead=0
+msg["lp-stats"]({BufferEndMs=0})
+edge(45,67)
+seeking=false;edge(45,67)
+msg["lp-stats"]({BufferEndMs=68000})
+edge(46,68)
+msg["lp-stats"]({BufferEndMs=18000})
+edge(3,18)
+start({},true,2);paused=true;edge(4,4)
+print("PASS: cached bar across a drained decoder queue, settled seek, real gap and episode reset")

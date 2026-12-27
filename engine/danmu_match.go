@@ -13,7 +13,7 @@ import (
 
 // Match centrally so all enabled providers see the same episode information.
 // A typed query still works when the media server is temporarily unavailable.
-func (c *client) dmItem(ctx context.Context, q command) (item, error) {
+func (c *client) dmItem(ctx context.Context, q command, custom bool) (item, error) {
 	if q.Kind == "search" && q.Text != "" {
 		sub, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
@@ -34,11 +34,29 @@ func (c *client) dmItem(ctx context.Context, q command) (item, error) {
 		return item{}, errors.New("暂时无法读取影片信息，请按片名搜索")
 	}
 	it = commentItem(it)
-	if it.Type == "Episode" && it.SeriesName == "" && shareID(it.SeriesId) {
-		if show, e := pickerAnchor(ctx, c, it.SeriesId); e == nil && show.Type == "Series" {
-			it.SeriesName = commentTitle(show.Name)
+	if it.Type == "Episode" && custom {
+		// Episode IDs and original titles do not identify the show.
+		it.ProviderIds, it.OriginalTitle = nil, ""
+	}
+	if it.Type == "Episode" && shareID(it.SeriesId) && (it.SeriesName == "" || custom) {
+		// Premiere year belongs to the show. Use the already open detail
+		// snapshot, or a single bounded lookup shared by all sources.
+		sub, stop := context.WithTimeout(ctx, 850*time.Millisecond)
+		defer stop()
+		if show, err := pickerAnchor(sub, c, it.SeriesId); err == nil && show.Type == "Series" {
+			if it.SeriesName == "" {
+				it.SeriesName = commentTitle(show.Name)
+			}
 			if it.SeriesName == "" {
 				it.SeriesName = commentTitle(show.OriginalTitle)
+			}
+			if custom {
+				it.ProviderIds = show.ProviderIds
+				it.OriginalTitle = commentTitle(show.OriginalTitle)
+				it.Genres = slices.Concat(it.Genres, show.Genres)
+			}
+			if show.ProductionYear > 0 && it.ParentIndexNumber == 1 {
+				it.ProductionYear = show.ProductionYear
 			}
 		}
 	}
@@ -46,55 +64,25 @@ func (c *client) dmItem(ctx context.Context, q command) (item, error) {
 }
 
 func (c *client) customComments(ctx context.Context, q command, s dmProvider, it item, legacy bool, v *danmuView) error {
-	id := q.Source
-	if q.Kind != "select" {
-		list, matched, e := c.dmMatch(ctx, s.Base, it, q.Text, q.Kind == "search")
-		if e != nil {
-			return e
-		}
-		if !matched {
-			for i := range list {
-				if !legacy || strings.HasPrefix(list[i].ID, "a") {
-					list[i].ID = "ext:" + s.ID + ":" + list[i].ID
-				}
-			}
-			v.Choices = list
-			return nil
-		}
-		id = list[0].ID
+	var err error
+	switch {
+	case q.Kind != "select":
+		lookup := newDMLookup(c, s, commentItem(it), v)
+		err = lookup.resolve(ctx, q)
+	case strings.HasPrefix(q.Source, "a"):
+		var hits []dmHit
+		hits, err = c.dmDetails(ctx, s, dmWork{AnimeID: json.Number(q.Source[1:])})
+		v.Choices = dmChoices(hits)
+	default:
+		// Never replace a user's explicit choice with a different cut.
+		v.Lines, err = c.dmDownload(ctx, s, q.Source, 0)
 	}
-	if strings.HasPrefix(id, "a") {
-		if n, e := strconv.ParseUint(id[1:], 10, 64); e != nil || n == 0 {
-			return errors.New("无效的作品编号")
-		}
-		raw, err := c.dmRequest(ctx, s.Base+"/bangumi/"+id[1:], nil, false)
-		var data struct {
-			Bangumi struct {
-				AnimeTitle string
-				Episodes   []dmHit
-			}
-		}
-		if err != nil || json.Unmarshal(raw, &data) != nil || data.Bangumi.Episodes == nil {
-			return errDanmu
-		}
-		for i := range data.Bangumi.Episodes {
-			data.Bangumi.Episodes[i].AnimeTitle = data.Bangumi.AnimeTitle
-		}
-		v.Choices = dmChoices(data.Bangumi.Episodes)
-		for i := range v.Choices {
+	for i := range v.Choices {
+		if !legacy || q.Kind == "select" || strings.HasPrefix(v.Choices[i].ID, "a") {
 			v.Choices[i].ID = "ext:" + s.ID + ":" + v.Choices[i].ID
 		}
-		return nil
 	}
-	if n, e := strconv.ParseUint(id, 10, 64); e != nil || n == 0 {
-		return errors.New("无效的弹幕分集")
-	}
-	b, e := c.dmRequest(ctx, s.Base+"/comment/"+id+"?format=json&withRelated=true", nil, false)
-	if e != nil {
-		return e
-	}
-	v.Lines, e = parseDanmu(b)
-	return e
+	return err
 }
 
 type dmResult struct {
@@ -144,7 +132,8 @@ func (c *client) parallelComments(ctx context.Context, q command, all []dmProvid
 	if len(all) == 0 {
 		return errors.New("未启用在线来源，可在弹幕源设置中开启")
 	}
-	it, e := c.dmItem(ctx, q)
+	custom := slices.ContainsFunc(all, func(p dmProvider) bool { return p.Base != "" })
+	it, e := c.dmItem(ctx, q, custom)
 	if e != nil {
 		return e
 	}
@@ -165,7 +154,14 @@ func (c *client) parallelComments(ctx context.Context, q command, all []dmProvid
 	}
 	// A slow service cannot tie up the other workers. Give a higher-priority
 	// match a short grace period, then use the first successful fallback.
-	sub, cancel := context.WithTimeout(ctx, 10*time.Second)
+	timeout := 12 * time.Second
+	if custom {
+		timeout = dmFetchTimeout
+		if q.Kind == "select" || q.Kind == "search" {
+			timeout = 18 * time.Second
+		}
+	}
+	sub, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	results := make(chan dmResult, len(all))
 	for i, s := range all {
@@ -178,9 +174,7 @@ func (c *client) parallelComments(ctx context.Context, q command, all []dmProvid
 			case iqSource:
 				r.err = c.iqComments(sub, q, it, &r.view)
 			default:
-				child, stop := context.WithTimeout(sub, 6*time.Second)
-				r.err = c.customComments(child, q, s, it, legacy, &r.view)
-				stop()
+				r.err = c.customComments(sub, q, s, it, legacy, &r.view)
 			}
 			results <- r
 		}()

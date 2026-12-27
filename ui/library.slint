@@ -1,6 +1,6 @@
 import { ScrollView, ListView, CheckBox } from "std-widgets.slint";
 import { ShareDialog, ShareUI } from "share.slint";
-import { Look, Label, Action, Round } from "common.slint";
+import { Look, Label, Action, Round, Field } from "common.slint";
 
 export struct Feature {
     key: string, title: string, info: string, caption: string, badge: string, art: image, progress: float,
@@ -20,6 +20,17 @@ export global LibraryUI {
     in-out property <length> series-scroll;
     in-out property <length> search-scroll;
     in-out property <string> modal;
+    in-out property <string> batch-stage;
+    in-out property <string> batch-note;
+    in-out property <string> batch-label;
+    in-out property <bool> batch-whole;
+    in-out property <bool> batch-stopping;
+    in-out property <int> batch-pending;
+    in-out property <int> batch-completed;
+    in-out property <string> from-season;
+    in-out property <string> to-season;
+    in-out property <string> from-episode;
+    in-out property <string> to-episode;
     in-out property <bool> across;
     in-out property <string> note;
     in-out property <string> issue;
@@ -313,9 +324,62 @@ component SourcePanel inherits Rectangle {
         Action{x:parent.width - 177px;y:parent.height - 60px;width:177px;height:44px;strong:true;enabled:LibraryUI.selected!="";play-icon:true;label:LibraryUI.position!=""?"继续播放  "+LibraryUI.position:"立即播放";tapped=>{LibraryUI.act("launch",1);}}
     }
 }
+component WatchedDialog inherits Rectangle {
+    width:482px;height:edit && !LibraryUI.batch-whole ? 402px : 294px;
+    background:Look.panel;border-radius:22px;border-width:1px;border-color:#ffffff14;
+    property <bool> edit: LibraryUI.batch-stage=="edit";
+    property <bool> saving: LibraryUI.batch-stage=="save";
+    property <bool> busy: saving || LibraryUI.batch-stage=="loading";
+    property <bool> done: LibraryUI.batch-stage=="done";
+    Timer{running:root.saving;interval:400ms;triggered=>{LibraryUI.act("batch-status",0);}}
+    TouchArea{}
+    VerticalLayout{padding:28px;spacing:12px;
+        Heading{height:34px;text:root.done?"标记结果":root.saving?"正在标记已看":"批量标记已看";}
+        if root.edit: HorizontalLayout{spacing:9px;height:40px;
+            Action{label:"指定范围";active:!LibraryUI.batch-whole;tapped=>{LibraryUI.batch-whole=false;LibraryUI.batch-note="";}}
+            Action{label:"整部剧";active:LibraryUI.batch-whole;tapped=>{LibraryUI.batch-whole=true;LibraryUI.batch-note="";}}
+        }
+        if root.edit && !LibraryUI.batch-whole: VerticalLayout{height:114px;spacing:12px;
+            HorizontalLayout{spacing:10px;
+                Label{width:44px;text:"从";}
+                Field{value<=>LibraryUI.from-season;placeholder:"开始季";edited=>{LibraryUI.batch-note="";}}
+                Label{width:24px;text:"季";}
+                Field{value<=>LibraryUI.from-episode;placeholder:"开始集";edited=>{LibraryUI.batch-note="";}}
+                Label{width:24px;text:"集";}
+            }
+            HorizontalLayout{spacing:10px;
+                Label{width:44px;text:"到";}
+                Field{value<=>LibraryUI.to-season;placeholder:"结束季";edited=>{LibraryUI.batch-note="";}}
+                Label{width:24px;text:"季";}
+                Field{value<=>LibraryUI.to-episode;placeholder:"结束集";edited=>{LibraryUI.batch-note="";}submit=>{LibraryUI.act("batch-run",0);}}
+                Label{width:24px;text:"集";}
+            }
+        }
+        if !root.edit && LibraryUI.batch-stage!="loading": Label{height:32px;text:LibraryUI.batch-label;color:Look.accent;font-size:17px;}
+        if root.saving: Rectangle{height:6px;background:Look.inset;border-radius:3px;
+            Rectangle{x:0px;width:parent.width*LibraryUI.batch-completed/max(1,LibraryUI.batch-pending);background:Look.accent;border-radius:3px;}
+        }
+        Label{wrap:word-wrap;font-size:15px;color:root.edit && LibraryUI.batch-note!="" ? #ffbe91 : Look.muted;
+            text:root.saving ? (LibraryUI.batch-stopping?"正在等待已发送的请求完成…":"已完成 "+LibraryUI.batch-completed+" / "+LibraryUI.batch-pending+" 集") :
+                LibraryUI.batch-stage=="loading"?"正在核对已入库集数和观看状态…":
+                LibraryUI.batch-note!=""?LibraryUI.batch-note:
+                LibraryUI.batch-whole?"标记这部剧目前已入库的所有季，包括特别篇。以后新入库的集数不受影响。":
+                "包含起止集，可跨季。只标记已入库的正片，跳过特别篇和缺集。";}
+        HorizontalLayout{height:43px;spacing:12px;
+            if !root.busy: Action{label:root.edit?"取消":"修改范围";tapped=>{
+                if root.edit {LibraryUI.act("close",0);}else{LibraryUI.batch-stage="edit";LibraryUI.batch-note="";}
+            }}
+            if !root.busy: Action{strong:true;label:root.done?"完成":root.edit?"预览范围":"确认标记 "+LibraryUI.batch-pending+" 集";
+                tapped=>{LibraryUI.act(root.done?"close":"batch-run",0);}}
+            if root.saving: Action{label:"停止后续标记";enabled:!LibraryUI.batch-stopping;tapped=>{LibraryUI.act("batch-stop",0);}}
+        }
+    }
+}
+
 export component LibraryDialog inherits Rectangle {
     background:#000000a8;
     TouchArea{clicked=>{LibraryUI.act("close",0);}}
+    if LibraryUI.modal=="batch":WatchedDialog{}
     if LibraryUI.modal=="sync":ShareDialog{}
     if LibraryUI.modal=="versions":SourcePanel{}
     if LibraryUI.modal=="calendar":Rectangle{

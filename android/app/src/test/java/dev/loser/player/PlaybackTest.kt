@@ -26,10 +26,12 @@ class PlaybackTest {
         assertFalse(preferSystem(heavy.copy().put("Tracks",org.json.JSONArray().put(json("Index" to 12,"Type" to "Subtitle","IsExternal" to true,"Codec" to "sup"))),12,false))
     }
     @Test fun progressCountsOnlyContiguousReadAhead(){
-        assertEquals(35500L,bufferUntil(10000,100000,5.5,20,100))
-        assertEquals(100000L,bufferUntil(95000,100000,3.0,40,100))
-        assertEquals(10000L,bufferUntil(10000,100000,0.0,0,0))
-        assertEquals(55000L,bufferUntil(50000,100000,5.0,-1,0))
+        assertEquals(35500L,bufferUntil(10000,100000,5.5,35500))
+        assertEquals(35500L,bufferUntil(22000,100000,0.0,35500))
+        assertEquals(35500L,bufferUntil(17000,100000,Double.NaN,35500))
+        assertEquals(100000L,bufferUntil(95000,100000,7.0,40000))
+        assertEquals(60000L,bufferUntil(60000,100000,0.0,35500))
+        assertEquals(55000L,bufferUntil(50000,100000,5.0,0))
     }
     @Test fun windowsCoverOddSeasonInBothDirections(){
         for(count in listOf(1,20,21,40,203)){

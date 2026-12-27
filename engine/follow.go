@@ -201,11 +201,18 @@ func (c *client) followList(f followFile) followView {
 	})
 	return v
 }
-func (c *client) readEpisodes(ctx context.Context, id string) ([]episodeState, error) {
-	var episodes []episodeState
+
+type seriesEpisode struct {
+	episodeState
+	SeasonID string
+	End      int
+}
+
+func (c *client) seriesEpisodes(ctx context.Context, id string) ([]seriesEpisode, error) {
+	var episodes []seriesEpisode
 	seen := map[string]bool{}
 	for at := 0; at < 20000; {
-		q := url.Values{"UserId": {c.user}, "Fields": {"UserData,SeriesId,RunTimeTicks,IndexNumber,ParentIndexNumber"}, "EnableImages": {"false"}, "EnableTotalRecordCount": {"true"}, "IsMissing": {"false"}, "StartIndex": {strconv.Itoa(at)}, "Limit": {"200"}}
+		q := url.Values{"UserId": {c.user}, "Fields": {"UserData,SeriesId,SeasonId,RunTimeTicks,IndexNumber,IndexNumberEnd,ParentIndexNumber"}, "EnableImages": {"false"}, "EnableTotalRecordCount": {"true"}, "IsMissing": {"false"}, "StartIndex": {strconv.Itoa(at)}, "Limit": {"200"}}
 		var p itemPage
 		if err := c.call(ctx, "/Shows/"+url.PathEscape(id)+"/Episodes?"+q.Encode(), nil, &p); err != nil {
 			return nil, err
@@ -216,17 +223,30 @@ func (c *client) readEpisodes(ctx context.Context, id string) ([]episodeState, e
 				continue
 			}
 			seen[i.Id] = true
-			if i.SeriesId != "" && i.SeriesId != id || i.IsMissing || i.IsVirtualItem || i.LocationType == "Virtual" || i.ParentIndexNumber < 1 || i.IndexNumber < 1 {
+			if i.SeriesId != "" && i.SeriesId != id || i.IsMissing || i.IsVirtualItem || i.LocationType == "Virtual" || i.Type != "" && i.Type != "Episode" {
 				continue
 			}
-			episodes = append(episodes, episodeState{ID: i.Id, Season: i.ParentIndexNumber, Number: i.IndexNumber, Length: i.RunTimeTicks, Position: max(0, i.UserData.PlaybackPositionTicks), Played: i.UserData.Played, Hidden: i.UserData.HideFromResume})
+			episodes = append(episodes, seriesEpisode{SeasonID: i.SeasonId, End: max(i.IndexNumber, i.IndexNumberEnd), episodeState: episodeState{ID: i.Id, Season: i.ParentIndexNumber, Number: i.IndexNumber, Length: i.RunTimeTicks, Position: max(0, i.UserData.PlaybackPositionTicks), Played: i.UserData.Played, Hidden: i.UserData.HideFromResume}})
 		}
 		at += len(p.Items)
 		if p.TotalRecordCount > 0 && at >= p.TotalRecordCount || p.TotalRecordCount <= 0 && len(p.Items) < 200 {
-			break
+			return episodes, nil
 		}
 		if before == len(seen) {
 			return nil, errors.New("服务器未返回下一页剧集")
+		}
+	}
+	return nil, errors.New("剧集列表过长，未能读取全部分集")
+}
+func (c *client) readEpisodes(ctx context.Context, id string) ([]episodeState, error) {
+	all, err := c.seriesEpisodes(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	episodes := make([]episodeState, 0, len(all))
+	for _, e := range all {
+		if e.Season > 0 && e.Number > 0 {
+			episodes = append(episodes, e.episodeState)
 		}
 	}
 	if len(episodes) == 0 {
@@ -442,19 +462,18 @@ func (c *client) markThrough(q command) error {
 	if at < 0 {
 		return errors.New("该集已不可用")
 	}
-	n := 0
+	var ids []string
 	for _, r := range rows[:at+1] {
 		if r.Season != rows[at].Season || r.Played {
 			continue
 		}
-		if c.request(ctx, c.path()+"/PlayedItems/"+url.PathEscape(r.ID), nil, nil, "POST") != nil {
-			return fmt.Errorf("已标记 %d 集，后续标记失败，请刷新后重试", n)
+		if c.postWatched(ctx, r.ID) != nil {
+			c.recordWatched(q.Series, ids)
+			return fmt.Errorf("已标记 %d 集，后续标记失败，请刷新后重试", len(ids))
 		}
-		c.clearPending(r.ID)
-		c.updateFollowing(r.ID, "mark-played", 0)
-		c.pages.reset()
-		n++
+		ids = append(ids, r.ID)
 	}
+	c.recordWatched(q.Series, ids)
 	return nil
 }
 func (c *client) follow(q command) (any, error) {

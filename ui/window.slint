@@ -241,7 +241,21 @@ export component WindowUI inherits Window {
     private property<bool> library:root.tab=="library" && root.libraries.length>0;
 
     private property<bool> over-art:!root.workspace && (root.detail-open ? root.detail-scroll > -24px : LibraryUI.page=="" && root.home && !root.scrolled && root.banner>0px);
-    property<bool> workspace:root.dialog=="playback" || root.dialog=="history";
+    in-out property<bool> settings-parent;
+    property<bool> settings-visible:root.dialog=="playback" || (root.settings-parent && root.dialog!="" && root.dialog!="history");
+    property<bool> workspace:root.settings-visible || root.dialog=="history";
+    public function dismiss-child() {
+        root.dialog=root.settings-parent?"playback":"";
+        root.settings-parent=false;
+        keys.focus();
+    }
+    changed settings-visible => {
+        if !root.settings-visible {
+            root.settings-parent=false;
+            NetworkUI.action("dm-back",0);
+            NetworkUI.tmdb="";
+        }
+    }
     changed logged => {if root.logged {keys.focus();}}
 
     title:"Loser Player";
@@ -274,6 +288,8 @@ export component WindowUI inherits Window {
             }
             if e.text==Key.Escape && root.resume-index>=0 {root.resume-index=-1;return accept;}
         }
+        if e.text==Key.Escape && root.discovery-open {if !root.busy {root.dismiss-child();}return accept;}
+        if e.text==Key.Escape && (root.dialog=="accounts" || root.dialog=="add" || root.dialog=="import" || root.dialog=="export") {root.manage("close",-1);return accept;}
         if e.text==Key.Escape && TransferUI.visible {TransferUI.choose(-1);return accept;}if e.text==Key.Escape && root.dialog=="update" {UpdateUI.action("close");return accept;}if e.text==Key.Escape && root.dialog=="synopsis" {root.dialog="";return accept;}if e.text==Key.Escape && root.dialog=="network" {NetworkUI.action("close",0);return accept;}if e.text==Key.Escape && root.dialog=="playback" {root.configure("close");return accept;}if e.text==Key.Escape && root.dialog=="history" {root.dialog="";return accept;}if e.text==Key.Escape && root.drawer {root.close-detail();return accept;}if e.text==Key.Escape && root.dialog=="" && LibraryUI.page!="" {LibraryUI.act("leave",0);return accept;}if e.text==Key.Escape && root.dialog=="" && root.has-back {root.nav("back");return accept;}return reject;}}
     icon: @image-url("mark.svg");
     preferred-width:1320px; preferred-height:825px;
@@ -756,6 +772,7 @@ export component WindowUI inherits Window {
                         if LibraryUI.following:Action{width:110px;active:LibraryUI.protected;label:LibraryUI.protected?"防剧透  开":"防剧透  关";tapped=>{LibraryUI.act("shield",0);}}
                         if LibraryUI.masked && !LibraryUI.reveal:Action{width:102px;label:"仅看本集";tapped=>{LibraryUI.reveal=true;}}
                         Action{width:112px;label:"看到这里";enabled:root.has-tracks && !root.busy;tapped=>{LibraryUI.act("through",0);}}
+                        Action{width:112px;label:"批量已看";enabled:!root.busy && !LibraryUI.working;tapped=>{LibraryUI.act("batch",0);}}
                         Rectangle{horizontal-stretch:1;}
                     }
                     if root.has-episodes && (!root.detail-preview || root.switching-episode): episodes:=Rectangle {
@@ -896,66 +913,18 @@ export component WindowUI inherits Window {
     }
     if root.logged && LibraryUI.modal!="":LibraryDialog{}
     property<bool> discovery-open: dialog=="filter" || dialog=="layout" || dialog=="recent" || dialog=="diagnose";
-    if root.discovery-open:Rectangle{
-        background:#0000009a;
-        TouchArea{clicked=>{if !root.busy{root.dialog="";}}}
-        Rectangle{width:694px;height:min(root.height - 64px,510px);background:Look.panel;border-radius:20px;border-width:1px;border-color:Look.edge;
-            TouchArea{}
-            Label{x:28px;y:18px;height:36px;font-size:20px;font-weight:700;color:Look.text;
-                text:root.dialog=="filter"?"排序与筛选":root.dialog=="layout"?"首页与搜索偏好":root.dialog=="recent"?"最近搜索":"本次播放诊断";}
-            Round{x:parent.width - 64px;y:20px;icon:@image-url("close.svg");enabled:!root.busy;hit=>{root.dialog="";}}
-            if root.dialog=="filter":VerticalLayout{
-                x:30px;y:78px;width:630px;height:260px;spacing:16px;
-                HorizontalLayout{spacing:16px;
-                    ComboBox{model:["最近入库","首映日期","评分最高","片名 A–Z","年份最新","最早入库","片名 Z–A"];current-index<=>root.filter-sort;}
-                    ComboBox{model:["全部类型","电影","电视剧"];current-index<=>root.filter-type;}}
-                HorizontalLayout{spacing:16px;
-                    ComboBox{model:["全部状态","已看","未看","未看完","收藏"];current-index<=>root.filter-played;}
-                    ComboBox{model:["全部清晰度","4K 及以上","1080p","720p","标清"];current-index<=>root.filter-size;}}
-                HorizontalLayout{spacing:16px;height:46px;
-                    Field{value<=>root.filter-year;placeholder:"年份，如 2026";}
-                    Field{value<=>root.filter-genre;placeholder:"类型标签，如科幻";}}
-                Label{height:32px;text:"筛选按账号与媒体库保存。清晰度按宽度筛选，具体结果取决于服务器支持。";}
-                HorizontalLayout{spacing:16px;height:44px;
-                    Action{label:"恢复默认";tapped=>{root.discover("apply",-1);}}
-                    Action{strong:true;label:"应用";tapped=>{root.discover("apply",0);}}}
-            }
-            if root.dialog=="layout":HorizontalLayout{x:30px;y:70px;width:636px;height:36px;spacing:12px;
-                CheckBox{text:"首页轮播";checked<=>root.allow-banner;}
-                CheckBox{text:"继续观看";checked<=>root.allow-continue;}
-                CheckBox{text:"记录搜索";checked<=>root.allow-recent;}
-                Action{width:94px;label:"保存";strong:true;tapped=>{root.discover("save",0);}}}
-            if root.dialog=="recent":HorizontalLayout{x:28px;y:68px;width:638px;height:40px;spacing:12px;
-                Field{value<=>root.query;placeholder:"搜索影片";submit=>{root.discover("all",0);}}
-                Action{width:125px;label:"跨服搜索";enabled:!root.busy;tapped=>{root.discover("all",0);}}
-                Action{width:110px;label:"清空历史";enabled:!root.busy;tapped=>{root.discover("remove",-1);}}}
-            if root.dialog=="diagnose":Rectangle{x:28px;y:86px;width:630px;height:250px;
-                report-field:=TextInput{width:100%;height:178px;read-only:true;text:root.report;color:Look.text;font-size:16px;wrap:word-wrap;}
-                Action{x:0;y:190px;height:42px;width:174px;label:"复制脱敏诊断";tapped=>{report-field.select-all();report-field.copy();root.notice="已复制，不含网址、账号和影片名";}}}
-            if root.dialog=="layout" || root.dialog=="recent":ListView{
-                x:27px;y:124px;width:644px;height:parent.height - 184px;
-                for title[i] in root.choices:HorizontalLayout{
-                    height:46px;spacing:7px;padding-bottom:6px;
-                    Action{label:title;enabled:!root.busy;tapped=>{root.discover("pick",i);}}
-                    if root.dialog=="layout":Action{width:68px;label:"上移";enabled:i>0;tapped=>{root.discover("up",i);}}
-                    if root.dialog=="layout":Action{width:68px;label:"下移";enabled:i+1<root.choices.length;tapped=>{root.discover("down",i);}}
-                    if root.dialog=="recent":Action{width:78px;label:"删除";tapped=>{root.discover("remove",i);}}
-                }}
-            Label{x:30px;y:parent.height - 47px;width:630px;height:36px;color:Look.accent;text:root.busy?"请稍候…":root.notice;}
-        }
-    }
     if root.dialog=="synopsis": SynopsisDialog{
         title:root.selection;synopsis:root.description;
         dismiss=>{root.dialog="";keys.focus();}
     }
     if root.dialog=="history": HistoryPage{y:73px;height:parent.height - 73px;back=>{root.dialog="";}}
-    if root.dialog=="playback": Rectangle {
+    if root.settings-visible: Rectangle {
         y:root.logged?73px:0px;height:parent.height - self.y;background:Look.canvas;
         TouchArea {}
         Rectangle{x:0;y:0;height:1px;background:#ffffff10;}
         side:=Sidebar{x:0;y:1px;width:min(338px,max(211px,parent.width*0.245));height:parent.height - 1px;
             selected:root.preference-tab;logged:root.logged;
-            choose(id)=>{root.preference-tab=id;root.setting-note="";NetworkUI.status="";NetworkUI.dm-edit=-1;NetworkUI.danmu="";NetworkUI.tmdb="";prefs.content-y=0px;}
+            choose(id)=>{root.preference-tab=id;root.setting-note="";NetworkUI.status="";NetworkUI.action("dm-back",0);NetworkUI.tmdb="";prefs.content-y=0px;}
         }
         prefs:=ScrollView{
             x:side.width;y:0px;width:parent.width - self.x;height:parent.height;
@@ -965,15 +934,16 @@ export component WindowUI inherits Window {
                 property<int> tab:root.preference-tab;
                 property<bool> media:self.tab==4 || self.tab==5;
                 property<string> status:root.setting-note!=""?root.setting-note:NetworkUI.status;
-                property<length> top:self.media && self.status!=""?120px:92px;
+                // Source actions must not move the button under the pointer.
+                property<length> top:self.tab==5 && self.status!=""?120px:92px;
                 property<length> card-height;
                 height:self.media?self.top+self.card-height+15px:540px;
                 Label{x:0;y:3px;width:parent.width - 140px;height:38px;font-size:27px;font-weight:800;color:white;
                     text:["缓存与流量","播放与解码","快捷键","字幕","弹幕","横图与排期","追剧与提醒","首页与搜索","网络与代理","账号与设备","关于与更新"][body.tab];}
-                Label{x:0;y:50px;height:24px;width:parent.width - 90px;
+                Label{x:0;y:50px;height:24px;width:parent.width - 90px;visible:body.tab!=4 || body.status=="";
                     text:["设置预读范围、缓存空间和流量提醒。","调整默认播放行为与下一集预缓存。","设置跳过策略、定时停止与按键。","自定义字幕的大小、文字颜色与背景。","管理播放时的弹幕显示和匹配来源。","设置首页横图和追剧预告的数据来源。","入库提醒与预告日期分开管理。","定制首页内容、搜索范围与记录。","分别配置页面与播放线路。","管理服务器连接与本机登录。","播放器更新与播放问题排查。"][body.tab];}
                 Round{x:parent.width - 38px;y:5px;icon:@image-url("close.svg");hint:"关闭设置";enabled:!root.setting-busy;hit=>{root.configure("close");}}
-                if body.media && body.status!="":Label{y:81px;height:29px;text:body.status;color:NetworkUI.error?Look.warning:Look.accent;}
+                if body.media && body.status!="":Label{y:body.tab==4?42px:81px;height:body.tab==4?40px:29px;wrap:word-wrap;text:body.status;color:NetworkUI.error?Look.warning:Look.accent;}
                 if body.tab==4:CommentCard{y:body.top;auto-on:root.danmu-default;busy:root.setting-busy;logged:root.logged;account:root.server-name;
                     changed height=>{body.card-height=self.height;}init=>{body.card-height=self.height;}configure(action)=>{root.configure(action);}}
                 if body.tab==5:ArtCard{y:body.top;logged:root.logged;account:root.server-name;changed height=>{body.card-height=self.height;}init=>{body.card-height=self.height;}}
@@ -1100,6 +1070,54 @@ export component WindowUI inherits Window {
                     }
                 }
             }
+        }
+    }
+    if root.discovery-open:Rectangle{
+        background:#0000009a;
+        TouchArea{clicked=>{if !root.busy{root.dismiss-child();}}}
+        Rectangle{width:694px;height:min(root.height - 64px,510px);background:Look.panel;border-radius:20px;border-width:1px;border-color:Look.edge;
+            TouchArea{}
+            Label{x:28px;y:18px;height:36px;font-size:20px;font-weight:700;color:Look.text;
+                text:root.dialog=="filter"?"排序与筛选":root.dialog=="layout"?"首页与搜索偏好":root.dialog=="recent"?"最近搜索":"本次播放诊断";}
+            Round{x:parent.width - 64px;y:20px;icon:@image-url("close.svg");enabled:!root.busy;hit=>{root.dismiss-child();}}
+            if root.dialog=="filter":VerticalLayout{
+                x:30px;y:78px;width:630px;height:260px;spacing:16px;
+                HorizontalLayout{spacing:16px;
+                    ComboBox{model:["最近入库","首映日期","评分最高","片名 A–Z","年份最新","最早入库","片名 Z–A"];current-index<=>root.filter-sort;}
+                    ComboBox{model:["全部类型","电影","电视剧"];current-index<=>root.filter-type;}}
+                HorizontalLayout{spacing:16px;
+                    ComboBox{model:["全部状态","已看","未看","未看完","收藏"];current-index<=>root.filter-played;}
+                    ComboBox{model:["全部清晰度","4K 及以上","1080p","720p","标清"];current-index<=>root.filter-size;}}
+                HorizontalLayout{spacing:16px;height:46px;
+                    Field{value<=>root.filter-year;placeholder:"年份，如 2026";}
+                    Field{value<=>root.filter-genre;placeholder:"类型标签，如科幻";}}
+                Label{height:32px;text:"筛选按账号与媒体库保存。清晰度按宽度筛选，具体结果取决于服务器支持。";}
+                HorizontalLayout{spacing:16px;height:44px;
+                    Action{label:"恢复默认";tapped=>{root.discover("apply",-1);}}
+                    Action{strong:true;label:"应用";tapped=>{root.discover("apply",0);}}}
+            }
+            if root.dialog=="layout":HorizontalLayout{x:30px;y:70px;width:636px;height:36px;spacing:12px;
+                CheckBox{text:"首页轮播";checked<=>root.allow-banner;}
+                CheckBox{text:"继续观看";checked<=>root.allow-continue;}
+                CheckBox{text:"记录搜索";checked<=>root.allow-recent;}
+                Action{width:94px;label:"保存";strong:true;tapped=>{root.discover("save",0);}}}
+            if root.dialog=="recent":HorizontalLayout{x:28px;y:68px;width:638px;height:40px;spacing:12px;
+                Field{value<=>root.query;placeholder:"搜索影片";submit=>{root.discover("all",0);}}
+                Action{width:125px;label:"跨服搜索";enabled:!root.busy;tapped=>{root.discover("all",0);}}
+                Action{width:110px;label:"清空历史";enabled:!root.busy;tapped=>{root.discover("remove",-1);}}}
+            if root.dialog=="diagnose":Rectangle{x:28px;y:86px;width:630px;height:250px;
+                report-field:=TextInput{width:100%;height:178px;read-only:true;text:root.report;color:Look.text;font-size:16px;wrap:word-wrap;}
+                Action{x:0;y:190px;height:42px;width:174px;label:"复制脱敏诊断";tapped=>{report-field.select-all();report-field.copy();root.notice="已复制，不含网址、账号和影片名";}}}
+            if root.dialog=="layout" || root.dialog=="recent":ListView{
+                x:27px;y:124px;width:644px;height:parent.height - 184px;
+                for title[i] in root.choices:HorizontalLayout{
+                    height:46px;spacing:7px;padding-bottom:6px;
+                    Action{label:title;enabled:!root.busy;tapped=>{root.discover("pick",i);}}
+                    if root.dialog=="layout":Action{width:68px;label:"上移";enabled:i>0;tapped=>{root.discover("up",i);}}
+                    if root.dialog=="layout":Action{width:68px;label:"下移";enabled:i+1<root.choices.length;tapped=>{root.discover("down",i);}}
+                    if root.dialog=="recent":Action{width:78px;label:"删除";tapped=>{root.discover("remove",i);}}
+                }}
+            Label{x:30px;y:parent.height - 47px;width:630px;height:36px;color:Look.accent;text:root.busy?"请稍候…":root.notice;}
         }
     }
     if root.dialog=="network": NetworkDialog {}

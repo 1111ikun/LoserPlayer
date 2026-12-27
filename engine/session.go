@@ -15,6 +15,8 @@ import (
 )
 
 type command struct {
+	FromSeason, FromEpisode, ToSeason, ToEpisode                      int
+	DanmuAuth                                                         *dmAuth
 	Caption                                                           *captionStyle
 	Job                                                               int64
 	Profile, MirrorID                                                 string
@@ -215,8 +217,10 @@ func dispatch(q command) (any, error) {
 		case "stats":
 			s.playbackState(q.Paused, q.Seeking)
 			status := s.episodeProgress(q)
-			if q.Ready && !q.Paused && !q.Seeking {
-				s.decoderReady()
+			if q.Ready && !q.Seeking {
+				if !q.Paused {
+					s.decoderReady()
+				}
 				s.buffer(q)
 			}
 			m := s.snapshot()
@@ -263,6 +267,8 @@ func (c *client) invoke(q command) (any, error) {
 		return v.Posters, err
 	case "danmaku":
 		return c.danmaku(q)
+	case "watch-batch":
+		return c.batchWatch(q)
 	case "follow":
 		return c.follow(q)
 	case "emby-receiver":

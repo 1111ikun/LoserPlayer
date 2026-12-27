@@ -1148,6 +1148,21 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
     }
     var picker by remember(selected){mutableStateOf(false)}
     if(picker&&playable!=null)SourcePicker(playable,versions.current?.s("Id").orEmpty()){picker=false}
+    var batchStart by remember(seriesKey,r.login){mutableStateOf<Json?>(null)}
+    batchStart?.let{start->
+        WatchBatchDialog(r,seriesKey,start,{batchStart=null}){ids,nextEpisode->
+            ids.forEach{updated[it]=true}
+            feed?.rows=feed.rows.map{row->if(row.s("Id") in ids)row.afterWatch(true) else row}
+            if(isSeries && nextEpisode!=null){
+                r.chooseEpisode(null)
+                anchor=nextEpisode
+                savedAnchor=nextEpisode.toString()
+                selectedId=nextEpisode.s("Id")
+                seasonId=episodeSeason(seasons,nextEpisode)
+            }
+            r.refresh++
+        }
+    }
     var pendingWatch by remember{mutableStateOf("")}
     var watchNote by remember(selected,r.refresh){mutableStateOf("")}
     fun watch(mark:Boolean,undo:Boolean=false){
@@ -1178,7 +1193,7 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
         value=emptyList()
         if(playable!=null && editions.isNotEmpty()){
             delay(220)
-            value=runCatching{Api.call("coverage","ID" to selected,"Text" to playable.optJSONArray("MediaSources").toString()).list("Items")}.getOrDefault(emptyList())
+            value=runCatching{Api.call("coverage","ID" to selected,"Text" to (playable.optJSONArray("MediaSources")?.toString()?:"[]")).list("Items")}.getOrDefault(emptyList())
         }
     }
     val clarity=versions.current?.qualityBadge().orEmpty()
@@ -1238,6 +1253,7 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
                     if(r.followed(seriesKey)!=null)SpoilerSwitch(r)
                     if(masked)Pill("仅看本集"){reveal=true}
                     ThroughButton(r,playable){r.refresh++}
+                    Pill("批量已看"){if(pendingWatch.isBlank())batchStart=playable}
                 }
                 if(!tv && TVRemote.link!=null && !playable.s("Id").startsWith("lp~"))Strip{
                     Pill("电视播放"){TVRemote.send("play",playable.s("Id"),resumeTicks(playable),playable.s("SeriesName").ifBlank{playable.s("Name")});r.go(Page("remote","电视遥控"))}

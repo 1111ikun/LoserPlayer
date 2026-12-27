@@ -136,7 +136,19 @@ local function message(s)
     tip,expires=clean(s,40),mp.get_time()+2
 end
 local function step() return tonumber(data.jump) or 10 end
-local function buffered() return num("demuxer-cache-duration",0)+(stats.AheadSeconds or 0) end
+-- A seek drains the decoder queue before the next stats sample. Keep the
+-- absolute end, never add an old disk duration to the new playhead.
+local buffer_end,queue_end=0,0
+local function buffered()
+    local pos=num("time-pos",0)
+    if not mp.get_property_bool("seeking",false) then
+        -- The live queue can move ahead of the last engine sample. Keep
+        -- that newer endpoint until the next settled sample replaces it.
+        local ahead=num("demuxer-cache-duration",0)
+        if ahead>0 then queue_end=max(queue_end,pos+ahead) end
+    end
+    return max(0,max(buffer_end,queue_end)-pos)
+end
 local function jump(delta)
     mp.commandv("seek",delta,"relative+exact")
     message((delta<0 and "后退 " or "前进 ")..math.abs(delta).." 秒")
@@ -520,20 +532,30 @@ mp.register_script_message("lp-preview-ready",function(s)
 end)
 mp.add_periodic_timer(2,remember_frame)
 
--- Use the media clock, not wall time. Precompute lanes so pausing, seeking
--- backwards and changing speed never depend on previously rendered frames.
+-- Cue timestamps use the media clock. Once admitted, every scrolling comment
+-- moves on the same unpaused real-time clock, even during a speed change.
+local travel_ms=8000
 local dm={size=26,area=50,lanes=6,opacity=85}
+local comments=mp.create_osd_overlay("ass-events")
+osd.z=1 -- keep the controls and menus above the independent comment layer
+local animation
+local function clear_comments()
+    if animation then animation:kill() end
+    if comments.data~="" then comments:remove();comments.data="" end
+    dm.plan=nil
+end
 local function dm_reset()
+    clear_comments()
     dm.sources,dm.selected={}, ""
     dm.enabled,dm.busy,dm.custom,dm.origin=false,false,false,""
-    dm.offset,dm.note,dm.choices,dm.lines,dm.plan=0,"",{},{},nil
+    dm.offset,dm.note,dm.choices,dm.lines=0,"",{},{}
 end
 dm_reset()
 local function dm_load(i)
     if dm.busy and i~=0 then return end
     dm.busy,dm.choices=true,{}
     if i~=4 then dm.enabled=i~=0 end
-    if i==0 then dm.lines,dm.plan={},nil end
+    if i==0 then dm.lines={};clear_comments() end
     offset=0
     mp.commandv("script-message","lp-danmu",tostring(i))
 end
@@ -553,62 +575,106 @@ mp.register_script_message("lp-danmu-data",function(s)
     if menu=="弹幕" then offset=0
     elseif #dm.choices>0 then message("打开弹幕菜单选择对应的影片或集数") end
 end)
-local function plan_comments()
-    local n=max(1,min(dm.lanes,floor(H*dm.area/100/(dm.size*1.35))))
-    local free,clear={},{}
-    dm.plan,dm.span,dm.w,dm.h={},0,W,H
-    local blocked={}
+local function reset_lanes(pos,now,speed)
+    local p={lanes=max(1,min(dm.lanes,floor(H*dm.area/100/(dm.size*1.35)))),
+        w=W,h=H,offset=dm.offset,blocked={},active={},free={},clear={},
+        clock=0,now=now,pos=pos,advanced=now}
     for word in ((opts.danmu_style or {}).Words or ""):gsub("，",","):gmatch("[^,%s]+") do
-        blocked[#blocked+1]=word
+        p.blocked[#p.blocked+1]=word
     end
-    for _,line in ipairs(dm.lines) do
-        local skip=false
-        for _,word in ipairs(blocked) do
-            if line.Text:find(word,1,true) then skip=true;break end
-        end
-        local scroll=line.Mode==1
-        for k=1,skip and 0 or n do
-            local i=line.Mode==4 and n-k+1 or k
-            if line.At>=((scroll and free or clear)[i] or 0) then
-                local text=clean(line.Text,70)
-                local width=0
-                for c in text:gmatch("[^\128-\191]") do
-                    width=width+(c:byte()<128 and .75 or 1.1)*dm.size
-                end
-                local duration=scroll and 5700*(1+width/W) or 4000
-                clear[i]=line.At+duration
-                free[i]=scroll and clear[i]-5700+260 or clear[i]
-                dm.span=max(dm.span,duration)
-                dm.plan[#dm.plan+1]={at=line.At,finish=clear[i],lane=i,scroll=scroll,
-                    text=text,color=("%06X"):format(line.Color or 16777215)}
-                break
-            end
-        end
-    end
-end
-local function draw_comments(cur)
-    if starting or pip or not dm.enabled or #dm.lines==0 then return end
-    if not dm.plan or W~=dm.w or H~=dm.h then plan_comments() end
-    local t=cur*1000-dm.offset
-    local lo,hi=1,#dm.plan+1
+    -- Reconstruct only the recent lanes after a seek. Text is capped at
+    -- 70 characters; older rows cannot still be visible.
+    local earliest=pos-speed*travel_ms*(1+78*dm.size/W)
+    local lo,hi=1,#dm.lines+1
     while lo<hi do
         local mid=floor((lo+hi)/2)
-        if dm.plan[mid].at<t-dm.span then lo=mid+1 else hi=mid end
+        if dm.lines[mid].At<earliest then lo=mid+1 else hi=mid end
     end
-    local alpha=floor(255*(100-dm.opacity)/100)
-    local active=false
-    for i=lo,#dm.plan do
-        local row=dm.plan[i]
-        if row.at>t then break end
-        if row.finish>t then
-            active=true
-            a:new_event(); a:an(row.scroll and 7 or 8)
-            a:pos(row.scroll and W*(1-(t-row.at)/5700) or W/2,8+(row.lane-1)*dm.size*1.35)
-            a:append(ink(row.color,alpha)..("{\\fs%d\\bord1.7\\3c&H000000&\\3a&H%02X&\\q2}"):format(dm.size,alpha)..row.text)
+    p.next=lo
+    dm.plan=p
+    return p
+end
+local function admit(p,line,born)
+    for _,word in ipairs(p.blocked) do
+        if line.Text:find(word,1,true) then return end
+    end
+    local scroll=line.Mode==1
+    for k=1,p.lanes do
+        local i=line.Mode==4 and p.lanes-k+1 or k
+        local available=(scroll and p.free or p.clear)[i]
+        if not available or born>=available then
+            local text=clean(line.Text,70)
+            local width=0
+            for c in text:gmatch("[^\128-\191]") do
+                width=width+(c:byte()<128 and .75 or 1.1)*dm.size
+            end
+            local finish=born+(scroll and travel_ms*(1+width/W) or 4000)
+            p.clear[i]=finish
+            p.free[i]=scroll and finish-travel_ms+260 or finish
+            if finish>p.clock then
+                local alpha=floor(255*(100-dm.opacity)/100)
+                local style=ink(("%06X"):format(line.Color or 16777215),alpha)
+                p.active[#p.active+1]={born=born,finish=finish,y=8+(i-1)*dm.size*1.35,scroll=scroll,
+                    text=style..("{\\fs%d\\bord1.7\\3c&H000000&\\3a&H%02X&\\q2}"):format(dm.size,alpha)..text}
+            end
+            return
         end
     end
-    return active
 end
+local function draw_comments()
+    if starting or standby or pip or not dm.enabled or #dm.lines==0 or not W then
+        clear_comments()
+        return
+    end
+    local pos=num("time-pos",0)*1000-dm.offset
+    local now=mp.get_time()*1000
+    local speed=max(.1,num("speed",1))
+    local running=not mp.get_property_bool("pause",false) and not mp.get_property_bool("paused-for-cache",false)
+        and not mp.get_property_bool("seeking",false)
+    local p=dm.plan
+    if not p or p.w~=W or p.h~=H or p.offset~=dm.offset or pos<p.pos-100
+        or math.abs(pos-p.pos-(now-p.now)*speed)>max(450,300*speed) and pos~=p.pos then
+        p=reset_lanes(pos,now,speed)
+    end
+    if pos~=p.pos or not running or not p.running then p.advanced=now end
+    -- Do not keep floating across a stalled decoder that hasn't reported
+    -- paused-for-cache. Low frame rates can repeat a timestamp for many ticks.
+    if running and p.running and now-p.advanced<max(300,100/speed) then
+        p.clock=p.clock+max(0,now-p.now)
+    end
+    p.running,p.pos,p.now=running,pos,now
+    while p.next<=#dm.lines and dm.lines[p.next].At<=pos do
+        local line=dm.lines[p.next]
+        admit(p,line,p.clock-(pos-line.At)/speed)
+        p.next=p.next+1
+    end
+    local layer=assdraw.ass_new()
+    local keep,moving=0,false
+    for _,row in ipairs(p.active) do
+        if row.finish>p.clock then
+            keep=keep+1
+            p.active[keep]=row
+            moving=moving or row.scroll
+            layer:new_event(); layer:an(row.scroll and 7 or 8)
+            layer:pos(row.scroll and W*(1-(p.clock-row.born)/travel_ms) or W/2,row.y)
+            layer:append(row.text)
+        end
+    end
+    for i=#p.active,keep+1,-1 do p.active[i]=nil end
+    if keep==0 then
+        if comments.data~="" then comments:remove();comments.data="" end
+    elseif comments.data~=layer.text or comments.res_x~=floor(W) or comments.res_y~=floor(H) then
+        comments.res_x,comments.res_y,comments.data=floor(W),floor(H),layer.text
+        comments:update()
+    end
+    if moving and running then
+        if not animation:is_enabled() then animation:resume() end
+    else animation:kill() end
+end
+-- The heavier control bar stays at 20 Hz. Only moving comments request
+-- animation ticks, leaving paused, empty and fixed-only scenes idle.
+animation=mp.add_periodic_timer(1/60,draw_comments,true)
+mp.register_event("seek",clear_comments)
 local function dm_menu(add)
     if opts.danmu_disabled then add("请先到设置 → 弹幕开启总开关");return end
     add(dm.enabled and "关闭弹幕" or "开启弹幕",dm.enabled,function() dm_load(dm.enabled and 0 or 1) end)
@@ -864,8 +930,8 @@ local function update()
     end
     hits,hovered={},nil
     a=assdraw.ass_new()
-    local has_comments=draw_comments(cur)
-    if not visible and not show_action and not has_comments and now>=expires then
+    if not animation:is_enabled() then draw_comments() end
+    if not visible and not show_action and now>=expires then
         if drawn then osd:remove(); drawn=false end
         return
     end
@@ -1111,7 +1177,7 @@ mp.register_script_message("lp-reset",function()
     reset_extra()
     data,stats,playlist={},{},{rows={}}
     starting,skipped,menu,drag,offset=true,false,nil,nil,0
-    seek_target,expires=nil,0
+    seek_target,expires,buffer_end,queue_end=nil,0,0,0
     if pending_click then pending_click:kill();pending_click=nil end
     last_move=mp.get_time()
 end)
@@ -1127,6 +1193,9 @@ mp.register_script_message("lp-state",function(s)
 end)
 mp.register_script_message("lp-stats",function(s)
     stats=utils.parse_json(s) or {}
+    if stats.BufferEndMs and not mp.get_property_bool("seeking",false) then
+        buffer_end,queue_end=stats.BufferEndMs/1000,0
+    end
 end)
 mp.register_script_message("lp-notice",message)
 mp.commandv("script-message","lp-ready")

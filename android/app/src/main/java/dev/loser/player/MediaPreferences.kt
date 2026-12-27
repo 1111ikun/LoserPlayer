@@ -91,7 +91,7 @@ import androidx.compose.ui.unit.*
                 Text(name,Modifier.weight(1f,fill=false),fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(row.b("Preferred"))Text("首选",Modifier.padding(start=6.dp).background(Selection,Shape).padding(6.dp,2.dp),color=Lime,fontSize=11.sp)
             }
-            Text(if(custom)"自定义 · 弹弹play API v2" else if(bili)"番剧、国创、电影" else "电视剧、动画",fontSize=13.sp,color=Gray)
+            Text(if(row.b("Signed"))"弹弹play API v2 · 已启用签名" else if(custom)"自定义 · 弹弹play API v2" else if(bili)"番剧、国创、电影" else "电视剧、动画",fontSize=13.sp,color=Gray)
         }
         SettingSwitch(row.b("Enabled"),name){onToggle()}
         Text("•••",Modifier.action(color=Color.Transparent,run=more).padding(8.dp,14.dp),fontSize=13.sp,color=Gray)

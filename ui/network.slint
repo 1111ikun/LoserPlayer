@@ -3,7 +3,7 @@ import { Look, Label, Action, Field, Round } from "common.slint";
 
 export struct ProxyLabel { id: string, name: string, group: string, protocol: string, health: string, usable: bool }
 export struct EdgeRow { ip: string, colo: string, delay: string, samples: string, payload: string, rate: string }
-export struct DanmuSource { id:string, name:string, custom:bool, enabled:bool, preferred:bool }
+export struct DanmuSource { id:string, name:string, custom:bool, enabled:bool, preferred:bool, signed:bool }
 export global NetworkUI {
     callback action(string, int);
     in-out property<int> tab;
@@ -33,8 +33,11 @@ export global NetworkUI {
     in-out property<string> danmu;
     in-out property<[DanmuSource]> dm-entries;
     in-out property<string> dm-name;
+    in-out property<bool> dm-signed;
+    in-out property<string> dm-app-id;
+    in-out property<string> dm-secret;
     in-out property<int> dm-edit:-1;
-    in-out property<int> dm-remove:-1;
+    in-out property<string> dm-remove;
     in-out property<string> link;
     in-out property<string> alias;
     in-out property<bool> manual;

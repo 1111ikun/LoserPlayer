@@ -42,7 +42,7 @@ type metrics struct {
 	Route, CacheNotice, CacheMode                                        string
 	CacheLimit                                                           int64
 	ProxyBytes, RouteBytes, Reused                                       int64
-	DiskAhead                                                            int64
+	DiskAhead, BufferEndMs                                               int64
 	EntryMs, ConnectMs, IndexMs, IndexReadMs                             int64
 	Size, Received, Unique, Cached, Requests, Redirects, InfoMs, FirstMs int64
 	ReadPolicy, LastRange, LastMode, Problem                             string
@@ -82,6 +82,7 @@ type stream struct {
 	// mu serializes upstream reads. Hot disk reads never wait for the network.
 	diskMu                          sync.Mutex
 	cursor, limit, resolvedDuration int64
+	bufferedThrough                 int64
 	filling, fillFailed             bool
 	abortFill                       context.CancelFunc
 	bytes                           coverage

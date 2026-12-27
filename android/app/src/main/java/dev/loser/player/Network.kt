@@ -29,6 +29,15 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
     var danmu by remember{mutableStateOf("")}
     var dmName by remember{mutableStateOf("")}
     var editing by remember{mutableStateOf<String?>(null)}
+    var dmSigned by remember{mutableStateOf(false)}
+    var dmAppID by remember{mutableStateOf("")}
+    var dmSecret by remember{mutableStateOf("")}
+    fun editProvider(row:Json?=null){
+        dmSigned=row?.b("Signed")==true
+        dmAppID="";dmSecret="";danmu=""
+        dmName=row?.s("Name").orEmpty()
+        editing=row?.s("ID")
+    }
     var link by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf("")}
     var mode by remember{mutableStateOf("Page")}
@@ -57,6 +66,8 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
         val owner=Api.login
         val credential=when(kind){"feed","node"->link.trim();"tmdb"->tmdb.trim();"danmu-add","danmu-edit"->danmu.trim();else->""}
         val alias=if(kind.startsWith("danmu-"))dmName.trim() else ""
+        val auth=if(dmSigned && (kind=="danmu-add" || kind=="danmu-edit"))
+            json("AppID" to dmAppID.trim(),"AppSecret" to dmSecret.trim()) else null
         val target=if(video)"video" else "page"
         val before=rules
         val edited=if(video && draft.trim()!=rules.s("VideoOrigin") && kind in listOf("edges","probe"))
@@ -67,7 +78,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
         failed=false
         note=when(kind){
             "get"->"正在读取设置…"
-            "danmu-test"->"正在测试弹幕搜索接口…"
+            "danmu-test"->"正在搜索并读取测试集弹幕…"
             "apply"->"正在保存…"
             "test-nodes"->"正在通过节点连接服务器…"
             "edges"->"正在测试 IPv4 下载速度…"
@@ -78,7 +89,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
         work.launch(Dispatchers.Main.immediate){
             try{
                 suspend fun send()=Api.call("network","Key" to task,"LoginID" to owner,"Server" to server,
-                    "Kind" to kind,"Via" to route.id,"Rules" to edited,"Password" to credential,"ID" to id,"Source" to target,"Text" to alias)
+                    "Kind" to kind,"Via" to route.id,"Rules" to edited,"Password" to credential,"ID" to id,"Source" to target,"Text" to alias,"DanmuAuth" to auth)
                 val out=if(kind=="apply" || kind=="get")routeWrites.withLock{send()} else send()
                 note=out.s("Notice")
                 when(kind){
@@ -91,7 +102,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     "test-nodes"->checks=checks+out.list("Checks").associateBy{it.s("ID")}
                     else->{
                         if(kind=="tmdb" || kind=="tmdb-clear"){tmdb="";Api.clearImages()}
-                        if(kind=="danmu-add" || kind=="danmu-edit"){danmu="";dmName="";editing=null}
+                        if(kind=="danmu-add" || kind=="danmu-edit")editProvider()
                         if(kind.startsWith("danmu-"))menu=""
                         model=out
                         rules=out.obj("Rules")
@@ -174,7 +185,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
     }
     fun tab(index:Int){
         if(busy.isEmpty()){
-            editing=null;danmu="";dmName="";note=""
+            editProvider();note=""
             section=index
             remove=""
             scope.launch{listState.scrollToItem(0)}
@@ -246,7 +257,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                     Column(Modifier.padding(top=10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                             Heading("弹幕源")
-                            Lead("＋ 添加来源"){if(busy.isEmpty()){dmName="";danmu="";editing=""}}
+                            Lead("＋ 添加来源"){if(busy.isEmpty()){editProvider();editing="";note=""}}
                         }
                         Hint("仅对「$serverName」生效。先读本服，缺少弹幕时同时查询 $enabled 个已启用来源，优先显示首选结果。")
                     }
@@ -259,12 +270,12 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                             SourceRow(row,{request("danmu-toggle",id)},{menu=id;remove=""})
                             if(menu==id)RemoteAlertDialog(onDismissRequest={menu=""},title={Heading(row.s("Name"))},text={
                                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                    Hint(if(row.b("Custom"))"测试使用固定片名《三国演义》。" else "内置来源在本机按片名和季集号查找。")
+                                    Hint(if(row.b("Custom"))"测试会搜索《三国演义》，匹配到 1994 版第 1 集后会尝试下载弹幕。" else "内置来源在本机按片名和季集号查找。")
                                     if(!row.b("Preferred"))Pill("设为首选"){request("danmu-first",id)}
                                     Pill(if(row.b("Enabled"))"停用" else "启用"){request("danmu-toggle",id)}
                                     if(row.b("Custom")){
                                         Pill("测试连接"){request("danmu-test",id)}
-                                        Pill("编辑"){dmName=row.s("Name");danmu="";editing=id;menu=""}
+                                        Pill("编辑"){editProvider(row);menu="";note=""}
                                         Pill(if(remove==id)"确认移除" else "移除"){
                                             if(remove==id)request("danmu-remove",id) else remove=id
                                         }
@@ -275,12 +286,24 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                         }
                     }
                     editing?.let{id->
-                        fun close(){if(busy.isEmpty()){editing=null;dmName="";danmu=""}}
+                        fun close(){if(busy.isEmpty())editProvider()}
                         RemoteAlertDialog(onDismissRequest={close()},title={Heading(if(id.isEmpty())"添加弹幕源" else "编辑弹幕源")},text={
                             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
                                 Field("名称，留空用域名",dmName){if(busy.isEmpty())dmName=it.take(24)}
                                 Field(if(id.isEmpty())"服务根地址，可含 /api/v2" else "新地址，留空保留原地址",danmu,secret=true){if(busy.isEmpty())danmu=it.take(2048)}
-                                Hint("支持弹弹play API v2 兼容服务。请使用可信的 HTTPS 地址，启用后会发送片名、原名、季集号和搜索词。地址在本机加密保存。")
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                                    Text("弹弹play 签名",color=TextInk)
+                                    SettingSwitch(dmSigned,"弹弹play 签名"){if(busy.isEmpty()){
+                                        dmSigned=it;dmAppID="";dmSecret=""
+                                    }}
+                                }
+                                if(dmSigned){
+                                    val saved=providers.any{it.s("ID")==id && it.b("Signed")}
+                                    Field(if(saved)"AppId，留空保留" else "AppId",dmAppID){if(busy.isEmpty())dmAppID=it}
+                                    Field(if(saved)"AppSecret，两项留空保留" else "AppSecret",dmSecret,secret=true){if(busy.isEmpty())dmSecret=it}
+                                    Hint("仅填写该来源分配的凭据。官方地址为 https://api.dandanplay.net。更换地址需重填两项，关闭签名并保存会移除凭据。")
+                                }else Hint("普通兼容源只需填写地址。官方接口或要求 AppId 的来源请打开签名。")
+                                Hint("启用后会发送片名、年份、季集号和搜索词。地址与签名凭据在本机加密保存。")
                                 Notice(note)
                             }
                         },confirmButton={Lead(if(id.isEmpty())"添加并设为首选" else "保存修改"){

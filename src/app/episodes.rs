@@ -441,6 +441,26 @@ pub(super) fn refresh_progress(ui: &WindowUI) {
     }
 }
 
+pub(super) fn after_batch(ui: &WindowUI, result: &Value) {
+    let next = &result["Next"];
+    if !ui.get_is_series() || next.is_null() {
+        refresh_page(ui);
+        return;
+    }
+    let idx = state(|s| {
+        let ep = &mut s.episodes;
+        ep.focus = next.clone();
+        choose_season(&ep.seasons, next)
+    });
+    let index = num(result, "NextIndex");
+    let pos = if ui.get_episode_reverse() {
+        num(result, "NextCount") - index - 1
+    } else {
+        index
+    };
+    load_page(ui, idx, pos.max(0) as usize / PAGE * PAGE);
+}
+
 pub(super) fn refresh_page(ui: &WindowUI) {
     let offset = state(|s| s.episodes.offset);
     if !ui.get_is_series() {

@@ -25,28 +25,64 @@ import kotlinx.coroutines.*
 import java.io.File
 
 internal data class DanmuLine(val at:Int,val mode:Int,val color:Int,val text:String)
-internal data class DanmuCue(val line:DanmuLine,val lane:Int,val width:Float,val end:Int)
+internal data class MeasuredDanmu(val line:DanmuLine,val width:Float)
+internal data class DanmuCue(val item:MeasuredDanmu,val lane:Int,val start:Double,val end:Double)
 
-// Scrolling comments travel at the same pixel speed. A lane is available when
-// the tail clears the entry edge, or fully empty before a fixed comment.
-internal fun danmuPlan(lines:List<DanmuLine>,width:Float,lanes:Int,measure:(String)->Float):List<DanmuCue>{
-    if(width<=0 || lanes<=0)return emptyList()
-    val free=IntArray(lanes)
-    val clear=IntArray(lanes)
-    val speed=width/5700f
-    val cues=ArrayList<DanmuCue>()
-    for(line in lines){
-        val scroll=line.mode==1
-        val lane=(0 until lanes).let{if(line.mode==4)it.reversed() else it}.firstOrNull{
-            line.at>=if(scroll)free[it] else clear[it]
-        }?:continue
-        val size=measure(line.text)
-        val duration=if(scroll)5700+(size/speed).toInt() else 4000
-        clear[lane]=line.at+duration
-        free[lane]=if(scroll)clear[lane]-5700+260 else clear[lane]
-        cues.add(DanmuCue(line,lane,size,clear[lane]))
+// Video time selects cues. Travel and lane occupancy use unpaused real time,
+// so a speed change (including temporary fast-forward) never moves a cue.
+internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val width:Float,lanes:Int){
+    private val free=DoubleArray(lanes)
+    private val clear=DoubleArray(lanes)
+    private val active=ArrayList<DanmuCue>()
+    private val travel=8000.0
+    private val span=travel*(1+(lines.maxOfOrNull{it.width}?:0f)/width.coerceAtLeast(1f))
+    private var cursor=0
+    private var lastTime=-1L
+    private var lastPos=0L
+    private var playing=false
+    private var elapsed=0.0
+
+    fun x(cue:DanmuCue):Float=if(cue.item.line.mode==1)
+        (width*(1-(elapsed-cue.start)/travel)).toFloat() else (width-cue.item.width)/2f
+
+    fun frame(pos:Long,now:Long,running:Boolean,speed:Float):List<DanmuCue>{
+        if(width<=0 || free.isEmpty() || lines.isEmpty())return emptyList()
+        val rate=speed.toDouble().coerceIn(.25,4.0)
+        val dt=(now-lastTime).coerceAtLeast(0)
+        // Sampled positions can lag an extrapolated frame when pause or speed changes.
+        // Explicit seeks already start a fresh timeline.
+        val advanced=if(running && playing)dt*rate else 0.0
+        if(lastTime<0 || (pos!=lastPos && kotlin.math.abs(pos-lastPos-advanced)>maxOf(1600.0,400*rate))){
+            free.fill(Double.NEGATIVE_INFINITY)
+            clear.fill(Double.NEGATIVE_INFINITY)
+            active.clear()
+            elapsed=0.0
+            var lo=0
+            var hi=lines.size
+            val earliest=pos-span*rate
+            while(lo<hi){
+                val mid=(lo+hi)/2
+                if(lines[mid].line.at<earliest)lo=mid+1 else hi=mid
+            }
+            cursor=lo
+        }else if(running && playing)elapsed+=dt
+        lastTime=now;lastPos=pos;playing=running
+        for(i in active.lastIndex downTo 0)if(active[i].end<=elapsed)active.removeAt(i)
+        while(cursor<lines.size && lines[cursor].line.at<=pos){
+            val item=lines[cursor++]
+            val line=item.line
+            val start=elapsed-(pos-line.at)/rate
+            val scroll=line.mode==1
+            val lane=free.indices.let{if(line.mode==4)it.reversed() else it}.firstOrNull{
+                start>=if(scroll)free[it] else clear[it]
+            }?:continue
+            val end=start+if(scroll)travel*(1+item.width.toDouble()/width) else 4000.0
+            clear[lane]=end
+            free[lane]=if(scroll)end-travel+260 else end
+            if(end>elapsed)active.add(DanmuCue(item,lane,start,end))
+        }
+        return active
     }
-    return cues
 }
 
 internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val id:String){
@@ -147,55 +183,42 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
     return dm
 }
 
-@Composable internal fun BoxScope.DanmuLayer(dm:DanmuState,position:Long,running:Boolean,speed:Float){
+@Composable internal fun BoxScope.DanmuLayer(dm:DanmuState,position:Long,running:Boolean,speed:Float,seek:Long){
     if(!dm.enabled || dm.lines.isEmpty())return
     val px=with(LocalDensity.current){dm.size.sp.toPx()}
     val paint=remember(px){
         Paint(Paint.ANTI_ALIAS_FLAG).apply{textSize=px;isFakeBoldText=true;strokeWidth=px*.11f;strokeJoin=Paint.Join.ROUND}
     }
-    val stamp=remember{mutableLongStateOf(position)}
-    LaunchedEffect(position,running,speed){
-        stamp.longValue=position
-        if(running){
-            val start=SystemClock.elapsedRealtime()
-            while(isActive){
-                withFrameNanos{}
-                val dt=(SystemClock.elapsedRealtime()-start).coerceAtMost(320)
-                stamp.longValue=position+(speed*dt).toLong()
-                if(dt>=320)break
-            }
+    val sampledAt=remember(position,running,speed,seek){SystemClock.elapsedRealtime()}
+    val frameTime=remember{mutableLongStateOf(sampledAt)}
+    LaunchedEffect(sampledAt,running){
+        frameTime.longValue=sampledAt
+        while(isActive && running && frameTime.longValue-sampledAt<350){
+            withFrameNanos{frameTime.longValue=SystemClock.elapsedRealtime()}
         }
     }
     BoxWithConstraints(Modifier.matchParentSize()){
         val width=constraints.maxWidth.toFloat()
         val lineHeight=px*1.32f
         val lanes=minOf(dm.density,(constraints.maxHeight*dm.area/100f/lineHeight).toInt().coerceAtLeast(1))
-        var plan by remember(dm.lines){mutableStateOf(emptyList<DanmuCue>())}
-        LaunchedEffect(width,lanes,px,dm.lines,dm.block){
+        var measured by remember(dm.lines,px,dm.block){mutableStateOf(emptyList<MeasuredDanmu>())}
+        LaunchedEffect(px,dm.lines,dm.block){
             val words=dm.block.split('，',',',' ').filter{it.isNotBlank()}
             val lines=dm.lines
             val metric=Paint(paint)
-            plan=withContext(Dispatchers.Default){
-                danmuPlan(lines.filter{line->words.none{line.text.contains(it,true)}},width,lanes,metric::measureText)
+            measured=withContext(Dispatchers.Default){
+                lines.filter{line->words.none{line.text.contains(it,true)}}.map{MeasuredDanmu(it,metric.measureText(it.text))}
             }
         }
-        val maxSpan=remember(plan){plan.maxOfOrNull{it.end-it.line.at}?:0}
+        val timeline=remember(measured,width,lanes,dm.offset,seek){DanmuTimeline(measured,width,lanes)}
         Canvas(Modifier.fillMaxSize()){
-            val t=stamp.longValue.toInt()-dm.offset
-            val list=plan
-            var lo=0
-            var hi=list.size
-            while(lo<hi){
-                val mid=(lo+hi)/2
-                if(list[mid].line.at<t-maxSpan)lo=mid+1 else hi=mid
-            }
+            val now=maxOf(frameTime.longValue,sampledAt)
+            val dt=if(running)(now-sampledAt).coerceAtMost(350) else 0L
+            val pos=position-dm.offset+(dt*speed).toLong()
             val canvas=drawContext.canvas.nativeCanvas
-            for(i in lo until list.size){
-                val cue=list[i]
-                val line=cue.line
-                if(line.at>t)break
-                if(t>=cue.end)continue
-                val x=if(line.mode==1)width-(t-line.at)*width/5700f else (width-cue.width)/2f
+            for(cue in timeline.frame(pos,now,running,speed)){
+                val line=cue.item.line
+                val x=timeline.x(cue)
                 val y=(cue.lane+1)*lineHeight
                 paint.style=Paint.Style.STROKE
                 paint.color=android.graphics.Color.BLACK

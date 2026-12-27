@@ -87,7 +87,10 @@ export component CommentCard inherits Rectangle{
     property<bool> styling;
     property<bool> help;
     property<int> menu:-1;
-    height:300px+(root.styling?284px:0px)+(root.logged?246px+NetworkUI.dm-entries.length*76px:88px)+(NetworkUI.dm-edit!=-1?232px:0px)+(root.menu>=0?50px:0px)+(root.help?50px:0px);
+    property<int> source-count:NetworkUI.dm-entries.length;
+    changed source-count=>{root.menu=-1;}
+    property<length> editor-height:NetworkUI.dm-edit==-1?0px:NetworkUI.dm-signed?306px:242px;
+    height:300px+(root.styling?284px:0px)+(root.logged?246px+NetworkUI.dm-entries.length*76px:88px)+root.editor-height+(root.menu>=0?50px:0px)+(root.help?50px:0px);
     panel:=Rectangle{x:0;y:0;height:300px;border-radius:16px;background:Look.panel;clip:true;
         Rectangle{x:0;y:0;height:156px;clip:true;
             Image{source:@image-url("orbit.jpg");image-fit:fill;}
@@ -98,7 +101,7 @@ export component CommentCard inherits Rectangle{
             Rectangle{x:parent.width*0.4;width:parent.width*0.60;clip:true;
                 for line[i] in ["这个镜头绝了","星辰大海，出发！","这里的配乐太好听了"]:Rectangle{
                     property<float> start:i==0?0.24:i==1?0.51:0.12;
-                    x:root.preview?parent.width*(1 - mod(animation-tick()/1ms/7000+1 - self.start,1.5)):parent.width*self.start;
+                    x:root.preview?parent.width*(1 - mod(animation-tick()/1ms/8000+1 - self.start,1.5)):parent.width*self.start;
                     y:18px+i*36px;width:210px;height:28px;
                     Label{x:1px;y:1px;text:line;color:black;font-size:PanelUI.font*1px;font-weight:700;}
                     Label{x:0;y:0;text:line;color:i==1?Look.neon:white;font-size:PanelUI.font*1px;font-weight:700;opacity:PanelUI.alpha/100;}
@@ -133,15 +136,24 @@ export component CommentCard inherits Rectangle{
         Label{x:113px;y:10px;height:29px;width:parent.width - 290px;text:root.account;font-size:13px;}
         Action{x:parent.width - 121px;y:5px;height:38px;width:121px;strong:true;label:"＋ 添加来源";enabled:!NetworkUI.busy;tapped=>{root.menu=-1;NetworkUI.action("dm-back",0);NetworkUI.dm-edit=-2;}}
         Label{y:46px;height:24px;text:"本服没有弹幕时，同时查询 "+NetworkUI.enabled-count+" 个已启用来源，优先显示首选结果。";}
-        if NetworkUI.dm-edit!=-1:Rectangle{y:80px;height:218px;background:Look.panel;border-radius:13px;
+        if NetworkUI.dm-edit!=-1:Rectangle{y:80px;height:root.editor-height - 14px;
+            property<bool> saved:NetworkUI.dm-edit>=0 && NetworkUI.dm-entries[NetworkUI.dm-edit].signed;background:Look.panel;border-radius:13px;
             Label{x:20px;y:13px;height:30px;color:white;font-weight:600;font-size:17px;text:NetworkUI.dm-edit<0?"添加弹幕源":"编辑弹幕源";}
-            Field{x:20px;y:55px;width:170px;height:42px;value<=>NetworkUI.dm-name;placeholder:"名称，留空用域名";}
-            Field{x:201px;y:55px;width:parent.width - 221px;height:42px;secret:true;value<=>NetworkUI.danmu;placeholder:NetworkUI.dm-edit<0?"服务根地址，可含令牌路径或 /api/v2":"新地址，留空保留原地址";}
-            Label{x:20px;y:103px;width:parent.width - 40px;height:55px;wrap:word-wrap;text:"支持弹弹play API v2 兼容服务。启用后会发送片名、季集号和搜索词，请使用可信地址。凭据加密保存在本机。";}
-            Action{x:20px;y:161px;width:155px;height:39px;label:NetworkUI.dm-edit<0?"添加并设为首选":"保存修改";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action(NetworkUI.dm-edit<0?"danmu-add":"danmu-edit",NetworkUI.dm-edit);}}
-            Action{x:185px;y:161px;width:85px;height:39px;label:"取消";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("dm-back",0);}}
+            Label{x:parent.width - 222px;y:11px;height:34px;width:138px;text:"弹弹play 签名";horizontal-alignment:right;}
+            PrefSwitch{x:parent.width - 66px;y:16px;checked:NetworkUI.dm-signed;name:"弹弹play 签名";enabled:!NetworkUI.busy;hit=>{
+                NetworkUI.dm-signed=!NetworkUI.dm-signed;
+                NetworkUI.dm-app-id="";NetworkUI.dm-secret="";
+            }}
+            Field{x:20px;y:55px;width:170px;enabled:!NetworkUI.busy;height:42px;value<=>NetworkUI.dm-name;placeholder:"名称，留空用域名";}
+            Field{x:201px;y:55px;width:parent.width - 221px;height:42px;enabled:!NetworkUI.busy;secret:true;value<=>NetworkUI.danmu;placeholder:NetworkUI.dm-edit<0?"服务根地址，可含令牌路径或 /api/v2":"新地址，留空保留原地址";}
+            if NetworkUI.dm-signed:Field{x:20px;y:111px;width:211px;height:42px;enabled:!NetworkUI.busy;value<=>NetworkUI.dm-app-id;placeholder:parent.saved?"AppId，留空保留":"AppId";}
+            if NetworkUI.dm-signed:Field{x:243px;y:111px;width:parent.width - 263px;height:42px;secret:true;enabled:!NetworkUI.busy;value<=>NetworkUI.dm-secret;placeholder:parent.saved?"AppSecret，两项留空保留原凭据":"AppSecret，仅在本机生成签名";}
+            Label{x:20px;y:parent.height - 125px;width:parent.width - 40px;height:57px;wrap:word-wrap;font-size:13px;
+                text:NetworkUI.dm-signed?"仅使用该来源分配的凭据。官方地址为 https://api.dandanplay.net。更换地址需重填两项，关闭签名并保存会移除凭据。":"兼容源通常只需填写地址。官方接口或要求 AppId 的来源请打开签名。启用后会发送片名、年份、季集号和搜索词。";}
+            Action{x:20px;y:parent.height - 58px;width:155px;height:39px;label:NetworkUI.dm-edit<0?"添加并设为首选":"保存修改";strong:true;enabled:!NetworkUI.busy;tapped=>{NetworkUI.action(NetworkUI.dm-edit<0?"danmu-add":"danmu-edit",NetworkUI.dm-edit);}}
+            Action{x:185px;y:parent.height - 58px;width:85px;height:39px;label:"取消";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("dm-back",0);}}
         }
-        list:=Rectangle{y:NetworkUI.dm-edit==-1?84px:316px;height:NetworkUI.dm-entries.length*76px+(root.menu>=0?50px:0px);
+        list:=Rectangle{y:84px+root.editor-height;height:NetworkUI.dm-entries.length*76px+(root.menu>=0?50px:0px);
             background:Look.panel;border-radius:15px;
             for src[i] in NetworkUI.dm-entries:Rectangle{
                 y:i*76px+(root.menu>=0 && i>root.menu?50px:0px);height:root.menu==i?126px:76px;
@@ -154,15 +166,23 @@ export component CommentCard inherits Rectangle{
                     name-size:=Text{visible:false;text:src.name;font-size:16px;}
                     Label{text:"首选";font-size:12px;color:Look.neon;horizontal-alignment:center;}
                 }
-                Label{x:80px;y:39px;height:25px;width:parent.width - 330px;text:src.custom?"弹弹play API v2":src.id=="bili"?"番剧、国创、电影":"电视剧、动画";font-size:13px;}
+                Label{x:80px;y:39px;height:25px;width:parent.width - 330px;text:src.custom?(src.signed?"弹弹play API v2 · 已启用签名":"弹弹play API v2"):src.id=="bili"?"番剧、国创、电影":"电视剧、动画";font-size:13px;}
                 Label{x:parent.width - 200px;y:22px;height:32px;width:58px;text:src.custom?"自定义":"内置";font-size:13px;}
                 PrefSwitch{x:parent.width - 120px;y:26px;name:src.name;checked:src.enabled;enabled:!NetworkUI.busy;hit=>{NetworkUI.action("danmu-toggle",i);}}
-                Action{x:parent.width - 56px;y:21px;width:44px;height:35px;label:"";active:root.menu==i;accessible-role:button;accessible-label:src.name+" 更多操作";for dot in [0,1,2]:Rectangle{x:12px+dot*8px;width:4px;height:4px;border-radius:2px;background:Look.muted;}tapped=>{root.menu=root.menu==i?-1:i;NetworkUI.dm-remove=-1;}}
-                if root.menu==i:HorizontalLayout{x:76px;y:76px;width:self.preferred-width;height:35px;spacing:8px;
-                    Action{width:95px;label:src.preferred?"当前首选":"设为首选";enabled:!src.preferred && !NetworkUI.busy;tapped=>{root.menu=-1;NetworkUI.action("danmu-first",i);}}
-                    if src.custom:Action{width:91px;label:"测试连接";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("danmu-test",i);}}
-                    if src.custom:Action{width:86px;label:"编辑";enabled:!NetworkUI.busy;tapped=>{root.menu=-1;NetworkUI.action("dm-change",i);}}
-                    if src.custom:Action{width:100px;label:NetworkUI.dm-remove==i?"确认移除":"移除";enabled:!NetworkUI.busy;tapped=>{if NetworkUI.dm-remove==i {root.menu=-1;}NetworkUI.action("danmu-remove",i);}}
+                Action{x:parent.width - 56px;y:21px;width:44px;height:35px;label:"";active:root.menu==i;enabled:!NetworkUI.busy;accessible-role:button;accessible-label:src.name+" 更多操作";for dot in [0,1,2]:Rectangle{x:12px+dot*8px;width:4px;height:4px;border-radius:2px;background:Look.muted;}tapped=>{root.menu=root.menu==i?-1:i;NetworkUI.dm-remove="";}}
+                if root.menu==i:HorizontalLayout{x:76px;y:76px;width:self.preferred-width;height:36px;spacing:8px;
+                    property<bool> confirming:src.custom && NetworkUI.dm-remove==src.id;
+                    if !self.confirming:Action{width:95px;label:src.preferred?"当前首选":"设为首选";enabled:!src.preferred && !NetworkUI.busy;tapped=>{root.menu=-1;NetworkUI.action("danmu-first",i);}}
+                    if src.custom && !self.confirming:Action{width:91px;label:"测试连接";enabled:!NetworkUI.busy;tapped=>{NetworkUI.action("danmu-test",i);}}
+                    if self.confirming:Label{width:194px;font-size:13px;color:Look.warning;text:src.signed?"将同时删除地址和签名凭据":"将同时删除已保存的地址";}
+                    if src.custom:Action{width:86px;label:parent.confirming?"取消":"编辑";enabled:!NetworkUI.busy;tapped=>{
+                        if parent.confirming {NetworkUI.dm-remove="";}
+                        else {root.menu=-1;NetworkUI.action("dm-change",i);}
+                    }}
+                    if src.custom:Action{width:100px;label:parent.confirming?"确认移除":"移除";enabled:!NetworkUI.busy;
+                        border-color:parent.confirming?#ffab8170:#ffffff08;
+                        tapped=>{NetworkUI.action("danmu-remove",i);}
+                    }
                 }
                 if i>0:Rectangle{x:24px;y:0;width:parent.width - 48px;height:1px;background:#ffffff12;}
             }

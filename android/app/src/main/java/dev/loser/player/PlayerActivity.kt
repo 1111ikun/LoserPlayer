@@ -68,7 +68,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private var startedAt=0L
     private var fileChapters=emptyList<Chapter>()
     private var bufferEnd by mutableLongStateOf(0)
-    private var diskExtra=0L
+    private var measuredEnd=0L
     private var diagnosis by mutableStateOf("")
     private var videoDecoder by mutableStateOf("")
     private var audioDecoder by mutableStateOf("")
@@ -272,7 +272,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         swapped=false;lastWrite=null;pickedSub=requestedSub!=null;pickedAudio=requestedAudio!=null
         sidecars.clear();subRequest++
         audio=requestedAudio;sub=requestedSub;fileChapters=emptyList();rollback=null;forceBase=false;forceSoft=false;blockedCodec=""
-        diagnosis="";videoDecoder="";audioDecoder="";videoMode="";dropped=0;bufferEnd=position;diskExtra=0
+        diagnosis="";videoDecoder="";audioDecoder="";videoMode="";dropped=0;bufferEnd=position;measuredEnd=0
         // Even if this Activity is closed before a slow authorization completes,
         // retire the new stream as soon as the engine hands it back.
         val owner=Api.login
@@ -365,7 +365,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         releaseBackend()
         aspect.removeView(view)
         activeMpv=mpv
-        diskExtra=0;bufferEnd=position;lastStats=0
+        measuredEnd=0;bufferEnd=position;lastStats=0
         videoDecoder="";audioDecoder="";videoMode="";dropped=0
         loading=true;menu="";error="";controls()
         say(diagnosis.ifEmpty{"正在切换到 "+kernel(mpv)})
@@ -493,7 +493,8 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             if(!before || oldLength!=length || (b.embedded.isNotEmpty() && fileChapters!==b.embedded))updateTimeline()
             b.overlay(shown && menu.isEmpty() && !mini)
             videoDecoder=b.videoName;audioDecoder=b.audioName;videoMode=b.route.description;dropped=b.dropped
-            bufferEnd=bufferUntil(position,length,b.ahead,diskExtra,media.n("Size"))
+            val queue=if(now-jumpedAt<500)0.0 else b.ahead
+            bufferEnd=bufferUntil(position,length,queue,measuredEnd)
             if(!before && sub!=null && sub!!>=0){
                 media.list("Tracks").find{it.s("Type").equals("subtitle",true) && it.b("IsExternal") && it.n("Index")==sub?.toLong()}?.let{external(it)}
             }
@@ -534,7 +535,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                             fail(m.s("Problem").ifBlank{"缓存校验失败，请重试"})
                             return@launch
                         }
-                        diskExtra=if(now-seekTime>650)m.n("DiskAhead").coerceAtLeast(0) else 0
+                        if(b.loaded && now-seekTime>=500 && m.has("BufferEndMs"))measuredEnd=m.n("BufferEndMs")
                         stats=m;rate=(m.n("Received")-lastTraffic).coerceAtLeast(0)*1000/gap;lastTraffic=m.n("Received")
                         if(!askedQuota && media.n("QuotaGiB")>0 && m.n("ProxyBytes")>0 && media.n("MonthProxy")+m.n("ProxyBytes")>=media.n("QuotaGiB")*1073741824L){
                             askedQuota=true;say("本月代理流量已达设置的提醒值")
@@ -585,8 +586,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     }
     private fun seek(ms:Long){
         if(length<=0)return
+        // Keep the last absolute endpoint until we have a settled sample.
+        // Never project the previous queue forward from a new position.
+        if(bufferEnd>position)measuredEnd=bufferEnd
         position=ms.coerceIn(0,(length-1).coerceAtLeast(0));jumpedAt=now();tailStart=-1;lastStats=0
-        bufferEnd=position;diskExtra=0
+        bufferEnd=maxOf(position,measuredEnd)
         backend?.seek(position)
         if(ready && now()-lastReport>650)report("Seek")
         controls();publishState()
@@ -768,7 +772,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             if(stats.b("Rejected") || error.contains("403") || error.contains("登录"))Box(Modifier.matchParentSize().background(Color.Black))
             if(mini)return@Box
             if(ready && !choosingVersion && error.isEmpty() && !stats.b("Rejected")){
-                DanmuLayer(danmu,position,!paused && !loading,if(boosting)preferences.getFloat("holdSpeed",2f) else speed)
+                DanmuLayer(danmu,position,!paused && !loading,if(boosting)preferences.getFloat("holdSpeed",2f) else speed,jumpedAt)
             }
             if(choosingVersion){
                 fun cancel(){if(key>0 || error.isNotEmpty()){choosingVersion=false;controls()}else finish()}

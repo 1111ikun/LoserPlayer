@@ -348,10 +348,23 @@ func (s *stream) setSyncResult(pending bool) error {
 	return err
 }
 
-func (c *client) clearPending(id string) {
-	if db, e := openHistory(); e == nil {
-		defer db.Close()
-		_, _ = db.Exec("UPDATE resume_status SET pending=0 WHERE item=?", resumeID(c, id))
+func (c *client) clearPending(ids ...string) {
+	if len(ids) == 0 {
+		return
+	}
+	db, err := openHistory()
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	for len(ids) > 0 {
+		n := min(256, len(ids))
+		args := make([]any, n)
+		for i, id := range ids[:n] {
+			args[i] = resumeID(c, id)
+		}
+		_, _ = db.Exec("UPDATE resume_status SET pending=0 WHERE item IN (?"+strings.Repeat(",?", n-1)+")", args...)
+		ids = ids[n:]
 	}
 }
 

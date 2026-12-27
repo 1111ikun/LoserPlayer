@@ -167,7 +167,7 @@ func readLibraryItem(ctx context.Context, c *client, id string) (item, error) {
 	if id == "" {
 		return i, errScope
 	}
-	e := c.call(ctx, c.path()+"/Items/"+url.PathEscape(id)+"?Fields=ProviderIds,MediaSources,MediaStreams,UserData,ProductionYear,Overview,Status,OriginalTitle,SeriesId,SeriesName,SeasonId,ParentIndexNumber,IndexNumber", nil, &i)
+	e := c.call(ctx, c.path()+"/Items/"+url.PathEscape(id)+"?Fields=ProviderIds,MediaSources,MediaStreams,UserData,ProductionYear,Genres,RunTimeTicks,Overview,Status,OriginalTitle,SeriesId,SeriesName,SeasonId,ParentIndexNumber,IndexNumber", nil, &i)
 	if e != nil {
 		return i, e
 	}
