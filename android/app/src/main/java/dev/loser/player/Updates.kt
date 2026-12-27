@@ -160,7 +160,8 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
         retry=""
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Inset),verticalArrangement=Arrangement.spacedBy(14.dp)){
-        Identity(deviceName+"   ·   当前版本 "+BuildConfig.VERSION_NAME)
+        PreferenceBanner(R.drawable.launcher,"Loser Player",deviceName+"  ·  当前版本 "+BuildConfig.VERSION_NAME)
+        Heading("应用更新")
         Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             if(note.isNotBlank())Text(note,color=Lime,fontWeight=FontWeight.Bold,fontSize=18.sp)
             Notice(error)
@@ -178,11 +179,13 @@ private suspend fun installer(ctx:Context, path:String):Intent=withContext(Dispa
                 if(info.s("Path").isBlank()) Lead("下载更新   ·   "+bytes(info.n("Size"))){run("download")}
                 else Lead("安装更新"){run("install")}
             }
-            Strip{
-                Pill("检查更新"){run("check")}
-                Pill("线路  ·  "+route.name+"   ›",true){select=true}
-            }
+            else Lead("检查更新"){run("check")}
         }
-        Hint("直连较慢时，可在“线路”中选择加速域名、CF 优选或节点。所选线路仅用于本次更新。")
+        Column(Modifier.fillMaxWidth().background(Tile,Shape).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text("下载线路",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+            Hint("直连较慢时可换用加速域名、CF 优选或节点。仅对本次更新生效。")
+            if(busy=="")Pill(route.name+"   ›",true){select=true}
+            else Text(route.name,color=Lime)
+        }
     }
 }

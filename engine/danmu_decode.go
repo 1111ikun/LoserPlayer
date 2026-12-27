@@ -35,6 +35,12 @@ func parseDanmu(raw []byte) ([]danmuLine, error) {
 // Dense movies can exceed 100,000 comments. Stream records and progressively
 // thin the sample instead of truncating the second half of a movie.
 func decodeDanmu(ctx context.Context, src io.Reader, ticks, limit int64) ([]danmuLine, error) {
+	return decodeDanmuStream(ctx, src, ticks, limit, 0)
+}
+
+// Sample mode validates only the first few usable records, then closes the
+// response immediately. Playback and file import always validate the full body.
+func decodeDanmuStream(ctx context.Context, src io.Reader, ticks, limit int64, sample int) ([]danmuLine, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -104,7 +110,7 @@ func decodeDanmu(ctx context.Context, src io.Reader, ticks, limit int64) ([]danm
 				out = out[:len(out)/2]
 				stride *= 2
 			}
-			out = append(out, danmuLine{int(math.Round(at * 1000)), mode, int(color), s})
+			out = append(out, danmuLine{At: int(math.Round(at * 1000)), Mode: mode, Color: int(color), Text: s})
 		}
 	}
 	if xmlFormat {
@@ -135,16 +141,27 @@ func decodeDanmu(ctx context.Context, src io.Reader, ticks, limit int64) ([]danm
 			if dec.DecodeElement(&m, &start) != nil {
 				return nil, errDanmuData
 			}
+			var params, resource string
 			for _, attr := range start.Attr {
-				if attr.Name.Local == "p" {
-					add(attr.Value, m, true)
+				switch attr.Name.Local {
+				case "p":
+					params = attr.Value
+				case "resource_id", "resourceId":
+					resource = attr.Value
 				}
+			}
+			add(params, danmuResourceText(m, resource), true)
+			if valid && sample > 0 && len(out) >= sample {
+				return filterDanmu(out), nil
 			}
 		}
 		if !valid {
 			return nil, errDanmuData
 		}
-	} else if err := decodeDanmuJSON(ctx, reader, ticks, add); err != nil {
+	} else if err := decodeDanmuJSON(ctx, reader, ticks, func(p, m string) bool {
+		add(p, m, false)
+		return sample > 0 && len(out) >= sample
+	}); err != nil {
 		return nil, err
 	}
 	if limited.N == 0 {
@@ -153,7 +170,7 @@ func decodeDanmu(ctx context.Context, src io.Reader, ticks, limit int64) ([]danm
 	return filterDanmu(out), nil
 }
 
-func decodeDanmuJSON(ctx context.Context, r io.Reader, ticks int64, add func(string, string, bool)) error {
+func decodeDanmuJSON(ctx context.Context, r io.Reader, ticks int64, add func(string, string) bool) error {
 	dec := json.NewDecoder(r)
 	if t, e := dec.Token(); e != nil || t != json.Delim('{') {
 		return errDanmuData
@@ -187,11 +204,24 @@ func decodeDanmuJSON(ctx context.Context, r io.Reader, ticks int64, add func(str
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				var row struct{ P, M string }
+				var row struct {
+					P, M          string
+					ResourceID    any `json:"resource_id"`
+					ResourceCamel any `json:"resourceId"`
+				}
 				if dec.Decode(&row) != nil {
 					return errDanmuData
 				}
-				add(row.P, row.M, false)
+				id, _ := row.ResourceID.(string)
+				if id == "" {
+					id, _ = row.ResourceCamel.(string)
+				}
+				if add(row.P, danmuResourceText(row.M, id)) {
+					if !success {
+						return dmAPIError(code)
+					}
+					return nil
+				}
 			}
 			if t, err := dec.Token(); err != nil || t != json.Delim(']') {
 				return errDanmuData

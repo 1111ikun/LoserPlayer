@@ -22,6 +22,7 @@ type pageCache struct {
 	rows                    map[pageKey]*pageResult
 	resumeFirst, resumeLast string
 	resumeOffset            int
+	hearts                  map[string]heartState
 	hidden                  map[string]bool // Emby 4.8 omits HideFromResume from item details
 }
 
@@ -47,6 +48,9 @@ func (c *client) page(q command) (any, error) {
 		c.pages.Unlock()
 	}
 	data, err := c.pages.get(k, func() (any, error) { return c.browse(q) })
+	if page, ok := data.(*itemPage); err == nil && ok && (q.Kind == "latest" || q.Kind == "shelf" || q.Kind == "home-art") {
+		return c.pages.withHearts(*page), nil
+	}
 	if page, ok := data.(*itemPage); err == nil && ok && (q.Kind == "home-resume" || q.Kind == "resume") {
 		c.pages.Lock()
 		for _, it := range page.Items {

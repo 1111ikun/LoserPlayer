@@ -109,6 +109,14 @@ internal fun timeline(server:List<Chapter>,file:List<Chapter>,d:Long,head:Long,t
     val intro=si?:fi?:if(head in 1 until credits.start)Window(0,head,false) else null
     return Timeline(points,intro,credits)
 }
+// The home play button starts directly. Both versions of the position
+// remain available from the explicit detail action.
+internal fun homeResumeTicks(item:Json):Long{
+    val local=item.n("LocalPositionTicks")
+    val length=item.n("RunTimeTicks")
+    return if(local>0 && (length<=0 || local<length))local else resumeTicks(item)
+}
+
 internal fun resumeTicks(item:Json):Long{
     val ticks=item.progress()
     val length=item.n("RunTimeTicks")

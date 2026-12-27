@@ -4,23 +4,17 @@ fn choices(ui: &WindowUI, rows: Vec<Value>) {
     let labels = rows
         .iter()
         .map(|v| {
-            if let Some(t) = v.as_str() {
-                t.to_owned()
-            } else if let Some(title) = v["Caption"].as_str() {
-                title.to_owned()
-            } else {
-                format!(
-                    "{}　{}",
-                    if v["Hidden"] == true {
-                        "隐藏"
-                    } else {
-                        "显示"
-                    },
-                    text(v, "Name")
-                )
-            }
+            v.as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| text(v, "Name"))
         })
         .collect();
+    ui.set_choice_hidden(
+        Rc::new(VecModel::from(
+            rows.iter().map(|v| v["Hidden"] == true).collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
     state(|s| s.screen_data = rows);
     ui.set_choices(strings(labels));
 }
@@ -56,6 +50,7 @@ pub(super) fn init(ui: &WindowUI) {
              "Hidden":rows.iter().filter(|v|v["Hidden"]==true).map(|v|&v["Id"]).collect::<Vec<_>>()});
            cmd=json!({"op":"display","kind":"set-home","text":data.to_string()});
        }
+       "search-now"=>{navigate(&ui,"search");return}
        "all"=>{
            if ui.get_query().trim().is_empty(){ui.set_notice("请先输入片名".into());return}
            library::search(&ui);return
@@ -108,7 +103,13 @@ pub(super) fn init(ui: &WindowUI) {
                  ui.set_filter_sort(ix(0));ui.set_filter_type(ix(1));ui.set_filter_played(ix(2));ui.set_filter_size(ix(3));
                  ui.set_filter_year(parts.get(4).copied().unwrap_or("").into());ui.set_filter_genre(parts.get(5).copied().unwrap_or("").into());
               }
-              "diagnose"=>ui.set_report(text(&v,"Report").into()),
+              "diagnose"=>{
+                  let snapshot=state(|s|s.snapshot.clone());
+                  ui.set_diagnostic_times(strings(["InfoMs","ConnectMs","FirstMs","ReadyMs"].iter().map(|k|{
+                      snapshot[k].as_i64().map(|ms|format!("{ms} ms")).unwrap_or_else(||"—".to_owned())
+                  }).collect()));
+                  ui.set_report(text(&v,"Report").into());
+              }
               "layout"=>{
                   let home=&v["Home"];
                   ui.set_allow_banner(home["NoBanner"]!=true);
@@ -117,9 +118,12 @@ pub(super) fn init(ui: &WindowUI) {
                   let mut rows=v["Items"].as_array().cloned().unwrap_or_default();
                   for r in &mut rows{r["Hidden"]=json!(home["Hidden"].as_array().is_some_and(|a|a.contains(&r["Id"])))}
                   choices(&ui,rows);
-                  ui.set_notice("点击分区名称切换显示。关闭搜索记录会清空记录。".into());
+
               }
-              "recent"=>choices(&ui,v["Recent"].as_array().cloned().unwrap_or_default()),
+              "recent"=>{
+                  ui.set_allow_recent(v["Home"]["NoRecent"]!=true);
+                  choices(&ui,v["Recent"].as_array().cloned().unwrap_or_default());
+              }
               _=>{}
            }
            if origin=="playback" { ui.set_settings_parent(true); }

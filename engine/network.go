@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +20,10 @@ const networkLimit = 12 * mib
 // Treat published snapshots as immutable. Never hold networkMu across I/O
 // to a subscription, edge or proxy server.
 type networkDB struct {
+	TMDBToken      string       `json:",omitempty"`
+	CommentSources []dmProvider `json:",omitempty"`
+	LegacyComment  bool         `json:",omitempty"`
+	// Only populated when decoding older, per-server configurations.
 	DanmuSources map[string][]dmProvider `json:",omitempty"`
 	Danmu        map[string]string       `json:",omitempty"`
 	TMDB         map[string]string       `json:",omitempty"`
@@ -65,6 +68,7 @@ func loadNetwork() (*networkDB, error) {
 			return nil, errors.New("无法打开网络配置")
 		}
 	}
+	db.migrateMediaSettings()
 	networkMemory, networkFile = db, path
 	return db, nil
 }
@@ -102,8 +106,7 @@ func (db *networkDB) index(id string) int {
 	return slices.IndexFunc(db.Sources, func(s proxySource) bool { return s.ID == id })
 }
 func (db *networkDB) clone() *networkDB {
-	next := &networkDB{Version: 1, TMDB: maps.Clone(db.TMDB), Danmu: maps.Clone(db.Danmu), Servers: make(map[string]routeRules, len(db.Servers)), Sources: slices.Clone(db.Sources)}
-	next.DanmuSources = maps.Clone(db.DanmuSources)
+	next := &networkDB{Version: 1, TMDBToken: db.TMDBToken, CommentSources: slices.Clone(db.CommentSources), LegacyComment: db.LegacyComment, Servers: make(map[string]routeRules, len(db.Servers)), Sources: slices.Clone(db.Sources)}
 	for k, v := range db.Servers {
 		next.Servers[k] = v
 	}
@@ -130,8 +133,8 @@ func (db *networkDB) view(u *url.URL, note, focus string) any {
 			last = *h
 		}
 	}
-	labels, custom := sourceLabels(db.dmProviders(serverKey(u)))
-	return map[string]any{"DanmuSources": labels, "DanmuEnabled": custom, "TMDBEnabled": db.TMDB[serverKey(u)] != "", "Server": u.String(), "Origin": origin(u), "Rules": db.Servers[serverKey(u)], "Sources": list, "Notice": note, "Focus": focus, "Last": last}
+	labels, custom := sourceLabels(db.dmProviders())
+	return map[string]any{"DanmuSources": labels, "DanmuEnabled": custom, "TMDBEnabled": db.TMDBToken != "", "Server": u.String(), "Origin": origin(u), "Rules": db.Servers[serverKey(u)], "Sources": list, "Notice": note, "Focus": focus, "Last": last}
 }
 
 func prepareSource(ctx context.Context, q command, db *networkDB, r routeRules, usedIP *string) (proxySource, error) {
@@ -265,7 +268,7 @@ func networkCommand(q command) (any, error) {
 	var note, focus, usedIP string
 	switch q.Kind {
 	case "danmu-test":
-		for _, s := range db.dmProviders(key) {
+		for _, s := range db.dmProviders() {
 			if s.ID == q.ID && s.Base != "" {
 				tester, e := newClient(u.String())
 				if e != nil {
@@ -348,20 +351,17 @@ func networkCommand(q command) (any, error) {
 	next := db.clone()
 	switch q.Kind {
 	case "danmu", "danmu-clear", "danmu-add", "danmu-edit", "danmu-toggle", "danmu-first", "danmu-defaults", "danmu-remove":
-		note, err = next.updateDanmu(key, q)
+		note, err = next.updateDanmu(q)
 		if err != nil {
 			return nil, err
 		}
 	case "tmdb", "tmdb-clear":
 		if q.Kind == "tmdb-clear" {
-			delete(next.TMDB, key)
+			next.TMDBToken = ""
 			note = "已关闭 TMDB，首页将使用服务器原图"
 		} else {
-			if next.TMDB == nil {
-				next.TMDB = map[string]string{}
-			}
-			next.TMDB[key] = q.Password
-			note = "已保存，重新进入首页时优先加载 TMDB 横图"
+			next.TMDBToken = q.Password
+			note = "已为本机所有服务器保存 TMDB 凭据"
 		}
 	case "apply":
 
@@ -425,11 +425,11 @@ func networkCommand(q command) (any, error) {
 		}
 		return nil, err
 	}
-	if strings.HasPrefix(q.Kind, "danmu") && active != nil && serverKey(active.root) == key {
+	if strings.HasPrefix(q.Kind, "danmu") && active != nil {
 		active.danmu.reset()
 	}
-	if (q.Kind == "tmdb" || q.Kind == "tmdb-clear") && active != nil && serverKey(active.root) == key {
-		active.calendar.clear()
+	if (q.Kind == "tmdb" || q.Kind == "tmdb-clear") && active != nil {
+		active.clearCalendar()
 		active.tmdbAfter.Store(0)
 		active.art.Lock()
 		for path, entry := range active.art.entries {

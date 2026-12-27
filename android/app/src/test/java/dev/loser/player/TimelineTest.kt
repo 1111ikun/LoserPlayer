@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimelineTest {
+    @Test fun directHomeResumeUsesValidLocalThenServerPosition(){
+        val row=json("LocalPositionTicks" to 80L,"RunTimeTicks" to 100L,"UserData" to json("PlaybackPositionTicks" to 50L))
+        assertEquals(80L,homeResumeTicks(row))
+        row.put("LocalPositionTicks",100L)
+        assertEquals(50L,homeResumeTicks(row))
+        row.obj("UserData").put("Played",true)
+        assertEquals(0L,homeResumeTicks(row))
+    }
+
     private val d=1500000L
     private val head=Chapter(117000,"","IntroStart")
     private val stop=Chapter(207000,"正片","IntroEnd")

@@ -282,12 +282,32 @@ private val glass=Color(0x55000000)
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var saving by remember{mutableStateOf(false)}
-    val favs=remember(account,latest){mutableStateMapOf<String,Boolean>()}
+    val favs=remember(account){mutableStateMapOf<String,Boolean>()}
+    val edits=remember(account){mutableStateMapOf<String,Int>()}
+    var retry by remember(account){mutableIntStateOf(0)}
     val id=slide.s("Id")
-    val favorite=favs[id]?:slide.obj("UserData").b("IsFavorite")
-    val canPlay=slide.s("Type") in listOf("Movie","Video","Episode") && slide.n("LocalPositionTicks")==0L
-    val label=if(!canPlay)"查看详情" else if(resumeTicks(slide)>0)"继续播放" else "立即播放"
-    fun play(){if(!canPlay)r.open(slide) else startPlayback(context,slide,ticks=resumeTicks(slide),quick=true)}
+    val series=slide.bannerSeries()
+    val target=slide.heartTarget()
+    val favorite=favs[target] ?: slide.initialHeart()
+    val ids=items.filter{it.bannerSeries()}.map{it.heartTarget()}.filter{it.isNotBlank()}.distinct().sorted()
+    var checking by remember(account,ids,retry){mutableStateOf(true)}
+    LaunchedEffect(account,ids,r.refresh,retry){
+        if(tv || ids.isEmpty())return@LaunchedEffect
+        val before=edits.toMap()
+        checking=true
+        try{
+            val data=Api.call("browse","Kind" to "banner-series","ID" to ids.joinToString(","),"LoginID" to account,"Refresh" to (retry>0))
+            ensureActive()
+            if(Api.login==account)data.list("Items").forEach{row->
+                val key=row.s("Id")
+                if(key in ids && before[key]==edits[key])favs[key]=row.obj("UserData").b("IsFavorite")
+            }
+        }catch(e:CancellationException){throw e}catch(_:Exception){/* Keep the last confirmed heart. */}
+        finally{checking=false}
+    }
+    val canPlay=slide.s("Type") in listOf("Movie","Video","Episode")
+    val label=if(!canPlay)"查看详情" else if(homeResumeTicks(slide)>0)"继续播放" else "立即播放"
+    fun play(){if(!canPlay)r.open(slide) else startPlayback(context,slide,ticks=homeResumeTicks(slide),quick=true,direct=true)}
     val tint=remember(id){coverTone(id)}
     val stage=Brush.verticalGradient(listOf(Color(0xff16181d),tint.copy(alpha=.52f),Bg))
     val shape=RoundedCornerShape(if(phone)16.dp else 18.dp)
@@ -340,20 +360,28 @@ private val glass=Color(0x55000000)
                             Icon(Icons.Default.PlayArrow,"查看详情",tint=Carbon,modifier=Modifier.size(23.dp))
                         }else SlideButton(label,Icons.Default.PlayArrow,true){play()}
                     }
-                    if(!tv)Box(Modifier.align(Alignment.TopEnd).padding(9.dp)){
-                    OverlayIcon(if(favorite)Icons.Default.Favorite else Icons.Default.FavoriteBorder,if(favorite)"取消收藏" else "收藏"){
-                        if(!saving){
-                            saving=true
-                            scope.launch{
-                                try{
-                                    Api.call("favorite","ID" to id,"Offset" to if(favorite)0 else 1)
-                                    favs[id]=!favorite
-                                }catch(e:CancellationException){throw e}
-                                catch(e:Exception){android.widget.Toast.makeText(context,e.explain(),android.widget.Toast.LENGTH_SHORT).show()}
-                                finally{saving=false}
+                    if(!tv && target.isNotBlank())Box(Modifier.align(Alignment.TopEnd).padding(9.dp)){
+                        if(favorite==null){
+                            if(checking)Box(Modifier.size(44.dp).background(glass,CircleShape),contentAlignment=Alignment.Center){
+                                CircularProgressIndicator(Modifier.size(16.dp),color=Color.White,strokeWidth=2.dp)
+                            }else OverlayIcon(Icons.Default.Refresh,"重新读取收藏"){retry++}
+                        }else OverlayIcon(if(favorite)Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            (if(favorite)"取消收藏" else "收藏")+(if(series)"整部剧" else "")){
+                            if(!saving){
+                                saving=true
+                                scope.launch{
+                                    try{
+                                        Api.call("favorite","LoginID" to account,"ID" to target,"Offset" to if(favorite)0 else 1)
+                                        if(Api.login==account){
+                                            edits[target]=(edits[target]?:0)+1
+                                            favs[target]=!favorite
+                                        }
+                                    }catch(e:CancellationException){throw e}
+                                    catch(e:Exception){android.widget.Toast.makeText(context,e.explain(),android.widget.Toast.LENGTH_SHORT).show()}
+                                    finally{saving=false}
+                                }
                             }
                         }
-                    }
                     }
                 }
             }

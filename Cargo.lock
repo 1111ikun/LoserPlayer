@@ -2180,7 +2180,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loser-player"
-version = "1.0.17"
+version = "1.0.18"
 dependencies = [
  "image",
  "libloading",
@@ -2188,6 +2188,8 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "windows",
+ "windows-numerics",
 ]
 
 [[package]]

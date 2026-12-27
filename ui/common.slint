@@ -106,3 +106,40 @@ export component Round inherits Rectangle {
         caption:=Text{color:white;font-size:13px;text:root.hint;}
     }
 }
+
+export component PrefSwitch inherits Rectangle {
+    in property<bool> checked;
+    in property<bool> enabled:true;
+    in property<string> name;
+    callback hit();
+    width:44px;height:25px;border-radius:13px;
+    background:checked?(sw.has-hover?#d5ff8a:Look.neon):sw.has-hover?#6a707b:#50545c;
+    opacity:!enabled?0.45:sw.pressed?0.75:1;
+    accessible-role:checkbox;accessible-label:name;accessible-checked:checked;
+    accessible-action-default=>{if root.enabled {root.hit();}}
+    animate background {duration:130ms;}
+    Rectangle {x:root.checked?22px:3px;width:19px;height:19px;border-radius:10px;background:root.checked?Look.carbon:white;animate x {duration:140ms;easing:ease-out;}}
+    sw:=TouchArea{enabled:root.enabled;mouse-cursor:pointer;clicked=>{root.hit();}}
+}
+
+// The header and action area remain clear of scrollable dialog content.
+export component DialogSurface inherits Rectangle {
+    in property<image> icon;
+    in property<string> title;
+    in property<string> subtitle;
+    in property<bool> closable:true;
+    callback dismiss();
+    background:#131519;border-radius:23px;border-width:1px;border-color:#ffffff20;
+    drop-shadow-color:#00000077;drop-shadow-blur:32px;drop-shadow-offset-y:10px;
+    TouchArea{scroll-event(e)=>{return accept;}}
+    Rectangle{x:1px;y:1px;width:parent.width - 2px;height:103px;border-radius:22px;
+        background:@linear-gradient(180deg,#222a23,#191d1e 45%,#131519 86%);
+        Rectangle{x:25px;y:22px;width:49px;height:49px;border-radius:15px;background:#c1f86a17;
+            Image{width:26px;height:26px;source:root.icon;colorize:Look.neon;}
+        }
+        Label{x:91px;y:15px;height:35px;width:parent.width - 181px;text:root.title;font-size:22px;font-weight:700;color:white;}
+        Label{x:91px;y:49px;height:25px;width:parent.width - 181px;text:root.subtitle;font-size:13px;}
+        Round{x:parent.width - 62px;y:27px;icon:@image-url("close.svg");enabled:root.closable;hint:"关闭";hit=>{root.dismiss();}}
+    }
+    @children
+}

@@ -12,7 +12,7 @@ import kotlinx.coroutines.*
 private enum class BatchStage { Edit, Loading, Preview, Saving, Done }
 
 @Composable internal fun WatchBatchDialog(
-    r:Router, series:String, start:Json, close:()->Unit, changed:(Set<String>,Json?)->Unit
+    r:Router, series:String, start:Json, throughSeries:Boolean, close:()->Unit, changed:(Set<String>,Json?)->Unit
 ){
     val scope=rememberCoroutineScope()
     val owner=remember{r.login}
@@ -21,6 +21,8 @@ private enum class BatchStage { Edit, Loading, Preview, Saving, Done }
     var fromEpisode by remember{mutableStateOf("1")}
     var toSeason by remember{mutableStateOf(season)}
     var toEpisode by remember{mutableStateOf(start.n("IndexNumber").coerceAtLeast(1).toString())}
+    var through by remember{mutableStateOf(throughSeries)}
+    var retryIn by remember{mutableIntStateOf(0)}
     var whole by remember{mutableStateOf(false)}
     var stage by remember{mutableStateOf(BatchStage.Edit)}
     var response by remember{mutableStateOf(Json())}
@@ -34,7 +36,10 @@ private enum class BatchStage { Edit, Loading, Preview, Saving, Done }
     LaunchedEffect(stage){
         if(stage==BatchStage.Saving)while(isActive){
             delay(400)
-            try{val v=poll("status");if(v.n("Job")==job)completed=v.n("Completed").toInt()}
+            try{val v=poll("status");if(v.n("Job")==job){
+                completed=v.n("Completed").toInt()
+                retryIn=v.n("RetryIn").toInt()
+            }}
             catch(e:CancellationException){throw e}
             catch(_:Exception){break}
         }
@@ -43,12 +48,13 @@ private enum class BatchStage { Edit, Loading, Preview, Saving, Done }
         if(stage==BatchStage.Done){close();return}
         if(stage!=BatchStage.Edit && stage!=BatchStage.Preview)return
         val save=stage==BatchStage.Preview
-        error="";completed=0;stopping=false
+        error="";completed=0;stopping=false;retryIn=0
         stage=if(save)BatchStage.Saving else BatchStage.Loading
         scope.launch{
             try{
                 val v=Api.call("watch-batch","ID" to series,"LoginID" to owner,"Save" to save,"Job" to job,
-                    "Kind" to if(whole)"series" else "range",
+                    "Kind" to if(through)"through" else if(whole)"series" else "range",
+                    "Source" to if(through)start.s("Id") else "",
                     "FromSeason" to (fromSeason.toIntOrNull()?:0),"FromEpisode" to (fromEpisode.toIntOrNull()?:0),
                     "ToSeason" to (toSeason.toIntOrNull()?:0),"ToEpisode" to (toEpisode.toIntOrNull()?:0))
                 if(Api.login!=owner || r.login!=owner){close();return@launch}
@@ -63,14 +69,15 @@ private enum class BatchStage { Edit, Loading, Preview, Saving, Done }
                     catch(_:Exception){error="追剧列表刷新失败，请稍后刷新。"}
                 }
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){stage=BatchStage.Edit;error=e.explain()}
+            catch(e:Exception){through=false;stage=BatchStage.Edit;error=e.explain()}
         }
     }
+    LaunchedEffect(Unit){if(through)submit()}
     RemoteAlertDialog(onDismissRequest={if(!busy)close()},title={
         Heading(when(stage){
             BatchStage.Done->"标记结果"
             BatchStage.Saving->"正在标记已看"
-            else->"批量标记已看"
+            else->if(through)"标记看到这里？" else "批量标记已看"
         })
     },text={
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -98,6 +105,7 @@ private enum class BatchStage { Edit, Loading, Preview, Saving, Done }
                     Hint(response.s("Label"))
                     LinearProgressIndicator(progress={completed.toFloat()/pending.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
                     Hint(if(stopping)"正在等待已发送的请求完成…" else "已完成 $completed / $pending 集")
+                    if(!stopping && retryIn>0)Hint("服务器繁忙，$retryIn 秒后继续")
                 }
                 else->{Hint(response.s("Label"));Hint(response.s("Note"))}
             }
@@ -118,7 +126,7 @@ private enum class BatchStage { Edit, Loading, Preview, Saving, Done }
         }
     },dismissButton={
         if(!busy)Pill(if(stage==BatchStage.Edit)"取消" else "修改范围"){
-            if(stage==BatchStage.Edit)close() else {stage=BatchStage.Edit;error=""}
+            if(stage==BatchStage.Edit)close() else {through=false;stage=BatchStage.Edit;error=""}
         }
     })
 }

@@ -15,17 +15,18 @@ import (
 
 func TestDanmuSourcesUpgradeBoundaries(t *testing.T) {
 	db := &networkDB{Danmu: map[string]string{"a": "https://old.invalid/hidden/api/v2"}}
-	rows := db.dmProviders("a")
+	db.migrateMediaSettings()
+	rows := db.dmProviders()
 	if len(rows) != 3 || rows[0].Disabled || !rows[1].Disabled || !rows[2].Disabled {
 		t.Fatal(rows)
 	}
 	old := rows[0].ID
 	update := func(q command) []dmProvider {
 		t.Helper()
-		if _, err := db.updateDanmu("a", q); err != nil {
+		if _, err := db.updateDanmu(q); err != nil {
 			t.Fatal(err)
 		}
-		return db.dmProviders("a")
+		return db.dmProviders()
 	}
 	rows = update(command{Kind: "danmu-add", Text: "我的服务", Password: "https://new.invalid/private/api/v2/match"})
 	newID := rows[0].ID
@@ -40,7 +41,7 @@ func TestDanmuSourcesUpgradeBoundaries(t *testing.T) {
 		{Kind: "danmu-edit", ID: old, Password: "https://new.invalid/private"},
 		{Kind: "danmu-toggle", ID: "stale"},
 	} {
-		if _, e := db.updateDanmu("a", q); e == nil {
+		if _, e := db.updateDanmu(q); e == nil {
 			t.Fatal("accepted invalid operation", q.Kind)
 		}
 	}
@@ -48,7 +49,7 @@ func TestDanmuSourcesUpgradeBoundaries(t *testing.T) {
 	db = db.clone()
 	update(command{Kind: "danmu-toggle", ID: newID})
 	rows = update(command{Kind: "danmu-edit", ID: newID, Text: "测试源"})
-	if !rows[0].Disabled || rows[0].ID != newID || rows[0].Name != "测试源" || original.dmProviders("a")[0].Disabled {
+	if !rows[0].Disabled || rows[0].ID != newID || rows[0].Name != "测试源" || original.dmProviders()[0].Disabled {
 		t.Fatal(rows)
 	}
 	rows = update(command{Kind: "danmu-first", ID: newID})
@@ -62,7 +63,7 @@ func TestDanmuSourcesUpgradeBoundaries(t *testing.T) {
 		t.Fatal(rows)
 	}
 	rows = update(command{Kind: "danmu-remove", ID: old})
-	if len(rows) != 3 || len(db.dmProviders("b")) != 2 {
+	if len(rows) != 3 || db.dmProviders()[2].ID != newID {
 		t.Fatal(rows)
 	}
 }
@@ -138,7 +139,7 @@ func TestParallelDanmuPreferenceAndSingleSource(t *testing.T) {
 	a := customSource("https://first.invalid/api/v2", "甲")
 	b := customSource("https://second.invalid/api/v2", "乙")
 	db, _ := loadNetwork()
-	db.DanmuSources = map[string][]dmProvider{serverKey(c.root): {a, b}}
+	db.CommentSources = []dmProvider{a, b}
 	var count atomic.Int32
 	second := make(chan struct{})
 	c.http.Transport = edgeRoundTrip(func(r *http.Request) (*http.Response, error) {

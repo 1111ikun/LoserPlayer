@@ -3,8 +3,12 @@ package dev.loser.player
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.net.Uri
-import android.os.SystemClock
+import android.os.Build
+import android.graphics.Typeface
+import kotlin.math.roundToInt
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -22,9 +26,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.io.File
 
-internal data class DanmuLine(val at:Int,val mode:Int,val color:Int,val text:String)
+internal data class DanmuLine(val at:Int,val mode:Int,val color:Int,val text:String,val faceText:String=""){
+    fun displayed(convert:Boolean)=if(convert && faceText.isNotEmpty())copy(text=faceText) else this
+    fun foreground(colors:Boolean,alpha:Int)= (if(colors) color and 0xffffff else 0xffffff) or (alpha shl 24)
+}
+
+internal data class DanmuFont(val base:Int,val max:Int){
+    fun valid(value:String)=value.toIntOrNull()?.takeIf{it in 50..max}
+    fun restore(percent:Int?,oldSize:Int?)=when {
+        percent!=null->percent.coerceIn(50,max)
+        oldSize!=null && oldSize in 14..26->(oldSize*100f/base).roundToInt().coerceIn(50,max)
+        else->100
+    }
+    fun size(percent:Int)=base*percent.coerceIn(50,max)/100f
+}
+internal fun commentFont(television:Boolean,tablet:Boolean)=when{
+    television->DanmuFont(28,250)
+    tablet->DanmuFont(20,200)
+    else->DanmuFont(18,200)
+}
 internal data class MeasuredDanmu(val line:DanmuLine,val width:Float)
 internal data class DanmuCue(val item:MeasuredDanmu,val lane:Int,val start:Double,val end:Double)
 
@@ -45,10 +68,12 @@ internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val w
     fun x(cue:DanmuCue):Float=if(cue.item.line.mode==1)
         (width*(1-(elapsed-cue.start)/travel)).toFloat() else (width-cue.item.width)/2f
 
-    fun frame(pos:Long,now:Long,running:Boolean,speed:Float):List<DanmuCue>{
+    fun frame(pos:Long,now:Long,running:Boolean,speed:Float)=frameNanos(pos,now*1_000_000L,running,speed)
+
+    fun frameNanos(pos:Long,now:Long,running:Boolean,speed:Float):List<DanmuCue>{
         if(width<=0 || free.isEmpty() || lines.isEmpty())return emptyList()
         val rate=speed.toDouble().coerceIn(.25,4.0)
-        val dt=(now-lastTime).coerceAtLeast(0)
+        val dt=(now-lastTime).coerceAtLeast(0)/1_000_000.0
         // Sampled positions can lag an extrapolated frame when pause or speed changes.
         // Explicit seeks already start a fresh timeline.
         val advanced=if(running && playing)dt*rate else 0.0
@@ -98,13 +123,19 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
     var query by mutableStateOf("")
     var offset by mutableIntStateOf(0)
     var area by mutableIntStateOf(prefs.getInt("dmArea",50))
-    var size by mutableIntStateOf(prefs.getInt("dmSize",18))
+    val font=commentFont(tv,pad)
+    var scale by mutableIntStateOf(font.restore(
+        if(prefs.contains("dmScale"))prefs.getInt("dmScale",100) else null,
+        if(prefs.contains("dmSize"))prefs.getInt("dmSize",18) else null))
+    val size get()=font.size(scale)
+    var faces by mutableStateOf(prefs.getBoolean("dmFaces",true))
+    var colors by mutableStateOf(prefs.getBoolean("dmColors",true))
     var opacity by mutableIntStateOf(prefs.getInt("dmOpacity",85))
     var density by mutableIntStateOf(prefs.getInt("dmDensity",6))
     var block by mutableStateOf(prefs.getString("dmBlock","").orEmpty())
     private var request:Job?=null
     fun save(){
-        prefs.edit().putInt("dmArea",area).putInt("dmSize",size).putInt("dmOpacity",opacity)
+        prefs.edit().putInt("dmArea",area).putInt("dmScale",scale).remove("dmSize").putBoolean("dmFaces",faces).putBoolean("dmColors",colors).putInt("dmOpacity",opacity)
             .putInt("dmDensity",density).putString("dmBlock",block).apply()
     }
     private suspend fun importDocument(ctx:Context,uri:Uri):Json=withContext(Dispatchers.IO){
@@ -140,7 +171,7 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
                 val (data,comments)=withContext(Dispatchers.Default){
                     val data=if(document!=null)importDocument(document.first,document.second)
                         else Api.call("danmaku","LoginID" to owner,"ID" to id,"Kind" to kind,"Source" to source,"Text" to search)
-                    data to data.list("Lines").map{DanmuLine(it.optInt("At"),it.optInt("Mode"),it.optInt("Color"),it.s("Text"))}
+                    data to data.list("Lines").map{DanmuLine(it.optInt("At"),it.optInt("Mode"),it.optInt("Color",0xffffff),it.s("Text"),it.s("FaceText"))}
                 }
                 ensureActive()
                 if(owner!=Api.login)return@launch
@@ -165,9 +196,30 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
     else->"off"
 }
 
+// The settings composition can survive while PlayerActivity is in front.
+@Composable internal fun rememberDanmuStyle(prefs:SharedPreferences,id:String):DanmuState{
+    val dm=remember(id,Api.login,prefs){DanmuState(prefs,Api.login,id)}
+    DisposableEffect(dm){
+        val listener=SharedPreferences.OnSharedPreferenceChangeListener{store,key->
+            when(key){
+                "dmScale"->dm.scale=store.getInt(key,100).coerceIn(50,dm.font.max)
+                "dmFaces"->dm.faces=store.getBoolean(key,true)
+                "dmColors"->dm.colors=store.getBoolean(key,true)
+                "dmArea"->dm.area=store.getInt(key,50)
+                "dmOpacity"->dm.opacity=store.getInt(key,85)
+                "dmDensity"->dm.density=store.getInt(key,6)
+                "dmBlock"->dm.block=store.getString(key,"").orEmpty()
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose{prefs.unregisterOnSharedPreferenceChangeListener(listener)}
+    }
+    return dm
+}
+
 @Composable internal fun rememberDanmu(id:String,ready:Boolean,defaultOn:Boolean):DanmuState{
     val prefs=LocalContext.current.preferences
-    val dm=remember(id,Api.login){DanmuState(prefs,Api.login,id)}
+    val dm=rememberDanmuStyle(prefs,id)
     // The Activity survives episode and source changes. Apply the saved
     // default once, then respect the viewer's temporary choice during playback.
     var started by remember(Api.login){mutableStateOf(false)}
@@ -183,50 +235,111 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
     return dm
 }
 
+// Android color emoji can ignore Paint.color. Tint their alpha mask along
+// with the other glyphs in monochrome mode, reusing the same filter.
+private val whiteMask by lazy { PorterDuffColorFilter(android.graphics.Color.WHITE,PorterDuff.Mode.SRC_IN) }
+
+private fun paintCue(canvas:android.graphics.Canvas,line:DanmuLine,paint:Paint,alpha:Int,colors:Boolean,x:Float,y:Float){
+    paint.style=Paint.Style.STROKE
+    paint.color=android.graphics.Color.BLACK
+    paint.alpha=alpha
+    canvas.drawText(line.text,x,y,paint)
+    paint.style=Paint.Style.FILL
+    paint.color=line.foreground(colors,alpha)
+    if(!colors)paint.colorFilter=whiteMask
+    canvas.drawText(line.text,x,y,paint)
+    if(!colors)paint.colorFilter=null
+}
+
+// Record fill and outline once per visible cue. The hardware renderer
+// translates the display list as one unit. No bitmap per library comment.
+@androidx.annotation.RequiresApi(29)
+private class CueNodes(private val paint:Paint,private val alpha:Int,private val colors:Boolean){
+    private val nodes=java.util.IdentityHashMap<DanmuCue,android.graphics.RenderNode>()
+    private val pad=kotlin.math.ceil(paint.strokeWidth+2f).toInt()
+    private val baseline=kotlin.math.ceil(-paint.fontMetrics.top).toInt()+pad
+    private val height=baseline+kotlin.math.ceil(paint.fontMetrics.bottom).toInt()+pad
+    fun draw(canvas:android.graphics.Canvas,active:List<DanmuCue>,timeline:DanmuTimeline,lineHeight:Float){
+        val old=nodes.entries.iterator()
+        while(old.hasNext()){
+            val entry=old.next()
+            if(active.none{it===entry.key})old.remove()
+        }
+        for(cue in active){
+            val node=nodes.getOrPut(cue){android.graphics.RenderNode("danmu")}
+            if(!node.hasDisplayList()){
+                val width=kotlin.math.ceil(cue.item.width).toInt()+2*pad
+                node.setPosition(0,0,width,height)
+                val layer=node.beginRecording()
+                try{paintCue(layer,cue.item.line,paint,alpha,colors,pad.toFloat(),baseline.toFloat())}
+                finally{node.endRecording()}
+            }
+            node.translationX=timeline.x(cue).roundToInt().toFloat()-pad
+            node.translationY=((cue.lane+1)*lineHeight).roundToInt().toFloat()-baseline
+            canvas.drawRenderNode(node)
+        }
+    }
+}
+
 @Composable internal fun BoxScope.DanmuLayer(dm:DanmuState,position:Long,running:Boolean,speed:Float,seek:Long){
     if(!dm.enabled || dm.lines.isEmpty())return
     val px=with(LocalDensity.current){dm.size.sp.toPx()}
     val paint=remember(px){
-        Paint(Paint.ANTI_ALIAS_FLAG).apply{textSize=px;isFakeBoldText=true;strokeWidth=px*.11f;strokeJoin=Paint.Join.ROUND}
-    }
-    val sampledAt=remember(position,running,speed,seek){SystemClock.elapsedRealtime()}
-    val frameTime=remember{mutableLongStateOf(sampledAt)}
-    LaunchedEffect(sampledAt,running){
-        frameTime.longValue=sampledAt
-        while(isActive && running && frameTime.longValue-sampledAt<350){
-            withFrameNanos{frameTime.longValue=SystemClock.elapsedRealtime()}
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply{
+            textSize=px
+            typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+            strokeWidth=(px*.095f).coerceAtLeast(1f)
+            strokeJoin=Paint.Join.ROUND
         }
     }
+    val sampledAt=remember(position,running,speed,seek){System.nanoTime()}
+    val latest by rememberUpdatedState(sampledAt)
+    val frameTime=remember{mutableLongStateOf(sampledAt)}
+    // Keep a single vsync loop across player position notifications. Use
+    // frame timestamps, not when the UI thread happens to handle the callback.
+    LaunchedEffect(running,seek){
+        if(running)while(isActive){
+            withFrameNanos{time->frameTime.longValue=time}
+            val sample=latest
+            if(frameTime.longValue-sample>=350_000_000L){
+                snapshotFlow{latest}.first{it!=sample}
+            }
+        }
+    }
+    val alpha=dm.opacity*255/100
+    val nodes=remember(paint,alpha,dm.colors){if(Build.VERSION.SDK_INT>=29)CueNodes(paint,alpha,dm.colors) else null}
     BoxWithConstraints(Modifier.matchParentSize()){
         val width=constraints.maxWidth.toFloat()
         val lineHeight=px*1.32f
         val lanes=minOf(dm.density,(constraints.maxHeight*dm.area/100f/lineHeight).toInt().coerceAtLeast(1))
-        var measured by remember(dm.lines,px,dm.block){mutableStateOf(emptyList<MeasuredDanmu>())}
-        LaunchedEffect(px,dm.lines,dm.block){
+        var measured by remember(dm.lines,px,dm.block,dm.faces){mutableStateOf(emptyList<MeasuredDanmu>())}
+        LaunchedEffect(px,dm.lines,dm.block,dm.faces){
+            val convert=dm.faces
             val words=dm.block.split('，',',',' ').filter{it.isNotBlank()}
             val lines=dm.lines
             val metric=Paint(paint)
             measured=withContext(Dispatchers.Default){
-                lines.filter{line->words.none{line.text.contains(it,true)}}.map{MeasuredDanmu(it,metric.measureText(it.text))}
+                lines.mapNotNull{line->
+                    val shown=line.displayed(convert)
+                    if(words.any{line.text.contains(it,true) || (line!==shown && shown.text.contains(it,true))}) null
+                    else MeasuredDanmu(shown,metric.measureText(shown.text))
+                }
             }
         }
         val timeline=remember(measured,width,lanes,dm.offset,seek){DanmuTimeline(measured,width,lanes)}
         Canvas(Modifier.fillMaxSize()){
-            val now=maxOf(frameTime.longValue,sampledAt)
-            val dt=if(running)(now-sampledAt).coerceAtMost(350) else 0L
+            val nanos=if(running)frameTime.longValue else sampledAt
+            val dt=if(running)((nanos-sampledAt)/1_000_000L).coerceIn(0L,350L) else 0L
             val pos=position-dm.offset+(dt*speed).toLong()
             val canvas=drawContext.canvas.nativeCanvas
-            for(cue in timeline.frame(pos,now,running,speed)){
-                val line=cue.item.line
-                val x=timeline.x(cue)
-                val y=(cue.lane+1)*lineHeight
-                paint.style=Paint.Style.STROKE
-                paint.color=android.graphics.Color.BLACK
-                paint.alpha=dm.opacity*255/100
-                canvas.drawText(line.text,x,y,paint)
-                paint.style=Paint.Style.FILL
-                paint.color=line.color or (dm.opacity*255/100 shl 24)
-                canvas.drawText(line.text,x,y,paint)
+            // A stalled player can repeat the same sample without reporting a
+            // pause. Freeze the travel clock before the frame loop sleeps.
+            val active=timeline.frameNanos(pos,nanos,running && dt<350L,speed)
+            if(Build.VERSION.SDK_INT>=29 && canvas.isHardwareAccelerated && nodes!=null){
+                nodes.draw(canvas,active,timeline,lineHeight)
+            }else for(cue in active){
+                paintCue(canvas,cue.item.line,paint,alpha,dm.colors,timeline.x(cue).roundToInt().toFloat(),
+                    ((cue.lane+1)*lineHeight).roundToInt().toFloat())
             }
         }
     }
@@ -242,6 +355,41 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
                 Text(v.toString()+unit,color=if(selected)Lime else TextInk,fontSize=13.sp,
                     fontWeight=if(selected)FontWeight.Bold else FontWeight.Normal,maxLines=1)
             }
+        }
+    }
+}
+
+@Composable internal fun DanmuAppearance(dm:DanmuState){
+    var draft by remember(dm,dm.scale){mutableStateOf(dm.scale.toString())}
+    val valid=dm.font.valid(draft)
+    fun applyScale(n:Int){
+        dm.scale=n.coerceIn(50,dm.font.max)
+        draft=dm.scale.toString()
+        dm.save()
+    }
+    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Pill("−"){applyScale(dm.scale-5)}
+            Field("文字大小 (%)",draft,modifier=Modifier.weight(1f),numeric=true){
+                draft=it
+                dm.font.valid(it)?.takeIf{n->n!=dm.scale}?.let{n->applyScale(n)}
+            }
+            Pill("＋"){applyScale(dm.scale+5)}
+        }
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("50%–${dm.font.max}% · 当前 ${dm.scale}%",Modifier.weight(1f),fontSize=12.sp,color=if(valid==null)Warning else Gray)
+        }
+        if(valid==null)Notice("未应用，请输入 50 到 ${dm.font.max} 之间的整数")
+        Row(Modifier.fillMaxWidth().padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+            Text("显示弹幕文字颜色",Modifier.weight(1f),fontSize=14.sp)
+            SettingSwitch(dm.colors,"显示弹幕文字颜色"){dm.colors=it;dm.save()}
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text("转换文字表情",fontSize=14.sp)
+                Text(if(dm.faces)"将 [微笑] 等标签显示为相近的 Emoji" else "保留弹幕原文和原生 Emoji",fontSize=12.sp,color=Gray)
+            }
+            SettingSwitch(dm.faces,"转换文字表情"){dm.faces=it;dm.save()}
         }
     }
 }
@@ -310,11 +458,11 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
                     0->{
                         item{DanmuChoices("显示区域",listOf(25,50,75),dm.area,"%"){dm.area=it;dm.save()}}
                         item{DanmuChoices("密度",listOf(3,6,10),dm.density,"行"){dm.density=it;dm.save()}}
-                        item{DanmuChoices("字号",listOf(14,18,22,26),dm.size){dm.size=it;dm.save()}}
+                        item{DanmuAppearance(dm)}
                         item{DanmuChoices("不透明度",listOf(55,70,85,100),dm.opacity,"%"){dm.opacity=it;dm.save()}}
                         item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("底部留给字幕",Modifier.weight(1f),fontSize=13.sp,color=Gray)
-                            Pill("恢复默认"){dm.area=50;dm.density=6;dm.size=18;dm.opacity=85;dm.save()}
+                            Pill("恢复默认"){dm.area=50;dm.density=6;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.save()}
                         }}
                     }
                     1->{

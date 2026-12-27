@@ -16,6 +16,7 @@ type dmLookup struct {
 	downloads map[string]bool
 	details   map[string]bool
 	lastErr   error
+	probe     bool
 }
 
 const maxDanmuDownloads = 3
@@ -26,7 +27,7 @@ func newDMLookup(c *client, s dmProvider, it item, v *danmuView) *dmLookup {
 }
 
 func (l *dmLookup) done() bool {
-	return len(l.view.Lines) > 0 || len(l.downloads) >= maxDanmuDownloads
+	return len(l.view.Lines) > 0 || len(l.downloads) >= maxDanmuDownloads || l.probe && len(l.downloads) > 0
 }
 
 func (l *dmLookup) choices(list []danmuChoice) {
@@ -44,7 +45,7 @@ func (l *dmLookup) try(ctx context.Context, h dmHit, name string, strict bool) e
 		return ctx.Err()
 	}
 	l.downloads[id] = true
-	lines, err := l.client.dmDownload(ctx, l.provider, id, l.target.RunTimeTicks)
+	lines, err := l.client.dmReadComments(ctx, l.provider, id, l.target.RunTimeTicks, l.probe)
 	if dmStop(err) {
 		return err
 	}

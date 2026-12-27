@@ -25,10 +25,12 @@ pub enum Control {
     Stop,
     Audio(i32),
     Subtitle(i32),
+    DanmuStyle(Value),
 }
 #[derive(Default, Clone)]
 pub struct Sample {
     pub stat: Value,
+    pub danmu_scale: Option<i32>,
     pub next: Option<Value>,
     pub edition: Option<usize>,
     pub speed: f64,
@@ -59,6 +61,13 @@ impl Drop for Cleanup {
     fn drop(&mut self) {
         let _ = request(json!({"op":"close","key":self.0}));
     }
+}
+fn playhead(p: &Player, previous: f64, allow_zero: bool) -> f64 {
+    p.property("time-pos")
+        .parse::<f64>()
+        .ok()
+        .filter(|&v| v.is_finite() && (v > 0. || v == 0. && allow_zero))
+        .unwrap_or(previous)
 }
 fn ticks(x: f64) -> i64 {
     (x.max(0.0) * 1e7).round() as i64
@@ -392,18 +401,24 @@ pub fn run(
     // last, and never manufacture a start or overwrite history on load failure.
     let (events, rx) = channel::<Value>();
     let (notice, problems) = channel::<String>();
+    let mut danmu_style = meta["DanmuStyle"].clone();
     let mut caption =
         request(json!({"op":"caption"})).unwrap_or(json!({"Scale":100,"Ink":0,"Background":0}));
     // Keep style writes independent of potentially slow Emby progress reports.
     let (save_style, style_queue) = channel::<Value>();
     let style_error = notice.clone();
     let writer = thread::spawn(move || {
-        while let Ok(mut style) = style_queue.recv() {
-            for newer in style_queue.try_iter() {
-                style = newer;
+        while let Ok(first) = style_queue.recv() {
+            // Coalesce repeated clicks independently for captions and comments.
+            let mut batch = [None, None];
+            for req in std::iter::once(first).chain(style_queue.try_iter()) {
+                let idx = usize::from(req["op"] == "danmu-settings");
+                batch[idx] = Some(req);
             }
-            if let Err(e) = request(json!({"op":"save-caption","Caption":style})) {
-                let _ = style_error.send(format!("字幕样式保存失败：{e}"));
+            for req in batch.into_iter().flatten() {
+                if let Err(e) = request(req) {
+                    let _ = style_error.send(format!("样式保存失败：{e}"));
+                }
             }
         }
     });
@@ -436,6 +451,10 @@ pub fn run(
     // Keep choices and requests scoped to this item, even when reusing mpv.
     // Lua only sends a menu index. Service addresses stay inside the engine.
     let (dm_tx, dm_rx) = channel();
+    #[cfg(windows)]
+    let mut layer = crate::danmu::Overlay::default();
+    #[cfg(windows)]
+    let mut layer_ready = false;
     let mut dm_revision = 0u64;
     let mut dm_ids = Vec::<String>::new();
     let mut dm_sources = Vec::<String>::new();
@@ -519,7 +538,19 @@ pub fn run(
         }
         for ctl in pending.take().into_iter().chain(controls.try_iter()) {
             let result = match ctl {
-                Control::Stop => break 'player,
+                Control::Stop => {
+                    // Stop can arrive between the first rendered frame and
+                    // the next stats tick. Ignore a reset during teardown.
+                    if sample.ready_ms.is_some() && !seeking {
+                        sample.pos = playhead(p, sample.pos, false);
+                    }
+                    break 'player;
+                }
+                Control::DanmuStyle(style) => {
+                    danmu_style = style;
+                    sample.danmu_scale = None;
+                    p.command(&["script-message", "lp-danmu-style", &danmu_style.to_string()])
+                }
                 Control::Toggle => p.command(&["cycle", "pause"]),
                 Control::Jump(delta) => p.command(&["seek", &delta.to_string(), "relative+exact"]),
                 Control::Audio(idx) => {
@@ -563,6 +594,15 @@ pub fn run(
                 break;
             }
             Signal::Preview(i) => preview.load(&args, &meta, i),
+            #[cfg(windows)]
+            Signal::DanmuFrame(frame) if !headless => {
+                if !layer.present(p, &frame) {
+                    let _ = p.command(&["script-message", "lp-danmu-fallback"]);
+                } else if !layer_ready && frame["rows"].is_array() {
+                    layer_ready = true;
+                    let _ = p.command(&["script-message", "lp-danmu-active"]);
+                }
+            }
             Signal::Danmu(i) if !headless => {
                 let (kind, source) = match i {
                     0 => ("off", ""),
@@ -597,7 +637,13 @@ pub fn run(
             }
             Signal::Caption(scale, ink, bg) => {
                 caption = json!({"Scale":scale,"Ink":ink,"Background":bg});
-                let _ = save_style.send(caption.clone());
+                let _ = save_style.send(json!({"op":"save-caption","Caption":caption}));
+            }
+            Signal::DanmuScale(scale) => {
+                danmu_style["Scale"] = json!(scale);
+                sample.danmu_scale = Some(scale);
+                let _ =
+                    save_style.send(json!({"op":"danmu-settings","Kind":"scale","Offset":scale}));
             }
             Signal::Track(s, i) => {
                 pending = Some(if s {
@@ -715,7 +761,7 @@ pub fn run(
             let state = json!({"title":args["title"],"tracks":meta["Tracks"],"audio":audio,"sub":sub,"jump":meta["Jump"],"intro":intro_seconds(&meta,&args),"series":series.is_some()});
             if !headless {
                 if !state_sent {
-                    let options = json!({"danmu_style":meta["DanmuStyle"],"danmu_disabled":meta["DanmuDisabled"],"caption":caption,"versions":args["versionMenu"],"active":args["source"],"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
+                    let options = json!({"native_danmu":cfg!(windows) && crate::ui_font()=="Microsoft YaHei UI","danmu_style":danmu_style,"danmu_disabled":meta["DanmuDisabled"],"caption":caption,"versions":args["versionMenu"],"active":args["source"],"keys":meta["Keys"],"lanes":meta["Lanes"],"preview":meta["Preview"],"chapter_preview":meta["ChapterPreview"],"chapters":meta["Chapters"],"credits_seconds":meta["Credits"],"resumed":args["position"].as_i64().unwrap_or(0)>0,"auto_intro":meta["AutoIntro"],"auto_credits":meta["AutoCredits"],"last_episode":last_episode});
                     let _ = p.command(&["script-message", "lp-options", &options.to_string()]);
                     state_sent = true;
                 }
@@ -732,7 +778,7 @@ pub fn run(
             let mut stats =
                 json!({"op":"stats","key":key,"seeking":seeking,"paused":sample.paused});
             if ready && !seeking {
-                position = p.property("time-pos").parse().unwrap_or(sample.pos);
+                position = playhead(p, sample.pos, event == "Seeked" || event == "Start");
                 sample.duration = p.property("duration").parse().unwrap_or(sample.duration);
                 sample.buffered = p
                     .property("demuxer-cache-duration")
@@ -916,6 +962,7 @@ pub fn run(
                 sample.notice = msg
             }
             update(&sample);
+            sample.danmu_scale = None;
         }
     }
     sample.stat = request(json!({"op":"finish","key":key})).unwrap_or_default();

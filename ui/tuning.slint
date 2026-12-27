@@ -1,0 +1,209 @@
+import { Look, Label, Action, Field, PrefSwitch } from "common.slint";
+
+component Group inherits Rectangle {
+    background:Look.panel;border-radius:16px;clip:true;
+}
+
+component Cover inherits Rectangle {
+    in property<image> art;
+    in property<image> icon;
+    in property<string> title;
+    in property<string> detail;
+    height:126px;clip:true;
+    Image{source:root.art;image-fit:cover;}
+    Rectangle{background:@linear-gradient(94deg,Look.panel 10%,#1b1d21f5 35%,#1b1d210d 100%);}
+    Rectangle{x:24px;width:50px;height:50px;border-radius:15px;background:#c1f86a16;
+        Image{source:root.icon;width:27px;height:27px;colorize:Look.neon;}
+    }
+    Label{x:91px;y:31px;width:parent.width - 354px;height:35px;text:root.title;color:white;font-size:21px;font-weight:700;}
+    Label{x:91px;y:68px;width:parent.width - 345px;height:25px;text:root.detail;}
+    @children
+}
+
+component Rule inherits Rectangle {
+    height:1px;width:94%;background:#ffffff10;
+}
+
+component Setting inherits Rectangle {
+    in property<string> title;
+    in property<string> detail;
+    in-out property<bool> checked;
+    in property<bool> inverted;
+    height:70px;
+    Label{x:24px;y:10px;width:parent.width - 104px;height:27px;color:white;text:root.title;font-weight:600;font-size:16px;}
+    Label{x:24px;y:38px;width:parent.width - 101px;height:22px;text:root.detail;font-size:13px;}
+    PrefSwitch{x:parent.width - 68px;checked:root.inverted?!root.checked:root.checked;name:root.title;hit=>{root.checked=!root.checked;}}
+}
+
+component Subhead inherits Label {
+    x:0;height:32px;text:"";color:Look.text;font-weight:700;font-size:19px;
+}
+
+component Entry inherits Rectangle {
+    in property<string> title;
+    in property<string> hint;
+    in-out property<string> value;
+    height:72px;
+    Label{x:0;y:0;height:22px;text:root.title;}
+    Field{x:0;y:30px;width:parent.width;height:42px;value<=>root.value;placeholder:root.hint;}
+}
+
+export component SaveBar inherits Rectangle {
+    in property<string> note;
+    in property<bool> busy;
+    callback configure(string);
+    height:81px;background:Look.canvas;
+    Rectangle{y:0;height:1px;background:#ffffff13;}
+    Action{x:0;width:112px;height:41px;label:"恢复默认";enabled:!root.busy;tapped=>{root.configure("defaults");}}
+    Label{x:126px;width:parent.width - 364px;height:66px;wrap:word-wrap;font-size:13px;
+        text:root.busy?"正在处理…":root.note==""?"设置将在下次播放时生效":root.note;
+        color:root.note==""?Look.muted:root.note=="已保存，下次播放生效"?Look.neon:Look.warning;}
+    Action{x:parent.width - 226px;width:93px;height:41px;label:"取消";enabled:!root.busy;tapped=>{root.configure("close");}}
+    Action{x:parent.width - 122px;width:122px;height:41px;label:"保存设置";enabled:!root.busy;strong:true;tapped=>{root.configure("save");}}
+}
+
+export component PlaybackCard inherits Rectangle {
+    in-out property<string> speed;
+    in-out property<string> jump;
+    in-out property<string> intro;
+    in-out property<string> credits;
+    in-out property<string> days;
+    in-out property<bool> software;
+    in-out property<bool> sdr;
+    in-out property<bool> disable-dolby;
+    in-out property<bool> fullscreen;
+    in-out property<bool> tray;
+    in-out property<bool> next;
+    in-out property<bool> preload;
+    in-out property<bool> instant;
+    in property<bool> memory;
+    height:864px;
+    Group{y:0;height:235px;
+        Cover{y:0;art:@image-url("horizon.jpg");icon:@image-url("pref-play.svg");
+            title:root.software?"软件解码":"硬件解码优先";detail:root.software?"使用 CPU 解码视频":"硬件不支持时自动切换为软件解码";
+            Rectangle{x:parent.width - 199px;y:43px;width:175px;height:40px;border-radius:20px;background:#090c10b8;
+                Label{x:15px;width:100px;text:"硬件解码";font-weight:600;color:white;}
+                PrefSwitch{x:116px;checked:!root.software;name:"硬件解码";hit=>{root.software=!root.software;}}
+            }
+        }
+        HorizontalLayout{x:24px;y:142px;width:parent.width - 48px;height:72px;spacing:18px;
+            Entry{horizontal-stretch:1;title:"默认倍速  ·  0.25–4 倍";hint:"1";value<=>root.speed;}
+            Entry{horizontal-stretch:1;title:"快进快退  ·  1–120 秒";hint:"10";value<=>root.jump;}
+        }
+    }
+    Subhead{y:255px;text:"画面与窗口";}
+    Group{y:298px;height:142px;
+        Setting{y:0;x:0;width:50%;title:"HDR 自动适配";detail:"根据显示设备调整输出";inverted:true;checked<=>root.sdr;}
+        Setting{y:0;x:parent.width/2;width:50%;title:"杜比 P5 兼容软解";detail:"为杜比视界 P5 使用兼容模式";inverted:true;checked<=>root.disable-dolby;}
+        Rule{y:70px;}
+        Setting{y:71px;x:0;width:50%;title:"起播全屏";detail:"开始播放时进入全屏";checked<=>root.fullscreen;}
+        Setting{y:71px;x:parent.width/2;width:50%;title:"关闭时最小化到托盘";detail:"保留后台运行和新集提醒";checked<=>root.tray;}
+    }
+    Subhead{y:460px;text:"连续播放与观看记录";}
+    Group{y:503px;height:349px;
+        Setting{y:0;title:"自动播放下一集";detail:"本集播完后继续播放，连播集数可在「快捷键」中设置";checked<=>root.next;}
+        Rule{y:70px;}
+        Setting{y:71px;title:"预缓存下一集";detail:root.memory?"当前仅使用内存，开启磁盘缓存后生效":"播放到 70% 时额外下载一集，清理缓存时一起移除";checked<=>root.preload;}
+        Rule{y:141px;}
+        Setting{y:142px;title:"缓存优先起播";detail:"有可用缓存时优先从本机读取视频";checked<=>root.instant;}
+        Rule{y:212px;}
+        HorizontalLayout{x:24px;y:226px;width:parent.width - 48px;height:72px;spacing:16px;
+            Entry{horizontal-stretch:1;title:"片头时长（秒）";hint:"30";value<=>root.intro;}
+            Entry{horizontal-stretch:1;title:"片尾提前（秒）";hint:"0";value<=>root.credits;}
+            Entry{horizontal-stretch:1;title:"统计保留（7–180 天）";hint:"30";value<=>root.days;}
+        }
+        Label{x:24px;y:306px;height:27px;width:parent.width - 48px;font-size:13px;text:"缺少章节标记时使用以上时间。片头填 0 关闭跳过，片尾填 0 使用最后 5%。";}
+    }
+}
+
+export component KeysCard inherits Rectangle {
+    in-out property<[string]> shortcuts;
+    in-out property<bool> skip-intro;
+    in-out property<bool> skip-credits;
+    in-out property<string> sleep;
+    in-out property<string> limit;
+    height:675px;
+    Group{y:0;height:362px;
+        Cover{y:0;art:@image-url("orbit.jpg");icon:@image-url("pref-keys.svg");title:"播放快捷键";detail:"在播放窗口中使用，点下方按键可修改";
+            for i in [0,1,2]:Rectangle{
+                x:parent.width - 249px+i*70px;y:i==1?29px:49px;width:64px;height:50px;border-radius:11px;
+                background:i==1?Look.neon:#242b30;border-color:#ffffff40;border-width:1px;
+                drop-shadow-offset-y:5px;drop-shadow-color:i==1?#628539:#0e1319;
+                Label{text:root.shortcuts[i==0?1:i==1?0:2];color:i==1?Look.carbon:white;font-size:13px;font-weight:700;horizontal-alignment:center;}
+            }
+        }
+        for code[i] in root.shortcuts:Rectangle{
+            width:50%;height:57px;x:mod(i,2)*self.width;y:138px+floor(i/2)*57px;
+            Label{x:24px;width:parent.width - 156px;text:["播放 / 暂停","快退","快进","全屏","画中画","下一集"][i];font-weight:600;color:white;font-size:15px;}
+            Field{x:parent.width - 129px;width:105px;height:38px;value:code;edited=>{code=self.value;}}
+        }
+        Rule{y:311px;}
+        Label{x:24px;y:318px;width:parent.width - 48px;height:35px;font-size:13px;text:"可用单个字母、数字或 SPACE、LEFT、RIGHT、ENTER。每个按键仅可绑定一项操作。";}
+    }
+    Subhead{y:382px;text:"跳过片头片尾";}
+    Group{y:425px;height:77px;
+        Setting{x:0;y:3px;width:50%;title:"自动跳过片头";detail:"优先使用片头章节标记";checked<=>root.skip-intro;}
+        Setting{x:parent.width/2;y:3px;width:50%;title:"自动跳过片尾";detail:"优先使用片尾章节标记";checked<=>root.skip-credits;}
+    }
+    Subhead{y:522px;text:"定时停止";}
+    Group{y:565px;height:110px;
+        HorizontalLayout{x:24px;width:parent.width - 48px;height:72px;spacing:18px;
+            Entry{horizontal-stretch:1;title:"播放时长  ·  分钟，填 0 关闭";hint:"0";value<=>root.sleep;}
+            Entry{horizontal-stretch:1;title:"连续播放集数  ·  填 0 不限";hint:"0";value<=>root.limit;}
+        }
+    }
+}
+
+export component CacheCard inherits Rectangle {
+    in-out property<string> mib;
+    in-out property<string> seconds;
+    in-out property<string> percent;
+    in-out property<string> path;
+    in-out property<string> limit;
+    in-out property<string> quota;
+    in-out property<bool> memory;
+    in property<string> used;
+    in property<float> ratio;
+    in property<string> space;
+    in property<string> default-path;
+    in property<bool> busy;
+    callback configure(string);
+    height:pre.y+323px;
+    local:=Group{y:0;height:root.memory?205px:301px;
+        Cover{y:0;art:@image-url("orbit.jpg");icon:@image-url("pref-cache.svg");
+            title:"已缓存视频  "+root.used;detail:root.memory?"仅使用内存，已有磁盘缓存仍保留":"本机视频缓存用量";
+            Rectangle{x:parent.width - 210px;y:43px;width:186px;height:40px;border-radius:20px;background:#090c10b8;
+                Label{x:15px;width:111px;text:"仅内存缓冲";font-weight:600;color:white;}
+                PrefSwitch{x:127px;name:"仅内存缓冲";checked:root.memory;enabled:!root.busy;hit=>{root.memory=!root.memory;}}
+            }
+            if !root.memory:Rectangle{x:24px;y:108px;width:parent.width - 48px;height:4px;background:#ffffff25;border-radius:2px;
+                Rectangle{x:0;width:parent.width*root.ratio;border-radius:2px;background:Look.neon;}
+            }
+        }
+        if !root.memory:Rectangle{x:24px;y:142px;width:parent.width - 48px;height:72px;
+            Entry{x:0;width:parent.width - 276px;title:"保存目录  ·  留空使用默认路径";value<=>root.path;hint:root.default-path;}
+            Action{x:parent.width - 266px;y:30px;width:80px;height:42px;label:"浏览";enabled:!root.busy;tapped=>{root.configure("folder");}}
+            Entry{x:parent.width - 166px;width:166px;title:"视频上限（GiB）";value<=>root.limit;hint:"20";}
+        }
+        if !root.memory:Rule{y:231px;}
+        Label{x:24px;y:parent.height - 66px;height:58px;width:parent.width - 176px;wrap:word-wrap;
+            text:root.memory?"不再写入视频和图片缓存。清理时会跳过正在播放的视频。":root.space;}
+        Action{x:parent.width - 132px;y:parent.height - 55px;width:108px;height:39px;label:"清理缓存";enabled:!root.busy;tapped=>{root.configure("clear");}}
+    }
+    Subhead{y:local.height+20px;text:"视频预读";}
+    pre:=Group{y:local.height+63px;height:140px;
+        HorizontalLayout{x:24px;y:17px;width:parent.width - 48px;height:72px;spacing:16px;
+            Entry{horizontal-stretch:1;title:"大小（MiB）";hint:"0";value<=>root.mib;}
+            Entry{horizontal-stretch:1;title:"时长（秒）";hint:"0";value<=>root.seconds;}
+            Entry{horizontal-stretch:1;title:"文件比例（%）";hint:"0–100";value<=>root.percent;}
+        }
+        Label{x:24px;y:98px;width:parent.width - 48px;height:28px;text:"按换算后的最大值预读，填 0 或留空可忽略。全部为 0 时预读 20%。";font-size:13px;}
+    }
+    Subhead{y:162px+pre.y;text:"流量提醒";}
+    Group{y:pre.y+205px;height:87px;
+        Label{x:24px;y:15px;height:27px;width:parent.width - 246px;color:white;font-size:16px;font-weight:600;text:"代理月流量提醒";}
+        Label{x:24px;y:45px;height:24px;width:parent.width - 246px;text:"按本机自然月统计，填 0 关闭提醒。";font-size:13px;}
+        Field{x:parent.width - 196px;y:22px;width:119px;height:42px;placeholder:"0";value<=>root.quota;}
+        Label{x:parent.width - 63px;y:22px;width:46px;height:42px;text:"GiB";}
+    }
+}

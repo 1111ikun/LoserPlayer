@@ -110,12 +110,13 @@ func TestBannerFailsClosedAndBacksOff(t *testing.T) {
 		t.Fatal("no rate limit cooldown")
 	}
 	var db = networkDB{TMDB: map[string]string{serverKey(c.root): "private-read-token"}}
+	db.migrateMediaSettings()
 	view, _ := json.Marshal(db.view(c.root, "", ""))
 	if bytes.Contains(view, []byte("private-read-token")) || !bytes.Contains(view, []byte("TMDBEnabled")) {
 		t.Fatal("secret in network UI")
 	}
-	delete(db.clone().TMDB, serverKey(c.root))
-	if db.TMDB[serverKey(c.root)] == "" {
+	db.clone().TMDBToken = ""
+	if db.TMDBToken == "" {
 		t.Fatal("mutable snapshot")
 	}
 	ctx, cancel := context.WithCancel(c.ctx)

@@ -1,0 +1,98 @@
+import { Look, Label, Action, Field, Round, PrefSwitch, DialogSurface } from "common.slint";
+import { ListView } from "std-widgets.slint";
+
+component ToggleTile inherits Rectangle {
+    in property<string> name;
+    in property<image> icon;
+    in-out property<bool> on;
+    in property<bool> enabled:true;
+    border-radius:14px;background:Look.panel;
+    Image{x:16px;width:19px;height:19px;source:root.icon;colorize:root.on?Look.neon:Look.muted;}
+    Label{x:45px;width:parent.width - 112px;text:root.name;font-size:15px;font-weight:600;color:white;}
+    PrefSwitch{x:parent.width - 60px;checked:root.on;name:root.name;enabled:root.enabled;hit=>{root.on=!root.on;}}
+}
+
+export component LibraryOptions inherits DialogSurface {
+    in property<bool> layout-mode;
+    in property<[string]> choices;
+    in property<[bool]> hidden;
+    in property<bool> busy;
+    in property<string> note;
+    in-out property<bool> banner;
+    in-out property<bool> resume;
+    in-out property<bool> recent;
+    in-out property<string> query;
+    in-out property<bool> across;
+    callback act(string,int);
+    title:layout-mode?"编辑首页布局":"管理搜索";
+    icon:layout-mode?@image-url("home.svg"):@image-url("search.svg");
+    subtitle:layout-mode?"设置首页显示内容，按自己的习惯排列媒体库。":"选择搜索范围，或点击记录再次搜索。";
+    width:742px;closable:!root.busy;
+    if root.layout-mode:HorizontalLayout{x:26px;y:97px;width:parent.width - 52px;height:65px;spacing:12px;
+        ToggleTile{horizontal-stretch:1;icon:@image-url("film.svg");name:"首页轮播";on<=>root.banner;enabled:!root.busy;}
+        ToggleTile{horizontal-stretch:1;icon:@image-url("clock.svg");name:"继续观看";on<=>root.resume;enabled:!root.busy;}
+        ToggleTile{horizontal-stretch:1;icon:@image-url("search.svg");name:"记录搜索";on<=>root.recent;enabled:!root.busy;}
+    }
+    if !root.layout-mode:Rectangle{x:26px;y:97px;width:parent.width - 52px;height:65px;border-radius:14px;background:Look.panel;
+        Action{x:12px;width:111px;height:42px;active:root.across;label:root.across?"全部来源":"当前服务器";enabled:!root.busy;tapped=>{root.across=!root.across;}}
+        Field{x:134px;width:parent.width - 262px;height:42px;value<=>root.query;placeholder:"输入片名";enabled:!root.busy;
+            submit=>{root.act("search-now",0);}init=>{self.focus();}}
+        Action{x:parent.width - 116px;width:104px;height:42px;strong:true;label:"搜索";enabled:root.query!="" && !root.busy;tapped=>{root.act("search-now",0);}}
+    }
+    Label{x:28px;y:180px;height:36px;width:268px;color:white;font-weight:700;font-size:17px;text:(root.layout-mode?"媒体库顺序":"最近搜索")+"   "+root.choices.length;}
+    if root.layout-mode:Label{x:parent.width - 265px;y:181px;width:236px;height:36px;text:"用上下箭头排序，开关控制显示";horizontal-alignment:right;font-size:13px;}
+    if !root.layout-mode && root.choices.length>0:Action{x:parent.width - 130px;y:180px;height:34px;width:104px;label:"清空记录";enabled:!root.busy;tapped=>{root.act("remove",-1);}}
+    Rectangle{x:26px;y:226px;width:parent.width - 52px;height:parent.height - 312px;clip:true;background:Look.panel;border-radius:15px;
+        if root.choices.length==0:Rectangle{height:87px;
+            Image{y:3px;width:30px;height:30px;source:root.layout-mode?@image-url("library.svg"):@image-url("clock.svg");colorize:Look.muted;}
+            Label{y:45px;height:30px;text:root.layout-mode?"当前服务器没有可排序的媒体库":root.recent?"还没有搜索记录":"搜索记录已关闭";horizontal-alignment:center;}
+        }
+        ListView{horizontal-scrollbar-policy:always-off;
+            for title[i] in root.choices:Rectangle{
+                width:100%;height:59px;background:pick.has-hover?#ffffff07:transparent;
+                property<bool> off:root.layout-mode && root.hidden[i];
+                if i>0:Rectangle{x:20px;y:0;width:parent.width - 40px;height:1px;background:#ffffff10;}
+                if root.layout-mode:Label{x:15px;width:31px;text:""+(i+1);color:parent.off?Look.muted:Look.neon;horizontal-alignment:center;font-weight:600;}
+                if !root.layout-mode:Image{x:22px;width:18px;height:18px;source:@image-url("clock.svg");colorize:Look.muted;}
+                Label{x:59px;width:parent.width - (root.layout-mode?269px:178px);text:title;color:parent.off?Look.muted:Look.text;font-size:15px;font-weight:600;}
+                pick:=TouchArea{x:0;width:parent.width - (root.layout-mode?189px:88px);enabled:!root.busy;mouse-cursor:pointer;clicked=>{root.act("pick",i);}}
+                if root.layout-mode:Rectangle{x:parent.width - 184px;width:184px;
+                    Round{x:4px;icon:@image-url("up.svg");enabled:i>0 && !root.busy;accessible-label:"上移";hit=>{root.act("up",i);}}
+                    Round{x:46px;icon:@image-url("down.svg");enabled:i+1<root.choices.length && !root.busy;accessible-label:"下移";hit=>{root.act("down",i);}}
+                    Rectangle{x:97px;height:23px;width:1px;background:#ffffff16;}
+                    PrefSwitch{x:118px;name:title;checked:!root.hidden[i];enabled:!root.busy;hit=>{root.act("pick",i);}}
+                }
+                if !root.layout-mode:Action{x:parent.width - 85px;width:65px;height:32px;label:"删除";enabled:!root.busy;tapped=>{root.act("remove",i);}}
+            }
+        }
+    }
+    Label{x:29px;y:parent.height - 67px;width:parent.width - 306px;height:50px;wrap:word-wrap;
+        color:root.note!="" || (root.layout-mode && !root.recent)?Look.warning:Look.muted;
+        text:root.busy?"正在处理…":root.note!=""?root.note:root.layout-mode?(root.recent?"布局仅对当前账号生效":"保存后会清空该账号的搜索记录"):root.across?"搜索词会发送给本机已保存的服务器。":"可以在「编辑布局」里关闭搜索记录。";}
+    if root.layout-mode:Action{x:parent.width - 245px;y:parent.height - 63px;height:41px;width:89px;label:"取消";enabled:!root.busy;tapped=>{root.dismiss();}}
+    Action{x:parent.width - 145px;y:parent.height - 63px;height:41px;width:119px;strong:true;label:root.layout-mode?"保存布局":"完成";enabled:!root.busy;
+        tapped=>{if root.layout-mode {root.act("save",0);}else{root.dismiss();}}}
+}
+
+export component Diagnostics inherits DialogSurface {
+    in property<[string]> times;
+    in property<string> report;
+    property<bool> copied;
+    width:712px;height:478px;title:"播放诊断";icon:@image-url("wave.svg");
+    property<bool> available:root.times.length>0 && (root.times[0]!="—" || root.times[1]!="—" || root.times[2]!="—" || root.times[3]!="—");
+    subtitle:root.available?"最近一次播放的启动耗时与缓存数据":"开始播放后可查看启动耗时与缓存数据";
+    Rectangle{x:26px;y:97px;width:parent.width - 52px;height:96px;border-radius:15px;background:Look.panel;
+        for title[i] in ["播放授权","建立连接","收到首包","显示首帧"]:Rectangle{
+            x:i*self.width;width:parent.width/4;
+            if i>0:Rectangle{x:0;height:49px;width:1px;background:#ffffff12;}
+            Label{x:21px;y:16px;height:23px;width:parent.width - 28px;text:title;font-size:13px;}
+            Label{x:21px;y:43px;height:34px;width:parent.width - 29px;text:root.times[i];font-weight:700;font-size:21px;color:i==3?Look.neon:white;}
+        }
+    }
+    Label{x:28px;y:211px;height:30px;color:white;font-size:17px;font-weight:700;text:"脱敏报告";}
+    Rectangle{x:26px;y:253px;width:parent.width - 52px;height:133px;background:Look.canvas;border-radius:13px;}
+    report-field:=TextInput{x:45px;y:266px;width:parent.width - 90px;height:108px;read-only:true;text:root.available?root.report:"暂无播放记录，播放影片后再打开此页。";color:Look.text;vertical-alignment:center;font-size:14px;wrap:word-wrap;}
+    Label{x:28px;y:407px;width:425px;height:43px;color:root.copied?Look.neon:Look.muted;
+        text:root.copied?"已复制到剪贴板":"报告不包含网址、账号或影片名。";}
+    Action{x:parent.width - 189px;y:407px;height:43px;width:163px;label:"复制脱敏报告";enabled:root.available;strong:true;tapped=>{report-field.select-all();report-field.copy();root.copied=true;}}
+}

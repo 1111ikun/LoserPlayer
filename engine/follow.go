@@ -70,6 +70,7 @@ func dropFollowing(c *client) {
 	defer followMu.Unlock()
 	_ = os.Remove(followPath(c))
 	_ = os.Remove(sharePath(c))
+	_ = os.Remove(forecastPath(c))
 }
 func readFollowing(c *client) (followFile, error) {
 	f := followFile{Shows: map[string]*followed{}}
@@ -452,28 +453,18 @@ func (c *client) markThrough(q command) error {
 	if q.ID == "" || q.Series == "" || !q.Save {
 		return errors.New("请确认要标记的范围")
 	}
-	ctx, stop := context.WithTimeout(c.ctx, 45*time.Second)
-	defer stop()
-	rows, e := c.readEpisodes(ctx, q.Series)
-	if e != nil {
-		return e
+	// Older clients send a confirmed one-step command.
+	v, err := c.batchWatch(command{Kind: "through", ID: q.Series, Source: q.ID})
+	if err != nil || v.Job == 0 {
+		return err
 	}
-	at := slices.IndexFunc(rows, func(t episodeState) bool { return t.ID == q.ID })
-	if at < 0 {
-		return errors.New("该集已不可用")
+	v, err = c.batchWatch(command{ID: q.Series, Save: true, Job: v.Job})
+	if err != nil {
+		return err
 	}
-	var ids []string
-	for _, r := range rows[:at+1] {
-		if r.Season != rows[at].Season || r.Played {
-			continue
-		}
-		if c.postWatched(ctx, r.ID) != nil {
-			c.recordWatched(q.Series, ids)
-			return fmt.Errorf("已标记 %d 集，后续标记失败，请刷新后重试", len(ids))
-		}
-		ids = append(ids, r.ID)
+	if v.Completed != v.Pending || v.Pending == 0 {
+		return errors.New(v.Note)
 	}
-	c.recordWatched(q.Series, ids)
 	return nil
 }
 func (c *client) follow(q command) (any, error) {

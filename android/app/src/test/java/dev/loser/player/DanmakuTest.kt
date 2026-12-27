@@ -4,6 +4,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DanmakuTest {
+    @Test fun faceConversionCanBeChangedWithoutReloadingOrRewritingSource(){
+        val line=DanmuLine(10,1,0x123456,"[微笑]🎉","🙂🎉")
+        assertEquals("🙂🎉",line.displayed(true).text)
+        assertSame(line,line.displayed(false))
+        assertEquals("[微笑]🎉",line.text)
+        val native=DanmuLine(10,1,0xffffff,"[doge]👨‍👧")
+        assertSame(native,native.displayed(true))
+    }
+    @Test fun commentSizeUsesOnePercentRangePerDevice(){
+        val phone=commentFont(false,false)
+        val tablet=commentFont(false,true)
+        val tv=commentFont(true,false)
+        for(font in listOf(phone,tablet,tv)){
+            assertEquals(50,font.valid("50"))
+            assertEquals(font.max,font.valid(font.max.toString()))
+            for(v in listOf("", "49", "50.5", "12e2", (font.max+1).toString()))assertNull(font.valid(v))
+            assertEquals(100,font.restore(null,null))
+            assertEquals(73,font.restore(73,18))
+            assertEquals(16f,font.size(font.restore(null,16)),.2f)
+        }
+        assertEquals(200,phone.max)
+        assertEquals(250,tv.max)
+        assertTrue(tv.size(100)>tablet.size(100) && tablet.size(100)>phone.size(100))
+        val line=DanmuLine(0,1,0x00ff00,"🙂")
+        assertEquals(0x5500ff00,line.foreground(true,85))
+        assertEquals(0x55ffffff,line.foreground(false,85))
+    }
+
     @Test fun playbackDefaultsOnlyApplyAtTheStartOfAPlayer(){
         assertEquals("enable",firstDanmuAction(false,true))
         assertEquals("off",firstDanmuAction(false,false))
@@ -61,5 +89,25 @@ class DanmakuTest {
         assertEquals(560f,track.x(first),.01f)
         assertTrue(track.frame(60000,5500,true,1f).isEmpty())
         assertEquals(0,track.frame(0,5600,true,1f).single().item.line.at)
+    }
+
+    @Test fun refreshRateAndVideoCadenceDoNotSetScrollingSpeed(){
+        for(hz in listOf(60,90,120,144)){
+            val track=timeline(line(0,1),width=1920f)
+            val first=track.frame(0,0,true,1f).single()
+            var x=track.x(first)
+            for(frame in 1..hz*3){
+                val nanos=frame*1_000_000_000L/hz
+                val ms=nanos/1_000_000L
+                val rate=when{ms<=1000->1f;ms<=2000->2f;else->.5f}
+                val pos=when{ms<=1000->ms;ms<=2000->1000+2*(ms-1000);else->3000+(ms-2000)/2}
+                val sampled=(pos/42)*42 // a source at approximately 24 fps
+                assertSame(first,track.frameNanos(sampled,nanos,true,rate).single())
+                val next=track.x(first)
+                assertEquals(240f/hz,x-next,.001f)
+                x=next
+            }
+            assertEquals(1200f,x,.01f)
+        }
     }
 }

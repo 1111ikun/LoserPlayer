@@ -27,22 +27,22 @@ func TestSignatureIsPerRequestAndExcludesQuery(t *testing.T) {
 
 func TestPerProviderAuthStorage(t *testing.T) {
 	u, _ := url.Parse("https://example.invalid")
-	key := serverKey(u)
+
 	db := &networkDB{}
 	input := command{Kind: "danmu-add", Password: "https://api.dandanplay.net", Text: "官方"}
 	for _, bad := range []*dmAuth{nil, {}, {"one", ""}, {"a\r\nb", "two"}, {"a", "a b"}} {
 		input.DanmuAuth = bad
-		if _, err := db.updateDanmu(key, input); err == nil {
+		if _, err := db.updateDanmu(input); err == nil {
 			t.Fatal("invalid auth accepted")
 		}
 	}
 	input.DanmuAuth = &dmAuth{"testapp", "do-not-return"}
 	input.Password = "http://relay.invalid"
-	if _, err := db.updateDanmu(key, input); err == nil {
+	if _, err := db.updateDanmu(input); err == nil {
 		t.Fatal("clear text signing")
 	}
 	input.Password = "https://api.dandanplay.net"
-	if _, err := db.updateDanmu(key, input); err != nil {
+	if _, err := db.updateDanmu(input); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(db)
@@ -50,7 +50,7 @@ func TestPerProviderAuthStorage(t *testing.T) {
 	if err := json.Unmarshal(raw, &restored); err != nil {
 		t.Fatal(err)
 	}
-	r := restored.dmProviders(key)[0]
+	r := restored.dmProviders()[0]
 	if r.Auth == nil || *r.Auth != *input.DanmuAuth || !r.official() {
 		t.Fatal("missing saved credentials")
 	}
@@ -59,15 +59,15 @@ func TestPerProviderAuthStorage(t *testing.T) {
 		t.Fatal("credential leak or missing status")
 	}
 	edit := command{Kind: "danmu-edit", ID: r.ID, Text: "新名称", DanmuAuth: &dmAuth{}}
-	if _, err := restored.updateDanmu(key, edit); err != nil || *restored.dmProviders(key)[0].Auth != *input.DanmuAuth {
+	if _, err := restored.updateDanmu(edit); err != nil || *restored.dmProviders()[0].Auth != *input.DanmuAuth {
 		t.Fatal("renaming must preserve credentials")
 	}
 	edit.Password = "https://other.invalid"
-	if _, err := restored.updateDanmu(key, edit); err == nil {
+	if _, err := restored.updateDanmu(edit); err == nil {
 		t.Fatal("signing keys cannot follow URL changes")
 	}
 	edit.DanmuAuth = nil
-	if _, err := restored.updateDanmu(key, edit); err != nil || restored.dmProviders(key)[0].Auth != nil {
+	if _, err := restored.updateDanmu(edit); err != nil || restored.dmProviders()[0].Auth != nil {
 		t.Fatal("could not remove signing")
 	}
 }

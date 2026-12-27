@@ -210,6 +210,9 @@ pub enum Signal {
     Edition(usize),
     Preview(usize),
     Danmu(usize),
+    DanmuScale(i32),
+    #[cfg(windows)]
+    DanmuFrame(serde_json::Value),
     ControlsReady,
     Ready,
     Seek,
@@ -226,7 +229,7 @@ impl Player {
         }
     }
     #[cfg(windows)]
-    fn root_window(&self) -> Option<isize> {
+    pub(crate) fn root_window(&self) -> Option<isize> {
         #[link(name = "user32")]
         extern "system" {
             fn GetAncestor(hwnd: isize, flags: u32) -> isize;
@@ -456,6 +459,13 @@ impl Player {
                         return Signal::None;
                     }
                     let arg = |i: usize| CStr::from_ptr(parts[i]).to_bytes();
+                    #[cfg(windows)]
+                    if parts.len() == 2 && arg(0) == b"lp-danmu-frame" && arg(1).len() <= 64 * 1024
+                    {
+                        if let Ok(frame) = serde_json::from_slice(arg(1)) {
+                            return Signal::DanmuFrame(frame);
+                        }
+                    }
                     if arg(0) == b"lp-ready" {
                         return Signal::ControlsReady;
                     }
@@ -467,6 +477,7 @@ impl Player {
                                 | b"lp-route"
                                 | b"lp-preview"
                                 | b"lp-danmu"
+                                | b"lp-danmu-scale"
                         )
                     {
                         if let Ok(index) =
@@ -477,6 +488,10 @@ impl Player {
                                 b"lp-edition" => Signal::Edition(index),
                                 b"lp-preview" => Signal::Preview(index),
                                 b"lp-danmu" => Signal::Danmu(index),
+                                b"lp-danmu-scale" if (50..=170).contains(&index) => {
+                                    Signal::DanmuScale(index as i32)
+                                }
+                                b"lp-danmu-scale" => Signal::None,
                                 _ => Signal::Episode(index),
                             };
                         }

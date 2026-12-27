@@ -26,6 +26,21 @@ import kotlinx.coroutines.sync.withLock
 
 internal val Tile=Color(0xff1b1d21)
 
+@Composable internal fun PreferenceBanner(icon:Int,title:String,detail:String){
+    Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Selection,Tile,Tile)),Shape)
+        .border(1.dp,Color.White.copy(.055f),Shape).padding(16.dp),verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(14.dp)){
+        if(icon==R.drawable.launcher)Image(painterResource(icon),null,Modifier.size(44.dp))
+        else Box(Modifier.size(44.dp).background(Lime.copy(.085f),Shape),contentAlignment=Alignment.Center){
+            Icon(painterResource(icon),null,Modifier.size(24.dp),tint=Lime)
+        }
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Text(title,color=TextInk,fontSize=18.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(detail,color=Gray,fontSize=13.sp,lineHeight=19.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @Composable internal fun SettingSwitch(checked:Boolean,label:String="",change:((Boolean)->Unit)?=null){
     val left by animateDpAsState(if(checked)21.dp else 3.dp,label="switch")
     val mod=if(change==null)Modifier else Modifier.action(color=Color.Transparent){change(!checked)}

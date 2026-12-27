@@ -13,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
@@ -119,26 +121,6 @@ internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     val enabled=!r.following.b("ShowSpoilers")
     Text("防剧透"+if(enabled)"  ✓" else "",Modifier.action(enabled){choose("shield","",0)}.padding(11.dp,8.dp),color=if(enabled)Lime else Gray,fontSize=13.sp)
 }
-@Composable internal fun ThroughButton(r:Router,item:Json,finish:()->Unit){
-    val scope=rememberCoroutineScope()
-    var confirm by remember{mutableStateOf(false)}
-    var note by remember{mutableStateOf("")}
-    var busy by remember{mutableStateOf(false)}
-    if(item.n("IndexNumber")<=0||item.n("ParentIndexNumber")<=0)return
-    Pill("看到这里"){confirm=true}
-    if(confirm)RemoteAlertDialog(onDismissRequest={if(!busy)confirm=false},title={Heading("标记看到这里？")},text={
-        Column{
-            Hint("将本季第 1 集至第 ${item.n("IndexNumber")} 集一起标记为已看。")
-            if(busy)LinearProgressIndicator() else Notice(note)
-        }
-    },confirmButton={Pill("确认标记"){if(!busy)scope.launch{
-        busy=true
-        try{r.track("through",item.s("Id"),series=item.s("SeriesId"),confirmed=true);confirm=false;finish()}
-        catch(e:CancellationException){throw e}
-        catch(e:Exception){note=e.explain()}
-        finally{busy=false}
-    }}},dismissButton={if(!busy)Pill("取消"){confirm=false}})
-}
 @Composable private fun NewEpisodes(r:Router,close:()->Unit){
     val rows=r.following.list("Items").filter{it.n("New")>0}.sortedByDescending{it.n("Updated")}
     val choose=rememberTrack(r)
@@ -190,7 +172,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
                 }
             }
             if(query==0)load("cached")
-            load("auto")
+            if(query>0 || !view.b("Complete"))load("auto")
             if(day.isNotBlank() && view.list("Week").none{it.s("Date")==day})day=""
         }catch(e:CancellationException){throw e}
         catch(e:Exception){error=e.explain()}
@@ -416,20 +398,30 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
     // Load once for the whole page. Scrolling, filtering and sorting do not
     // initiate a lookup per tile. The calendar uses the same per-login cache.
     val active=rows.filterNot{it.b("Ended")}.associate{it.show().s("Id") to it.n("Total")}
-    LaunchedEffect(owner,active,r.posterRefresh,r.refresh){
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(owner,active,r.posterRefresh,r.refresh,lifecycle){
         if(active.isEmpty() || owner<=0){dates=json();return@LaunchedEffect}
-        val force=lastRefresh!=r.posterRefresh
+        var force=lastRefresh!=r.posterRefresh
         lastRefresh=r.posterRefresh
-        suspend fun loadDates(kind:String){
-            try{
-                val result=Api.call("air-posters","LoginID" to owner,"Kind" to kind,"Refresh" to force)
+        suspend fun loadDates(kind:String):Json?{
+            return try{
+                val result=Api.call("air-posters","Text" to "schedule","LoginID" to owner,"Kind" to kind,"Refresh" to force)
                 ensureActive()
-                if(owner==r.login)dates=result
+                if(owner==r.login)dates=result.obj("Posters")
+                result
             }catch(e:CancellationException){throw e}
-            catch(_:Exception){/* Keep the last available schedule while offline. */}
+            catch(_:Exception){null}
         }
-        loadDates("cached")
-        loadDates("auto")
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
+            while(isActive && owner==r.login){
+                val cached=loadDates("cached")
+                val result=if(force || cached?.b("Complete")!=true)loadDates("auto") else cached
+                val wait=result?.n("CheckInMs")?:break
+                if(wait<=0)break
+                force=false
+                delay(wait)
+            }
+        }
     }
     val h=rows.filter{!it.b("Caught")&&it.n("Total")>0}.maxByOrNull{maxOf(it.n("LastWatch"),it.n("Added"))}
     val order=listOf("最近观看","最近更新","最近加入","剧名排序")

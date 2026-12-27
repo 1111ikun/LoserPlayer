@@ -266,7 +266,7 @@ func iqSegment(b []byte) ([]danmuLine, error) {
 			color = 0xffffff
 		}
 		if msg := shortDanmu(v.Content, 70); msg != "" {
-			lines = append(lines, danmuLine{v.Time * 1000, 1, int(color), msg})
+			lines = append(lines, danmuLine{At: v.Time * 1000, Mode: 1, Color: int(color), Text: msg})
 		}
 	}
 	return lines, nil

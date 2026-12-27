@@ -286,7 +286,11 @@ fn finish(ui: &WindowUI) {
     n.set_sources(ModelRc::default());
     reset_edges(&n);
     let old = edit(std::mem::take);
-    ui.set_dialog(old.return_dialog);
+    if old.return_dialog == "playback" {
+        ui.invoke_dismiss_child();
+    } else {
+        ui.set_dialog(old.return_dialog);
+    }
 }
 fn cancel(ui: &WindowUI) {
     let id = edit(|e| std::mem::take(&mut e.request));
@@ -372,11 +376,14 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
                 "".into()
             };
             edit(|s| {
-                s.return_dialog = dialog;
+                s.return_dialog = dialog.clone();
                 s.editing_form = in_form;
             });
             n.set_server(server);
             n.set_tab(-1);
+            if dialog == "playback" {
+                ui.set_settings_parent(true);
+            }
             ui.set_dialog("network".into());
             if in_form && n.get_server().trim().is_empty() {
                 return;
@@ -587,7 +594,7 @@ fn handle(ui: &WindowUI, action: &str, index: i32) {
             "test-nodes" => "正在通过节点连接当前服务器…",
             "edges" => "正在准备 IPv4 优选，可随时停止…",
             "probe" => "正在测试连接，不发送登录信息…",
-            "danmu-test" => "正在搜索并读取测试集弹幕…",
+            "danmu-test" => "正在匹配测试集，最多抽取 5 条弹幕…",
             "feed" | "refresh" => "正在下载并读取订阅…",
             "get" => "正在读取线路…",
             _ => "正在保存…",

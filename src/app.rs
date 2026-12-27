@@ -92,8 +92,67 @@ struct ReturnPage {
     scroll: f32,
     parents: Vec<DetailPoint>,
 }
+// Stopped is reported in the background. Keep the last settled playhead for
+// a short time so reopening detail cannot replace it with the pre-play snapshot.
+// App is recreated on account changes.
+struct RecentStop {
+    item: String,
+    ticks: i64,
+    duration: i64,
+    completed: bool,
+    when: std::time::Instant,
+}
+
+impl RecentStop {
+    fn new(detail: &Value, sample: &Sample) -> Option<Self> {
+        let item = text(detail, "Id");
+        if item.is_empty() || sample.ready_ms.is_none() || !sample.pos.is_finite() {
+            return None;
+        }
+        let duration = if sample.duration.is_finite() && sample.duration > 0. {
+            (sample.duration * 1e7).round() as i64
+        } else {
+            num(detail, "RunTimeTicks")
+        };
+        let ticks = (sample.pos * 1e7).round() as i64;
+        let completed = sample.completed || duration > 0 && ticks >= duration;
+        if ticks <= 0 && !completed {
+            return None;
+        }
+        Some(Self {
+            item,
+            ticks: if completed { 0 } else { ticks },
+            duration,
+            completed,
+            when: std::time::Instant::now(),
+        })
+    }
+    fn apply(&self, row: &mut Value) {
+        if row["Id"] != self.item || self.when.elapsed() >= std::time::Duration::from_secs(30) {
+            return;
+        }
+        if self.duration > 0 {
+            row["RunTimeTicks"] = json!(self.duration);
+        }
+        row["UserData"]["PlaybackPositionTicks"] = json!(self.ticks);
+        row["UserData"]["Played"] = json!(self.completed);
+        row["UserData"]["HideFromResume"] = json!(false);
+        row["LocalPositionTicks"] = json!(0);
+    }
+}
+fn apply_recent_progress(rows: &mut [Value]) {
+    state(|s| {
+        if let Some(stop) = &s.recent_stop {
+            for row in rows {
+                stop.apply(row);
+            }
+        }
+    });
+}
+
 #[derive(Default)]
 struct App {
+    recent_stop: Option<RecentStop>,
     library: library::Library,
     screen_data: Vec<Value>,
     snapshot: Value,
@@ -104,6 +163,9 @@ struct App {
     source_rev: usize,
     loading: bool,
     favorite_revision: usize,
+    banner_revision: usize,
+    // Ignore late series reads only for hearts changed since this request.
+    banner_edits: std::collections::HashSet<String>,
     pending_favorites: std::collections::HashMap<String, bool>,
     nav_request: Arc<AtomicUsize>,
     rails: detail::Rails,
@@ -160,7 +222,7 @@ fn card(it: &Value) -> Card {
     let mut c = Card::default();
     c.liked = it["UserData"]["IsFavorite"] == true;
     c.playable = matches!(text(it, "Type").as_str(), "Movie" | "Episode" | "Video");
-    if c.playable || it["Type"] == "Series" {
+    if c.playable || banner_series(it) {
         c.item_id = text(it, "Id").into();
     }
     let year = num(it, "ProductionYear");
@@ -293,15 +355,15 @@ fn load_continue(ui: &WindowUI) {
                 }
             };
             w.set_continue_issue(false);
-            let items: Vec<_> = v["Items"]
-                .as_array()
+            let mut v = v;
+            let mut items = take_items(&mut v);
+            apply_recent_progress(&mut items);
+            let items: Vec<_> = items
                 .into_iter()
-                .flatten()
                 .filter(|it| {
                     it["UserData"]["Played"] != true && it["UserData"]["HideFromResume"] != true
                 })
                 .take(8)
-                .cloned()
                 .collect();
             let previous = w.get_continuing().row_count();
             let y = w.get_scroll();
@@ -417,7 +479,20 @@ fn home(ui: &WindowUI, p: Page, mode: &str) {
     });
 }
 
-fn show_banners(ui: &WindowUI, rows: Vec<Value>) {
+fn banner_series(it: &Value) -> bool {
+    matches!(it["Type"].as_str(), Some("Episode" | "Season" | "Series"))
+}
+
+fn banner_target(it: &Value) -> String {
+    if matches!(it["Type"].as_str(), Some("Episode" | "Season")) {
+        text(it, "SeriesId")
+    } else {
+        text(it, "Id")
+    }
+}
+
+fn show_banners(ui: &WindowUI, mut rows: Vec<Value>) {
+    apply_recent_progress(&mut rows);
     let selected = ui.get_slide().max(0) as usize;
     let index = state(|s| {
         if selected == 0 {
@@ -429,7 +504,41 @@ fn show_banners(ui: &WindowUI, rows: Vec<Value>) {
             .unwrap_or(0)
     });
     ui.set_slide(index as i32);
-    ui.set_cards(Rc::new(VecModel::from(rows.iter().map(card).collect::<Vec<_>>())).into());
+    let (login, revision, cards) = state(|s| {
+        s.banner_revision += 1;
+        s.banner_edits = s.pending_favorites.keys().cloned().collect();
+        let cards = rows
+            .iter()
+            .map(|it| {
+                let mut row = card(it);
+                let id = banner_target(it);
+                row.banner_series = banner_series(it);
+                let known = s
+                    .pending_favorites
+                    .get(&id)
+                    .copied()
+                    .or_else(|| it["BannerFavorite"].as_bool());
+                row.banner_ready = known.is_some() || !row.banner_series;
+                row.banner_liked = known.unwrap_or(!row.banner_series && row.liked);
+                row.banner_loading = !row.banner_ready;
+                row.favorite_id = id.into();
+                row
+            })
+            .collect::<Vec<_>>();
+        (s.login, s.banner_revision, cards)
+    });
+    let mut ids = cards
+        .iter()
+        .take(5)
+        .filter(|r| r.banner_series && !r.favorite_id.is_empty())
+        .map(|r| r.favorite_id.to_string())
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids.dedup();
+    ui.set_cards(Rc::new(VecModel::from(cards)).into());
+    if !ids.is_empty() {
+        refresh_banner_hearts(ui, login, revision, ids, false);
+    }
     let visible = if state(|s| s.rails.fallback) {
         rows.clone()
     } else if ui.get_shelves().row_count() == 0 {
@@ -440,6 +549,55 @@ fn show_banners(ui: &WindowUI, rows: Vec<Value>) {
     state(|s| s.rows = rows);
     art::prepare_slides(ui);
     art::posters(ui, &visible, 0);
+}
+
+fn refresh_banner_hearts(
+    ui: &WindowUI,
+    login: i64,
+    revision: usize,
+    ids: Vec<String>,
+    retry: bool,
+) {
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let result = net::request(
+            json!({"op":"browse","kind":"banner-series","loginID":login,"id":ids.join(","),"refresh":retry}),
+        );
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if state(|s| {
+                s.login != login || s.page.kind != "latest" || s.banner_revision != revision
+            }) {
+                return;
+            }
+            let rows = take_items(&mut result.unwrap_or_default());
+            let model = ui.get_cards();
+            for i in 0..model.row_count().min(5) {
+                let Some(mut row) = model.row_data(i) else {
+                    continue;
+                };
+                let id = row.favorite_id.as_str();
+                if !row.banner_series
+                    || !ids.iter().any(|key| key == id)
+                    || state(|s| s.banner_edits.contains(id))
+                {
+                    continue;
+                }
+                row.banner_loading = false;
+                if let Some(on) = rows
+                    .iter()
+                    .find(|r| r["Id"] == id)
+                    .and_then(|r| r["UserData"]["IsFavorite"].as_bool())
+                {
+                    row.banner_ready = true;
+                    row.banner_liked = on;
+                    if row.item_id == id {
+                        row.liked = on;
+                    }
+                }
+                model.set_row_data(i, row);
+            }
+        });
+    });
 }
 
 fn page_size(p: &Page) -> i32 {
@@ -797,6 +955,9 @@ fn libraries(ui: &WindowUI) {
 }
 
 fn navigate(w: &WindowUI, kind: &str) {
+    if kind == "search" && w.get_query().trim().is_empty() {
+        return;
+    }
     if w.get_busy() {
         if !state(|s| s.loading) {
             return;
@@ -808,11 +969,10 @@ fn navigate(w: &WindowUI, kind: &str) {
         w.set_busy(false);
         w.set_status("".into());
     }
+    if kind == "search" {
+        w.set_dialog("".into());
+    }
     if w.get_drawer() && matches!(kind, "latest" | "views" | "favorites" | "resume" | "search") {
-        if kind == "search" && w.get_query().trim().is_empty() {
-            w.set_status("请输入搜索内容".into());
-            return;
-        }
         if w.get_detail_preview() {
             w.invoke_close_detail();
         }
@@ -967,8 +1127,41 @@ fn select(ui: &WindowUI, index: usize, resume: bool, autoplay: bool) {
     if !ui.get_playing() {
         state(|s| s.parents.clear());
     }
+    if autoplay && matches!(it["Type"].as_str(), Some("Movie" | "Video" | "Episode")) {
+        // A play press on a banner or the resume rail never opens the detail drawer,
+        // even while metadata is loading or a version is being selected.
+        let start = std::time::Instant::now();
+        dispatch(
+            ui,
+            json!({"op":"detail","id":it["Id"]}),
+            move |w, mut detail| {
+                let at = resume_position(&detail, &it);
+                if at > 0 {
+                    detail["UserData"]["PlaybackPositionTicks"] = json!(at);
+                    detail["UserData"]["Played"] = json!(false);
+                }
+                state(|s| s.queued_at = Some(start));
+                render_detail(w, detail, it, DetailMode::Resume);
+            },
+        );
+        return;
+    }
     open_detail(ui, it, page, autoplay);
 }
+
+fn resume_position(detail: &Value, row: &Value) -> i64 {
+    let length = num(detail, "RunTimeTicks");
+    [
+        num(detail, "LocalPositionTicks"),
+        num(row, "LocalPositionTicks"),
+        position(detail),
+        position(row),
+    ]
+    .into_iter()
+    .find(|&t| t > 0 && (length <= 0 || t < length))
+    .unwrap_or(0)
+}
+
 fn open_item(ui: &WindowUI, it: Value, page: Page) {
     open_detail(ui, it, page, false)
 }
@@ -984,7 +1177,8 @@ fn person_page(it: &Value) -> Page {
         ..Default::default()
     }
 }
-fn open_detail(ui: &WindowUI, it: Value, page: Page, autoplay: bool) {
+fn open_detail(ui: &WindowUI, mut it: Value, page: Page, autoplay: bool) {
+    apply_recent_progress(std::slice::from_mut(&mut it));
     let id = text(&it, "Id");
     let ty = text(&it, "Type");
     if ty == "Person" {
@@ -1063,7 +1257,16 @@ fn open_detail(ui: &WindowUI, it: Value, page: Page, autoplay: bool) {
     }
     detail::preview(ui, &it, autoplay);
     dispatch(ui, req, move |w, detail| {
-        render_detail(w, detail, it, autoplay, false);
+        render_detail(
+            w,
+            detail,
+            it,
+            if autoplay {
+                DetailMode::Autoplay
+            } else {
+                DetailMode::Open
+            },
+        );
     });
 }
 fn watch_state(w: &WindowUI, d: &Value) {
@@ -1073,7 +1276,17 @@ fn watch_state(w: &WindowUI, d: &Value) {
             && (position(d) > 0 || state(|s| s.continuing.iter().any(|row| row["Id"] == d["Id"]))),
     );
 }
-fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, switching: bool) {
+#[derive(PartialEq, Eq)]
+enum DetailMode {
+    Open,
+    Autoplay,
+    Resume,
+    Switching,
+}
+
+fn render_detail(w: &WindowUI, mut detail: Value, it: Value, mode: DetailMode) {
+    apply_recent_progress(std::slice::from_mut(&mut detail));
+    let switching = mode == DetailMode::Switching;
     if switching && w.get_dialog() == "synopsis" {
         w.set_dialog("".into());
     }
@@ -1160,15 +1373,21 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, autoplay: bool, swi
         w.set_metrics(strings(vec![]));
         w.set_timeline("正在切换剧集…".into());
         w.set_queued_play(false);
+    } else if mode == DetailMode::Resume {
+        w.set_queued_play(false);
+        launch(w, resume > 0);
     } else {
         w.set_drawer(true);
-        if automatic && local <= 0 && (autoplay || w.get_queued_play()) {
+        if automatic && local <= 0 && (mode == DetailMode::Autoplay || w.get_queued_play()) {
             launch(w, resume > 0);
         }
     }
 }
 
 fn show_metrics(ui: &WindowUI, s: &Sample) {
+    if let Some(scale) = s.danmu_scale {
+        settings::show_scale(ui, scale);
+    }
     state(|app| {
         let idx = |a: &[i32], v: Option<i64>| {
             a.iter()
@@ -1305,26 +1524,54 @@ fn send(what: Control) {
     });
 }
 fn store_progress(ui: &WindowUI, last: Option<&Sample>) {
-    state(|state| {
-        if let Some(s) = last.filter(|s| s.ready_ms.is_some()) {
-            let pos = if s.pos > 1. && (s.duration == 0. || s.pos < s.duration - 1.) {
-                s.pos
-            } else {
-                0.
-            };
-            state.detail["UserData"]["PlaybackPositionTicks"] = json!((pos * 1e7) as i64);
-            state.detail["UserData"]["Played"] = json!(s.duration > 1. && s.pos >= s.duration - 1.);
-            ui.set_local_resume("".into());
-            state.detail["LocalPositionTicks"] = json!(0);
-            ui.set_resume(if pos > 0. { time(pos) } else { String::new() }.into());
+    let Some(sample) = last.filter(|s| s.ready_ms.is_some()) else {
+        return;
+    };
+    // Publish the final position to the action and its backing item together.
+    // A failed launch or empty time-pos during teardown must not erase progress.
+    let (at, duration, played) = state(|s| {
+        if let Some(stop) = RecentStop::new(&s.detail, sample) {
+            stop.apply(&mut s.detail);
+            stop.apply(&mut s.episodes.source);
+            for row in s.rows.iter_mut().chain(&mut s.continuing) {
+                stop.apply(row);
+            }
+            s.recent_stop = Some(stop);
         }
+        (
+            position(&s.detail),
+            num(&s.detail, "RunTimeTicks"),
+            s.detail["UserData"]["Played"] == true,
+        )
     });
-    if last.is_some_and(|s| s.ready_ms.is_some()) {
-        episodes::refresh_progress(ui);
-        library::sync(ui, false);
-        if ui.get_tab() == "latest" {
-            load_continue(ui);
-        }
+    ui.set_local_resume("".into());
+    ui.set_resume(if at > 0 {
+        time(at as f64 / 1e7).into()
+    } else {
+        SharedString::default()
+    });
+    ui.set_watched(played);
+    ui.set_removable(at > 0);
+    ui.set_progress(if duration > 0 {
+        (at as f32 / duration as f32).clamp(0., 1.)
+    } else {
+        0.
+    });
+    if duration > 0 {
+        let elapsed = if played { duration } else { at };
+        ui.set_timeline(
+            format!(
+                "{}   /   {}",
+                time(elapsed as f64 / 1e7),
+                time(duration as f64 / 1e7)
+            )
+            .into(),
+        );
+    }
+    episodes::refresh_progress(ui);
+    library::sync(ui, false);
+    if ui.get_tab() == "latest" {
+        load_continue(ui);
     }
 }
 // Preserve the selected cut when only Item detail includes chapters.
@@ -1514,7 +1761,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
             let prev = last.take();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 store_progress(&ui, prev.as_ref());
-                render_detail(&ui, next, episode, false, true);
+                render_detail(&ui, next, episode, DetailMode::Switching);
             });
         };
         if res.is_err() {
@@ -1551,7 +1798,22 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
     });
 }
 
+fn register_ui_fonts() {
+    // Share the packaged collection with libass instead of embedding a
+    // second copy. Keep cargo run useful before a package is assembled.
+    use slint::fontique_012::{fontique::Blob, shared_collection};
+    let path = net::beside_exe("fonts").map(|dir| dir.join("wqy-zenhei.ttc"));
+    let data = path.ok().and_then(|path| std::fs::read(path).ok());
+    #[cfg(debug_assertions)]
+    let data = data
+        .or_else(|| std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/wqy-zenhei.ttc")).ok());
+    if let Some(data) = data {
+        shared_collection().register_fonts(Blob::new(Arc::new(data)), None);
+    }
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
+    register_ui_fonts();
     let ui = WindowUI::new()?;
     ui.set_ui_font(crate::ui_font().into());
     thread::spawn(|| {
@@ -1603,6 +1865,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         dispatch(&ui, json!({"op":op,"id":id}), move |ui, _| {
             let mut changed = false;
             let card = state(|s| {
+                if s.recent_stop.as_ref().is_some_and(|stop| stop.item == id) {
+                    s.recent_stop = None;
+                }
                 let update = |d: &mut Value| {
                     if d["Id"] == id {
                         if played {
@@ -1670,20 +1935,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let w = ui.as_weak();
     ui.on_pick_library(move |index| open_library(&w.unwrap(), index));
     let w = ui.as_weak();
-    ui.on_quick_play(move |i| {
-        let ui = w.unwrap();
-        if ui.get_busy() || ui.get_playing() {
-            return;
-        }
-        if let Some((it, page)) = state(|s| {
-            s.rows
-                .get(i as usize)
-                .cloned()
-                .map(|it| (it, s.page.clone()))
-        }) {
-            open_detail(&ui, it, page, true);
-        }
-    });
+    ui.on_quick_play(move |i| select(&w.unwrap(), i as usize, false, true));
     let w = ui.as_weak();
     ui.on_select_version(move |i| {
         let ui = w.unwrap();
@@ -1781,6 +2033,71 @@ thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(
 #[cfg(test)]
 mod chapter_source_tests {
     use super::*;
+
+    #[test]
+    fn stopped_playback_survives_stale_detail_for_the_same_item_only() {
+        let mut movie = json!({"Id":"a","LocalPositionTicks":100,"RunTimeTicks":20_000_000,"UserData":{"Played":true,"IsFavorite":true}});
+        let mut sample = Sample::default();
+        sample.pos = 0.375;
+        assert!(RecentStop::new(&movie, &sample).is_none());
+        sample.ready_ms = Some(80);
+        sample.duration = 40.;
+        let mut stop = RecentStop::new(&movie, &sample).unwrap();
+        stop.apply(&mut movie);
+        assert_eq!(position(&movie), 3_750_000);
+        assert_eq!(movie["RunTimeTicks"], 400_000_000);
+        assert_eq!(movie["LocalPositionTicks"], 0);
+        assert_eq!(movie["UserData"]["IsFavorite"], true);
+        let mut another = json!({"Id":"b"});
+        stop.apply(&mut another);
+        assert_eq!(position(&another), 0);
+        stop.when -= std::time::Duration::from_secs(31);
+        let mut fresh = json!({"Id":"a","UserData":{"PlaybackPositionTicks":123}});
+        stop.apply(&mut fresh);
+        assert_eq!(position(&fresh), 123);
+        sample.pos = 0.;
+        assert!(RecentStop::new(&movie, &sample).is_none());
+        sample.completed = true;
+        RecentStop::new(&movie, &sample).unwrap().apply(&mut movie);
+        assert_eq!(position(&movie), 0);
+        assert_eq!(movie["UserData"]["Played"], true);
+    }
+
+    #[test]
+    fn banner_heart_follows_the_show_across_episodes() {
+        for n in [1, 2] {
+            assert_eq!(
+                banner_target(&json!({"Id":n.to_string(),"Type":"Episode","SeriesId":"show"})),
+                "show"
+            );
+        }
+        assert_eq!(
+            banner_target(&json!({"Id":"movie","Type":"Movie"})),
+            "movie"
+        );
+        assert!(banner_target(&json!({"Id":"ep","Type":"Episode"})).is_empty());
+        for row in [
+            json!({"Id":"msgo-series-a","Type":"Series"}),
+            json!({"Id":"s1","Type":"Season","SeriesId":"msgo-series-a"}),
+            json!({"Id":"e1","Type":"Episode","SeriesId":"msgo-series-a"}),
+        ] {
+            assert!(banner_series(&row));
+            assert_eq!(banner_target(&row), "msgo-series-a");
+        }
+        assert!(!banner_series(&json!({"Id":"movie","Type":"Movie"})));
+    }
+
+    #[test]
+    fn resume_button_prefers_valid_local_then_server_then_shelf_progress() {
+        let row = json!({"UserData":{"PlaybackPositionTicks":80}});
+        let mut detail = json!({"RunTimeTicks":120,"UserData":{"PlaybackPositionTicks":90},"LocalPositionTicks":100});
+        assert_eq!(resume_position(&detail, &row), 100);
+        detail["LocalPositionTicks"] = json!(150);
+        assert_eq!(resume_position(&detail, &row), 90);
+        detail["UserData"] = Value::Null;
+        assert_eq!(resume_position(&detail, &row), 80);
+        assert_eq!(resume_position(&detail, &Value::Null), 0);
+    }
 
     #[test]
     fn preferred_version_uses_the_next_items_source_id() {

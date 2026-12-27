@@ -10,23 +10,13 @@ import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
 import java.io.File
 import kotlinx.coroutines.*
-
-@Composable internal fun Identity(subtitle:String){
-    Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Selection,Panel)),Shape)
-        .padding(19.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
-        Brand()
-        Text(subtitle,color=Gray,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-    }
-}
 
 @Composable internal fun Settings(section:String="all"){
     val playback=section=="all" || section=="settings"
@@ -136,12 +126,15 @@ import kotlinx.coroutines.*
             numbers.chunked(2).forEachIndexed{index,pair->
                 if(!cache && index in 2..4 || !playback && index !in 2..4)return@forEachIndexed
                 if(index==2){
+                    val free=capacity.n("FreeBytes")
+                    PreferenceBanner(R.drawable.pref_cache,"已缓存视频 "+bytes(used),
+                        if(capacity.length()==0 || free<0)"存储空间暂不可用" else "可用空间 "+bytes(free)+"  ·  "+cacheLabel(mode))
                     Heading("播放缓存")
                     Strip{listOf("smart","manual","memory").forEach{id->Pill(cacheLabel(id),mode==id){mode=id}}}
                     if(mode=="manual"){
                         Field("视频上限 MiB（至少 64）",fields["CacheMiB"].orEmpty(),Modifier.fillMaxWidth(),numeric=true){fields["CacheMiB"]=it}
                     }
-                    CacheSummary(mode,capacity,used,mode!="manual" || manual!=null)
+                    CacheSummary(mode,capacity,mode!="manual" || manual!=null)
                     Pill("清理缓存"){scope.launch{runCatching{
                         val res=Api.call("clear-cache")
                         used=res.n("VideoUsed")
@@ -149,12 +142,17 @@ import kotlinx.coroutines.*
                         refresh++
                         note=if(res.n("Kept")>0)"已清理，保留播放中或占用的文件" else "缓存已清理"
                     }.onFailure{note=it.explain()}}}
-                    if(mode!="memory")Hint("按大小、时间和百分比中的最大值预读，实际用量受设备和空间限制。")
-                    if(mode!="memory"){
-                        Toggle("优先从本地缓存起播",instant){instant=it}
-                        Hint("从头播放和续播都可先读缓存。校验失败会停播。如需每次先等授权，请同时关闭下一集预缓存。")
+                    Heading("预读与起播")
+                    Column(Modifier.fillMaxWidth().background(Tile,Shape).padding(5.dp)){
+                        if(mode!="memory"){
+                            Toggle("优先从本地缓存起播",instant){instant=it}
+                            Box(Modifier.padding(horizontal=10.dp)){
+                                Hint("从头播放和续播都可先读缓存。校验失败会停播。如需每次先等授权，请同时关闭下一集预缓存。")
+                            }
+                        }
+                        Toggle("计费网络仅预读 15 秒",metered){metered=it}
                     }
-                    Toggle("计费网络仅预读 15 秒",metered){metered=it}
+                    if(mode!="memory")Hint("按大小、时间和百分比中的最大值预读，实际用量受设备和空间限制。")
                 }
                 if(index==4)Heading("统计与流量")
                 if(index==5)Heading("定时与连播")
@@ -171,20 +169,18 @@ import kotlinx.coroutines.*
         Lead(if(saving)"保存中…" else "保存设置",Modifier.fillMaxWidth().padding(vertical=8.dp),wide=true){save()}
     }
 }
-@Composable private fun CacheSummary(mode:String,info:Json,used:Long,valid:Boolean){
-    val free=info.n("FreeBytes")
+@Composable private fun CacheSummary(mode:String,info:Json,valid:Boolean){
     val limit=info.n("VideoBytes")
     val reserve=info.n("ReserveBytes")
     val ram=info.n("MemoryBytes")
     Column(Modifier.fillMaxWidth().background(Panel,Shape).padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-        Text("可用空间  "+(if(free<0)"未知" else bytes(free))+"   ·   已缓存视频  "+bytes(used),color=Lime)
         when {
             !valid -> Hint("视频缓存上限为 64 到 4194304 MiB")
             info.s("Mode")!=mode -> Hint("正在计算可用空间…")
             mode=="memory" -> Hint("仅内存  ·  视频缓冲最多 "+bytes(ram)+"。不读写视频和图片磁盘缓存，已保存的文件会保留。")
             limit==0L -> Hint("当前仅用内存缓冲，新视频不写入磁盘。已有缓存仍可读取，预留空间 "+bytes(reserve)+"。")
             else -> {
-                Hint(cacheLabel(mode)+"  ·  视频实际上限 "+bytes(limit)+"   ·   图片上限 "+bytes(info.n("ImageBytes")))
+                Hint("视频实际上限 "+bytes(limit)+"   ·   图片上限 "+bytes(info.n("ImageBytes")))
                 Hint("预读最多 "+bytes(info.n("AheadBytes"))+"，为系统预留 "+bytes(reserve)+"。达到上限后循环使用空间。")
             }
         }

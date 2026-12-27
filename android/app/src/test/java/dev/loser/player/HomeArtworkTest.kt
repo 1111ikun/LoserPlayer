@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeArtworkTest {
+    @Test fun groupedShowsAndEpisodesUseTheSameHeartWithoutTrustingPlaceholderData(){
+        val group="msgo-series-1"
+        for (item in listOf(json("Type" to "Series","Id" to group),
+            json("Type" to "Episode","Id" to "e2","SeriesId" to group),
+            json("Type" to "Season","Id" to "s1","SeriesId" to group))){
+            item.put("UserData",json("IsFavorite" to false))
+            assertEquals(group,item.heartTarget())
+            assertTrue(item.bannerSeries())
+            assertNull(item.initialHeart())
+            item.put("BannerFavorite",true)
+            assertEquals(true,item.initialHeart())
+            assertFalse(item.obj("UserData").b("IsFavorite"))
+        }
+        assertEquals(false,movie("movie").initialHeart())
+        assertEquals("",json("Type" to "Episode","Id" to "ep").heartTarget())
+    }
+
     private fun movie(id:String,poster:String="",wide:String="")=json("Id" to id,"Type" to "Movie",
         "ImageTags" to json("Primary" to poster),"BackdropImageTags" to JSONArray().put(wide))
 

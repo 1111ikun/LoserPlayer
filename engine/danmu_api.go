@@ -64,10 +64,14 @@ func (c *client) dmJSON(ctx context.Context, s dmProvider, path string, body []b
 }
 
 func (c *client) dmDownload(ctx context.Context, s dmProvider, id string, ticks int64) ([]danmuLine, error) {
+	return c.dmReadComments(ctx, s, id, ticks, false)
+}
+
+func (c *client) dmReadComments(ctx context.Context, s dmProvider, id string, ticks int64, probe bool) ([]danmuLine, error) {
 	if !validDanmuID(id) {
 		return nil, errors.New("无效的弹幕分集")
 	}
-	path := "/comment/" + id + "?format=json&withRelated=true"
+	path := "/comment/" + id + "?format=json&withRelated=" + strconv.FormatBool(!probe)
 	if !s.official() && ticks > 0 {
 		path += "&duration=true"
 	}
@@ -78,6 +82,9 @@ func (c *client) dmDownload(ctx context.Context, s dmProvider, id string, ticks 
 		return nil, err
 	}
 	defer body.Close()
+	if probe {
+		return decodeDanmuStream(attempt, body, 0, 64*1024, 5)
+	}
 	return decodeDanmu(attempt, body, ticks, 32*mib)
 }
 

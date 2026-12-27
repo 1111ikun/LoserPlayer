@@ -58,6 +58,8 @@ type info struct {
 type credit struct{ Id, Name, Role, Type, PrimaryImageTag string }
 
 type item struct {
+	// The banner may point to a parent series. Never mutate episode UserData.
+	BannerFavorite                                        *bool           `json:",omitempty"`
 	Status                                                string          `json:",omitempty"`
 	ServerLabel                                           string          `json:",omitempty"`
 	SourceCount                                           int             `json:",omitempty"`
@@ -114,6 +116,9 @@ type itemPage struct {
 }
 
 func (c *client) browse(q command) (any, error) {
+	if q.Kind == "banner-series" {
+		return c.bannerSeries(q.ID)
+	}
 	if q.Kind == "season-reverse" {
 		return c.reverseSeason(q)
 	}
@@ -468,6 +473,7 @@ func (c *client) detail(id string) (any, error) {
 	c.pages.Lock()
 	it.UserData.HideFromResume = it.UserData.HideFromResume || c.pages.hidden[id]
 	c.pages.Unlock()
+	c.pages.applyFavorite(&it)
 	it.PreferredSourceId = ""
 	if it.Type == "Episode" && len(it.MediaSources) > 1 {
 		if v := c.preferredVersion(it.SeriesId); v != nil {

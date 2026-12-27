@@ -40,17 +40,24 @@ func defaults() settings {
 }
 
 type danmuStyle struct {
-	Area, Size, Opacity, Density int
-	Words                        string
+	Area, Scale, Opacity, Density int
+	Size                          int `json:",omitempty"` // legacy desktop presets
+	Monochrome, ConvertFaces      bool
+	Words                         string
 }
 
-func defaultDanmuStyle() danmuStyle { return danmuStyle{Area: 50, Size: 18, Opacity: 85, Density: 6} }
+func defaultDanmuStyle() danmuStyle {
+	return danmuStyle{Area: 50, Scale: 100, Opacity: 85, Density: 6, ConvertFaces: true}
+}
 func (v *settings) validate() error {
 	if v.DanmuStyle == (danmuStyle{}) {
 		v.DanmuStyle = defaultDanmuStyle()
 	}
 	style := v.DanmuStyle
-	if !(style.Area == 25 || style.Area == 50 || style.Area == 75) || !(style.Size == 14 || style.Size == 18 || style.Size == 22 || style.Size == 26) || !(style.Opacity == 55 || style.Opacity == 70 || style.Opacity == 85 || style.Opacity == 100) || !(style.Density == 3 || style.Density == 6 || style.Density == 10) || len([]rune(style.Words)) > 180 {
+	if style.Scale < 50 || style.Scale > 170 || style.Size != 0 {
+		return errors.New("弹幕文字大小请填写 50–170 之间的整数百分比")
+	}
+	if !(style.Area == 25 || style.Area == 50 || style.Area == 75) || !(style.Opacity == 55 || style.Opacity == 70 || style.Opacity == 85 || style.Opacity == 100) || !(style.Density == 3 || style.Density == 6 || style.Density == 10) || len([]rune(style.Words)) > 180 {
 		return errors.New("请检查弹幕样式，屏蔽词最多 180 字")
 	}
 
@@ -147,7 +154,16 @@ func readSettings() (settings, error) {
 	// A saved time/size from an older version must not inherit a new percentage.
 	v.Percent = 0
 	v.Revision = 0
-	if err != nil || json.Unmarshal(raw, &v) != nil || v.validate() != nil {
+	if err != nil || json.Unmarshal(raw, &v) != nil {
+		return defaults(), errors.New("播放设置无效，请重新保存")
+	}
+	// The previous desktop renderer drew the four presets at 20/26/32/38.
+	s := &v.DanmuStyle
+	switch s.Size {
+	case 14, 18, 22, 26:
+		s.Scale, s.Size = ((s.Size*3/2-1)*100+13)/26, 0
+	}
+	if v.validate() != nil {
 		return defaults(), errors.New("播放设置无效，请重新保存")
 	}
 	// Upgrade the old percentage-only default. A custom combination remains intact.

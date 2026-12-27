@@ -173,7 +173,8 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         fun choice(name:String)=extras?.takeIf{it.containsKey(name)}?.getInt(name)
         load(savedInstanceState?.getString("item")?:intent.getStringExtra("id").orEmpty(),
             savedInstanceState?.getString("src")?:intent.getStringExtra("src").orEmpty(),savedInstanceState?.getLong("pos")?:intent.getLongExtra("ticks",0),requestedAudio=choice("audio"),requestedSub=choice("subtitle"),
-            label=savedInstanceState?.getString("label")?:intent.getStringExtra("label").orEmpty(),ticket=if(savedInstanceState==null)intent.getLongExtra("ticket",0L) else 0L)
+            label=savedInstanceState?.getString("label")?:intent.getStringExtra("label").orEmpty(),ticket=if(savedInstanceState==null)intent.getLongExtra("ticket",0L) else 0L,
+            direct=intent.getBooleanExtra("direct",false))
         scope.launch {
             while(isActive){
                 delay(if(!ready && !closed && now()-loadTime<3000L)32L else 260L)
@@ -255,7 +256,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     }
     private var versionFallback:(()->Unit)?=null
     private fun load(id:String,src:String="",ticks:Long=0,consecutive:Boolean=false,
-                     requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L,label:String="",keepPaused:Boolean=false){
+                     requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L,label:String="",keepPaused:Boolean=false,direct:Boolean=false){
         versionFallback=null;restoringVersion=false
         stopStream(false)
         targetId=id;source=src;targetLabel=label;requestedKernel=tryMpv
@@ -297,7 +298,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     if(gen==generation){episodes=rows;next=nextIndex(rows,id)}
                 }
                 val sources=it.list("MediaSources")
-                if(handoff==null && src.isEmpty() && sources.size>1 && !consecutive && it.s("PreferredSourceId").isBlank()){
+                if(!direct && handoff==null && src.isEmpty() && sources.size>1 && !consecutive && it.s("PreferredSourceId").isBlank()){
                     choosingVersion=true
                     loading=false
                     return@launch

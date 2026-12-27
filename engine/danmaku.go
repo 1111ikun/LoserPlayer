@@ -25,6 +25,7 @@ type danmuChoice struct{ ID, Label string }
 type danmuLine struct {
 	At, Mode, Color int
 	Text            string
+	FaceText        string `json:",omitempty"`
 }
 type danmuView struct {
 	Enabled, Custom bool
@@ -104,7 +105,7 @@ func danmuEndpoint(raw string, signed bool) (string, error) {
 }
 func shortDanmu(s string, limit int) string {
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != '\u200d') {
 			return ' '
 		}
 		return r
@@ -141,6 +142,13 @@ func filterDanmu(out []danmuLine) []danmuLine {
 			rows[i] = rows[int64(i)*int64(len(rows)-1)/11999]
 		}
 		rows = slices.Clone(rows[:12000])
+	}
+	// Keep source text authoritative. An optional rendering alternative is computed once per retained cue.
+	for i := range rows {
+		line := &rows[i]
+		if text := expandDanmuFaces(line.Text); text != line.Text {
+			line.FaceText = text
+		}
 	}
 	clear(out[len(rows):])
 	return slices.Clip(rows)
@@ -288,9 +296,8 @@ func (c *client) danmaku(q command) (danmuView, error) {
 	var sources []dmProvider
 	legacy := false
 	if e == nil {
-		key := serverKey(owner.root)
-		sources = db.dmProviders(key)
-		legacy = db.Danmu[key] != ""
+		sources = db.dmProviders()
+		legacy = db.LegacyComment
 	}
 	networkMu.Unlock()
 	labels, custom := sourceLabels(sources)

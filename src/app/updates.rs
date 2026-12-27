@@ -117,7 +117,6 @@ fn handle(ui: &WindowUI, cmd: &str) {
                     ..Default::default()
                 }
             });
-            u.set_current(env!("CARGO_PKG_VERSION").into());
             u.set_label("本地直连".into());
             ui.set_dialog("update".into());
             "check"
@@ -212,6 +211,8 @@ fn handle(ui: &WindowUI, cmd: &str) {
 }
 
 pub(super) fn init(ui: &WindowUI) {
+    ui.global::<UpdateUI>()
+        .set_current(env!("CARGO_PKG_VERSION").into());
     let w = ui.as_weak();
     ui.global::<UpdateUI>()
         .on_action(move |cmd| handle(&w.unwrap(), cmd.as_str()));

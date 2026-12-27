@@ -58,6 +58,16 @@ internal class HomeArtwork(val item:Json) {
     }
 }
 
+// Grouped Latest on MG includes virtual Series rows with placeholder UserData.
+// Keep the heart separate from the playback and artwork identifiers.
+internal fun Json.bannerSeries()=s("Type") in listOf("Series","Season","Episode")
+internal fun Json.heartTarget()=if(s("Type") in listOf("Episode","Season"))s("SeriesId") else s("Id")
+internal fun Json.initialHeart():Boolean?=when{
+    !isNull("BannerFavorite")->b("BannerFavorite")
+    bannerSeries()->null
+    else->obj("UserData").b("IsFavorite")
+}
+
 internal const val SlideCount=5
 
 // Never reorder the recently added shelf, or let episodes of one series

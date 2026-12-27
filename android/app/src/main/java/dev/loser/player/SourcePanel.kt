@@ -91,12 +91,12 @@ internal fun Json.preferredSource():Json? {
     return sources.firstOrNull{id.isNotEmpty() && it.s("Id")==id}?:sources.firstOrNull()
 }
 
-internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=item.progress(),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false){
+internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=item.progress(),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false,direct:Boolean=false){
     val id=item.s("Id")
     val known=if(quick)Api.recentDetail(id) else item
     val source=src.ifEmpty{known?.preferredSource()?.s("Id").orEmpty()}
     val cmd=Intent(context,PlayerActivity::class.java).putExtra("id",id).putExtra("src",source)
-        .putExtra("ticks",ticks).putExtra("owner",Api.login).putExtra("label",item.display())
+        .putExtra("ticks",ticks).putExtra("direct",direct).putExtra("owner",Api.login).putExtra("label",item.display())
     audio?.let{cmd.putExtra("audio",it)}
     subtitle?.let{cmd.putExtra("subtitle",it)}
     val ticket=if(known!=null)Api.beginLaunch(context,known,source,ticks,audio,subtitle)?:return else 0L

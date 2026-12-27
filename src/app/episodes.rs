@@ -209,10 +209,11 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
                 return;
             };
             let total = num(&page, "TotalRecordCount").max(0) as usize;
-            let rows = page["Items"]
+            let mut rows = page["Items"]
                 .as_array_mut()
                 .map(std::mem::take)
                 .unwrap_or_default();
+            apply_recent_progress(&mut rows);
             if rows.is_empty() {
                 if offset > 0 && total > 0 && offset >= total {
                     load_page(&ui, idx, (total - 1) / PAGE * PAGE);
@@ -328,7 +329,8 @@ fn load_selected_source(ui: &WindowUI, chosen: usize) {
     let ticket = gen.load(Ordering::Relaxed);
     let weak = ui.as_weak();
     thread::spawn(move || {
-        let Ok(detail) = net::request(json!({"op":"detail","id":episode,"loginID":login})) else {
+        let Ok(mut detail) = net::request(json!({"op":"detail","id":episode,"loginID":login}))
+        else {
             return;
         };
         let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -346,6 +348,7 @@ fn load_selected_source(ui: &WindowUI, chosen: usize) {
             {
                 return;
             }
+            apply_recent_progress(std::slice::from_mut(&mut detail));
             let Some(srcs) = detail["MediaSources"].as_array().filter(|v| !v.is_empty()) else {
                 return;
             };
@@ -427,6 +430,9 @@ pub(super) fn refresh_progress(ui: &WindowUI) {
             .enumerate()
             .find(|(_, r)| r["Id"] == s.detail["Id"])?;
         row["UserData"] = s.detail["UserData"].clone();
+        if num(&s.detail, "RunTimeTicks") > 0 {
+            row["RunTimeTicks"] = s.detail["RunTimeTicks"].clone();
+        }
         Some((i, row.clone()))
     }) else {
         return;
@@ -435,6 +441,11 @@ pub(super) fn refresh_progress(ui: &WindowUI) {
     if let Some(mut existing) = cards.row_data(i) {
         let updated = card(&row);
         existing.elapsed = updated.elapsed;
+        existing.badge = if row["UserData"]["Played"] == true {
+            "✓".into()
+        } else {
+            "".into()
+        };
         existing.fraction = updated.fraction;
         existing.info = episode_info(&row).into();
         cards.set_row_data(i, existing);
@@ -443,8 +454,17 @@ pub(super) fn refresh_progress(ui: &WindowUI) {
 
 pub(super) fn after_batch(ui: &WindowUI, result: &Value) {
     let next = &result["Next"];
-    if !ui.get_is_series() || next.is_null() {
+    if next.is_null() {
         refresh_page(ui);
+        return;
+    }
+    if !ui.get_is_series() {
+        // A click on an episode card opens its own detail page. Refresh
+        // the strip as well so the new watched indicators aren't stale.
+        let mut target = next.clone();
+        state(|s| target["SeriesName"] = s.detail["SeriesName"].clone());
+        reset(ui);
+        open_item(ui, target, Page::default());
         return;
     }
     let idx = state(|s| {
@@ -535,7 +555,7 @@ pub(super) fn init(ui: &WindowUI) {
                     remember_detail(&ui);
                     let resume = position(&episode) > 0;
                     let local = num(&episode, "LocalPositionTicks");
-                    render_detail(&ui, episode, it, false, false);
+                    render_detail(&ui, episode, it, DetailMode::Open);
                     ui.set_version_idx(version);
                     set_tracks(&ui, version);
                     ui.set_audio_idx(audio);

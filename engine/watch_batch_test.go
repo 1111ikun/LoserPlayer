@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -70,7 +71,9 @@ func batchFixture(t *testing.T, counts ...int) (*client, *watchTestServer) {
 	}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	return discoveryClient(t, srv.URL), f
+	c := discoveryClient(t, srv.URL)
+	c.batch.pause = func(context.Context, *watchPlan, time.Duration) error { return nil }
+	return c, f
 }
 func batchRange(s, i, t, j int) command {
 	return command{ID: "show", Kind: "range", FromSeason: s, FromEpisode: i, ToSeason: t, ToEpisode: j}
@@ -150,7 +153,11 @@ func TestBatchWatchSeasonAndFallback(t *testing.T) {
 			}
 			v := commitWatch(t, c, batchRange(2, 1, 2, 4))
 			if mode == "forbidden" || mode == "rate-limit" {
-				if len(f.writes) != 1 || v.Completed != 0 || !strings.Contains(v.Note, "HTTP") {
+				attempts := 1
+				if mode == "rate-limit" {
+					attempts = 4
+				}
+				if len(f.writes) != attempts || v.Completed != 0 || !strings.Contains(v.Note, "HTTP") {
 					t.Fatal(v, f.writes)
 				}
 				return
@@ -239,5 +246,78 @@ func TestBatchWatchStopInFlight(t *testing.T) {
 	v = <-result
 	if err != nil || status.Job != job || v.Completed < 1 || v.Completed > 3 || v.Completed != len(f.writes) || v.Next != nil {
 		t.Fatal(v, status, err)
+	}
+}
+
+func TestThroughSeasonAndRateLimit(t *testing.T) {
+	c, f := batchFixture(t, 2, 200, 5)
+	v := commitWatch(t, c, command{Kind: "through", ID: "show", Source: "e1-200"})
+	if !slices.Equal(f.writes, []string{"s1"}) || v.Completed != 200 || f.rows[0].UserData.Played || f.rows[202].UserData.Played {
+		t.Fatal(v.Completed, f.writes)
+	}
+}
+func TestThroughPartialWithBackpressure(t *testing.T) {
+	c, f := batchFixture(t, 0, 200)
+	tr := c.http.Transport
+	attempts, pauses, limits := 0, 0, 0
+	c.http.Transport = edgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/e1-130") {
+			attempts++
+			if attempts == 1 {
+				res := calendarResponse(429, "")
+				res.Header = http.Header{"Retry-After": {"17"}}
+				return res, nil
+			}
+		}
+		return tr.RoundTrip(r)
+	})
+	c.batch.pause = func(ctx context.Context, p *watchPlan, delay time.Duration) error {
+		pauses++
+		if delay > 16*time.Second {
+			limits++
+			view, err := c.batchWatch(command{Kind: "status", Job: p.job, ID: "show"})
+			if err != nil || view.Completed != 129 || view.RetryIn < 16 {
+				t.Fatal(err, view)
+			}
+		}
+		return nil
+	}
+	v := commitWatch(t, c, command{Kind: "through", ID: "show", Source: "e1-150"})
+	if attempts != 2 || pauses != 150 || limits != 1 || v.Completed != 150 || len(f.writes) != 150 || f.rows[150].UserData.Played || v.Next == nil || v.Next.Id != "e1-151" {
+		t.Fatal(v.Completed, attempts, pauses, limits, f.writes)
+	}
+}
+func TestBatchCancelWhileLimited(t *testing.T) {
+	c, f := batchFixture(t, 0, 3)
+	waiting := make(chan struct{})
+	f.reject["e1-1"] = 429
+	c.batch.pause = func(ctx context.Context, p *watchPlan, d time.Duration) error {
+		close(waiting)
+		return waitForWatch(ctx, p, d)
+	}
+	v, err := c.batchWatch(command{Kind: "through", ID: "show", Source: "e1-2"})
+	if err != nil || v.Job == 0 {
+		t.Fatal(v, err)
+	}
+	job := v.Job
+	finished := make(chan watchResult, 1)
+	go func() { r, _ := c.batchWatch(command{ID: "show", Job: job, Save: true}); finished <- r }()
+	select {
+	case <-waiting:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no backoff")
+	}
+	c.batchWatch(command{Kind: "stop", ID: "show", Job: job})
+	select {
+	case r := <-finished:
+		if r.Completed != 0 || len(f.writes) != 1 || !strings.Contains(r.Note, "停止") {
+			t.Fatal(r)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("wait was not canceled")
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if watchRetryAfter(now.Add(40*time.Second).Format(http.TimeFormat), now) != 40*time.Second {
+		t.Fatal("HTTP date")
 	}
 }

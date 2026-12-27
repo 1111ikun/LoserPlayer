@@ -18,19 +18,19 @@ import androidx.compose.ui.unit.*
 @Composable internal fun DanmuHeader(){
     val p=commentPrefs()
     val prefs=LocalContext.current.preferences
-    val dm=remember{DanmuState(prefs,Api.login,"")}
+    val dm=rememberDanmuStyle(prefs,"")
     var style by remember{mutableStateOf(false)}
     var preview by remember{mutableStateOf(false)}
     if(style)RemoteAlertDialog(onDismissRequest={style=false},title={Heading("样式与屏蔽词")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
             DanmuChoices("显示区域",listOf(25,50,75),dm.area,"%"){dm.area=it;dm.save()}
             DanmuChoices("密度",listOf(3,6,10),dm.density,"行"){dm.density=it;dm.save()}
-            DanmuChoices("字号",listOf(14,18,22,26),dm.size){dm.size=it;dm.save()}
+            DanmuAppearance(dm)
             DanmuChoices("不透明度",listOf(55,70,85,100),dm.opacity,"%"){dm.opacity=it;dm.save()}
             Field("屏蔽词，用逗号分隔",dm.block){dm.block=it.take(180);dm.save()}
         }
     },confirmButton={Lead("完成"){style=false}},dismissButton={Pill("恢复默认"){
-        dm.area=50;dm.size=18;dm.opacity=85;dm.density=6;dm.block="";dm.save()
+        dm.area=50;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.density=6;dm.block="";dm.save()
     }})
     Column(Modifier.fillMaxWidth().clip(Shape).background(Tile)){
         BoxWithConstraints(Modifier.fillMaxWidth().height(156.dp)){
@@ -40,11 +40,11 @@ import androidx.compose.ui.unit.*
             val phase=if(preview)rememberInfiniteTransition(label="弹幕").animateFloat(0f,1f,infiniteRepeatable(tween(6500,easing=LinearEasing)),label="滚动").value else 0f
             val words=dm.block.split('，',',',' ').filter{it.isNotBlank()}
             listOf("这个镜头绝了","星辰大海，出发！","这里的配乐太好听了").forEachIndexed{i,t->
-                if(words.none{t.contains(it,true)}){
+                if(words.none{t.contains(it,true)} && (i==0 || dm.size<=(if(wide)30f else 20f) || (i==1 && dm.size<=(if(wide)44f else 30f)))){
                     val start=(if(wide)listOf(.49f,.72f,.45f) else listOf(.04f,.19f,.06f))[i]
                     val x=if(preview)((start+.55f-phase*1.55f+1.55f)%1.55f-.55f)else start
-                    Text(t,Modifier.offset(maxWidth*x,(12+i*(if(wide)31 else 25)).dp),maxLines=1,
-                        fontSize=(dm.size*.78f).sp,fontWeight=FontWeight.Bold,color=(if(i==1)Neon else Color.White).copy(dm.opacity/100f),
+                    Text(t,Modifier.offset(maxWidth*x,(8+i*(dm.size*1.3f).toInt()).dp),maxLines=1,
+                        fontSize=dm.size.sp,fontWeight=FontWeight.Bold,color=(if(i==1 && dm.colors)Neon else Color.White).copy(dm.opacity/100f),
                         style=androidx.compose.ui.text.TextStyle(shadow=Shadow(Color.Black,blurRadius=6f)))
                 }
             }
@@ -71,7 +71,7 @@ import androidx.compose.ui.unit.*
         HorizontalDivider(Modifier.padding(horizontal=15.dp),color=Gray.copy(.12f))
         Row(Modifier.fillMaxWidth().action(color=Color.Transparent){style=true}.padding(16.dp,17.dp),verticalAlignment=Alignment.CenterVertically){
             Text("样式与屏蔽词",Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
-            Text("${dm.area}% 屏幕 · ${dm.size} 号   ›",color=Gray,fontSize=13.sp)
+            Text("${dm.area}% 屏幕 · ${dm.scale}%   ›",color=Gray,fontSize=13.sp)
         }
     }
     Notice(p.error)
@@ -102,7 +102,6 @@ import androidx.compose.ui.unit.*
     var edit by remember{mutableStateOf(false)}
     var help by remember{mutableStateOf(false)}
     var confirm by remember{mutableStateOf(false)}
-    val server=settingServer()
     LaunchedEffect(enabled){edit=false;confirm=false}
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(15.dp)){
         Box(Modifier.fillMaxWidth().height(156.dp).clip(Shape)){
@@ -117,7 +116,7 @@ import androidx.compose.ui.unit.*
         Row(verticalAlignment=Alignment.CenterVertically){
             Heading("当前来源")
             Spacer(Modifier.width(15.dp))
-            Text(server,color=Gray,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text("本机所有服务器共用",color=Gray,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
         Column(Modifier.fillMaxWidth().background(Tile,Shape).padding(15.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
             listOf("首页横图" to "影片或整部剧的横图。","追剧预告" to "有排期时显示下次播出日期。").forEachIndexed{i,pair->
@@ -138,7 +137,7 @@ import androidx.compose.ui.unit.*
                 Text(if(enabled)"已连接" else "可选",color=if(enabled)Lime else Gray,fontSize=12.sp)
             }
             Text("用 TMDB 补充横图与排期",fontSize=18.sp,fontWeight=FontWeight.Bold)
-            Hint("按服务器加密保存在本机。横图不可用时自动回退到媒体服务器。不配置也能看追剧日历。")
+            Hint("凭据在本机加密保存，所有服务器共用。横图不可用时自动回退到媒体服务器。不配置也能看追剧日历。")
             if(edit)Field("API Read Access Token 或 API Key",keyText,secret=true,change=change)
             Strip{
                 Lead(if(edit)"保存并启用" else if(enabled)"更换凭据" else "连接 TMDB"){if(edit)request("tmdb")else edit=true}

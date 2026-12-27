@@ -78,7 +78,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
         failed=false
         note=when(kind){
             "get"->"正在读取设置…"
-            "danmu-test"->"正在搜索并读取测试集弹幕…"
+            "danmu-test"->"正在匹配测试集，最多抽取 5 条弹幕…"
             "apply"->"正在保存…"
             "test-nodes"->"正在通过节点连接服务器…"
             "edges"->"正在测试 IPv4 下载速度…"
@@ -208,7 +208,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                 Text(selectedName+"  "+rules.s(mode+"IP"),color=Lime,maxLines=1,fontSize=15.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.widthIn(max=if(tv)470.dp else 195.dp),overflow=TextOverflow.Ellipsis)
             }
             if(section<3 || note.isNotBlank())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text(note.ifBlank{if(section==4)"当前服务器 · 设置自动保存到本机" else "选择后自动保存，仅影响本播放器"},Modifier.weight(1f),
+                Text(note.ifBlank{if(section==4 || section==3)"本机所有服务器共用" else "选择后自动保存，仅影响本播放器"},Modifier.weight(1f),
                     color=if(failed)Warning else Gray,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 if(canStop)Pill("停止"){cancel(key)}
             }
@@ -253,13 +253,12 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                 val enabled=providers.count{it.b("Enabled")}
                 item{DanmuHeader()}
                 item{
-                    val serverName=settingServer()
                     Column(Modifier.padding(top=10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                             Heading("弹幕源")
                             Lead("＋ 添加来源"){if(busy.isEmpty()){editProvider();editing="";note=""}}
                         }
-                        Hint("仅对「$serverName」生效。先读本服，缺少弹幕时同时查询 $enabled 个已启用来源，优先显示首选结果。")
+                        Hint("本机所有服务器共用。先读本服，缺少弹幕时同时查询 $enabled 个已启用来源，优先显示首选结果。")
                     }
                 }
                 item{
@@ -270,7 +269,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                             SourceRow(row,{request("danmu-toggle",id)},{menu=id;remove=""})
                             if(menu==id)RemoteAlertDialog(onDismissRequest={menu=""},title={Heading(row.s("Name"))},text={
                                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                                    Hint(if(row.b("Custom"))"测试会搜索《三国演义》，匹配到 1994 版第 1 集后会尝试下载弹幕。" else "内置来源在本机按片名和季集号查找。")
+                                    Hint(if(row.b("Custom"))"测试只抽取 1994 版《三国演义》第 1 集的前 5 条有效弹幕。" else "内置来源在本机按片名和季集号查找。")
                                     if(!row.b("Preferred"))Pill("设为首选"){request("danmu-first",id)}
                                     Pill(if(row.b("Enabled"))"停用" else "启用"){request("danmu-toggle",id)}
                                     if(row.b("Custom")){

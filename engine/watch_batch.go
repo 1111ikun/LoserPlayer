@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,9 @@ type watchBatch struct {
 	sync.Mutex
 	plan   *watchPlan
 	active atomic.Pointer[watchPlan]
+	// The next permitted write survives a canceled job on the same login.
+	nextWrite time.Time
+	pause     func(context.Context, *watchPlan, time.Duration) error
 }
 type watchPlan struct {
 	series              string
@@ -29,12 +34,15 @@ type watchPlan struct {
 	selected            []seriesEpisode
 	groups              []watchGroup
 	done                atomic.Int64
-	stop                atomic.Bool
+	stop                chan struct{}
+	stopOnce            sync.Once
+	resumeAt            atomic.Int64
+	interval            time.Duration
 }
 
 // Keep only the confirmed bounds, never the rest of the request.
 type commandRange struct {
-	kind                                         string
+	kind, target                                 string
 	fromSeason, fromEpisode, toSeason, toEpisode int
 }
 type watchGroup struct {
@@ -45,6 +53,7 @@ type watchResult struct {
 	Job                       int64
 	Label, Note               string
 	Total, Pending, Completed int
+	RetryIn                   int      `json:",omitempty"`
 	IDs                       []string `json:",omitempty"`
 	Next                      *item    `json:",omitempty"`
 	NextIndex, NextCount      int      `json:",omitempty"`
@@ -55,9 +64,10 @@ func (c *client) batchWatch(q command) (watchResult, error) {
 	if q.Kind == "status" || q.Kind == "stop" {
 		if p := b.active.Load(); p != nil && p.job == q.Job && p.series == q.ID {
 			if q.Kind == "stop" {
-				p.stop.Store(true)
+				p.stopOnce.Do(func() { close(p.stop) })
 			}
-			return watchResult{Job: p.job, Completed: int(p.done.Load())}, nil
+			wait := max(0, p.resumeAt.Load()-time.Now().UnixMilli())
+			return watchResult{Job: p.job, Completed: int(p.done.Load()), RetryIn: int((wait + 999) / 1000)}, nil
 		}
 		return watchResult{}, nil
 	}
@@ -98,6 +108,13 @@ func (c *client) batchWatch(q command) (watchResult, error) {
 		return v, nil
 	}
 	v.Note = fmt.Sprintf("选中 %d 集，其中 %d 集已看。将标记剩余 %d 集并清除其续播进度。", v.Total, v.Total-v.Pending, v.Pending)
+	if v.Pending > 1 {
+		if slices.ContainsFunc(p.groups, func(g watchGroup) bool { return g.id == "" && len(g.ids) > 1 }) {
+			v.Note += "部分集数会逐集提交，可随时停止。"
+		} else {
+			v.Note += "优先整季或整剧提交，完成后核对分集。"
+		}
+	}
 	p.created = time.Now()
 	p.job = seq.Add(1)
 	v.Job = p.job
@@ -106,7 +123,24 @@ func (c *client) batchWatch(q command) (watchResult, error) {
 }
 
 func planWatch(q command, all []seriesEpisode) (*watchPlan, error) {
-	p := &watchPlan{series: q.ID, scope: commandRange{q.Kind, q.FromSeason, q.FromEpisode, q.ToSeason, q.ToEpisode}}
+	p := &watchPlan{series: q.ID, stop: make(chan struct{}), interval: 550 * time.Millisecond,
+		scope: commandRange{q.Kind, q.Source, q.FromSeason, q.FromEpisode, q.ToSeason, q.ToEpisode}}
+	through := q.Kind == "through"
+	if through {
+		index := slices.IndexFunc(all, func(e seriesEpisode) bool { return e.ID == q.Source })
+		if index < 0 || all[index].Number <= 0 || all[index].Season <= 0 {
+			return nil, errors.New("请选择已入库的正片集数")
+		}
+		endpoint := all[index]
+		q.Kind = "range"
+		q.FromSeason, q.ToSeason = endpoint.Season, endpoint.Season
+		q.FromEpisode, q.ToEpisode = endpoint.Number, endpoint.End
+		for _, e := range all {
+			if e.Season == endpoint.Season && e.Number > 0 {
+				q.FromEpisode = min(e.Number, q.FromEpisode)
+			}
+		}
+	}
 	whole := q.Kind == "series"
 	if whole {
 		p.label = "整部剧（含已入库特别篇）"
@@ -162,6 +196,17 @@ func planWatch(q command, all []seriesEpisode) (*watchPlan, error) {
 		if !shareID(e.ID) || e.ID == q.ID {
 			return nil, errors.New("服务器返回了无效的分集编号")
 		}
+		// As in the follow list, alternate encodes count as one episode.
+		if through && len(p.selected) > 0 {
+			last := &p.selected[len(p.selected)-1]
+			if last.Season == s && last.Number == e.Number && last.End == e.End {
+				split[s] = true
+				if !last.Played && (e.Played || e.ID == q.Source || last.ID != q.Source && e.Position > last.Position) {
+					*last = e
+				}
+				continue
+			}
+		}
 		p.selected = append(p.selected, e)
 	}
 	if p.next != nil {
@@ -194,12 +239,8 @@ func planWatch(q command, all []seriesEpisode) (*watchPlan, error) {
 	return p, nil
 }
 
-func (c *client) postWatched(ctx context.Context, id string) error {
-	return c.request(ctx, c.path()+"/PlayedItems/"+url.PathEscape(id), nil, nil, "POST")
-}
-
 func (c *client) applyWatch(p *watchPlan) watchResult {
-	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Minute)
+	ctx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 	v := watchResult{Label: p.label, Total: len(p.selected)}
 	// A newly added episode outside the confirmed range must not be swept
@@ -211,7 +252,7 @@ func (c *client) applyWatch(p *watchPlan) watchResult {
 			return v
 		}
 		a := p.scope
-		latest, err := planWatch(command{ID: p.series, Kind: a.kind, FromSeason: a.fromSeason, ToSeason: a.toSeason, FromEpisode: a.fromEpisode, ToEpisode: a.toEpisode}, all)
+		latest, err := planWatch(command{ID: p.series, Kind: a.kind, Source: a.target, FromSeason: a.fromSeason, ToSeason: a.toSeason, FromEpisode: a.fromEpisode, ToEpisode: a.toEpisode}, all)
 		if err != nil || !slices.EqualFunc(p.selected, latest.selected, func(x, y seriesEpisode) bool {
 			return x.ID == y.ID && x.Played == y.Played && x.Season == y.Season && x.Number == y.Number && x.End == y.End && x.SeasonID == y.SeasonID
 		}) {
@@ -225,12 +266,12 @@ func (c *client) applyWatch(p *watchPlan) watchResult {
 	var failure error
 	var verify []string
 	for _, g := range p.groups {
-		if p.stop.Load() {
+		if p.stopped() {
 			failure = errors.New("已停止")
 			break
 		}
 		if g.id != "" {
-			err := c.postWatched(ctx, g.id)
+			err := c.postWatched(ctx, p, g.id, true)
 			switch err {
 			case nil:
 				verify = append(verify, g.ids...)
@@ -304,44 +345,123 @@ func (c *client) verifyWatched(ctx context.Context, p *watchPlan, ids []string, 
 	return missing, err
 }
 
-// Limit concurrent writes even on a long season. Stop assigning work on the
-// first failure, but account for every successful request already in flight.
-func (c *client) postEpisodes(ctx context.Context, p *watchPlan, ids []string, done map[string]bool) error {
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var failure error
-	for range min(3, len(ids)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				mu.Lock()
-				if failure != nil || len(ids) == 0 {
-					mu.Unlock()
-					return
-				}
-				if p.stop.Load() {
-					failure = errors.New("已停止")
-					mu.Unlock()
-					return
-				}
-				id := ids[0]
-				ids = ids[1:]
-				mu.Unlock()
-				err := c.postWatched(ctx, id)
-				mu.Lock()
-				if err == nil {
-					done[id] = true
-					p.done.Add(1)
-				} else if failure == nil {
-					failure = err
-				}
-				mu.Unlock()
-			}
-		}()
+func (p *watchPlan) stopped() bool {
+	select {
+	case <-p.stop:
+		return true
+	default:
+		return false
 	}
-	wg.Wait()
-	return failure
+}
+
+func waitForWatch(ctx context.Context, p *watchPlan, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.stop:
+		return errors.New("已停止")
+	case <-timer.C:
+		return nil
+	}
+}
+
+// Honor both HTTP-date and delta-seconds. Never retry an ambiguous network
+// failure: the server may already have changed the episode's play count.
+func watchRetryAfter(header string, now time.Time) time.Duration {
+	if n, err := strconv.ParseUint(header, 10, 32); err == nil {
+		return time.Duration(n) * time.Second
+	}
+	if until, err := http.ParseTime(header); err == nil {
+		return max(0, until.Sub(now))
+	}
+	return 0
+}
+
+func (c *client) sendWatched(ctx context.Context, id string, parent bool) (time.Duration, error) {
+	timeout := 15 * time.Second
+	if parent {
+		timeout = 60 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.root.String()+"/emby"+c.path()+"/PlayedItems/"+url.PathEscape(id), nil)
+	if err != nil {
+		return 0, errors.New("标记地址无效")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c.authorize(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, errors.New("未收到服务器确认，请检查网络并重新核对已看状态")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return 0, errUnauthorized
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return watchRetryAfter(resp.Header.Get("Retry-After"), time.Now()), apiStatus(resp.StatusCode)
+	}
+	if _, err := readLimited(resp.Body, 1*mib); err != nil {
+		return 0, errors.New("标记响应不完整，请重新核对")
+	}
+	return 0, nil
+}
+
+// Writes are serialized across a batch. Keep responsiveness while honoring
+// server backpressure, including during cancellation and a subsequent retry.
+func (c *client) postWatched(ctx context.Context, p *watchPlan, id string, parent bool) error {
+	pause := c.batch.pause
+	if pause == nil {
+		pause = waitForWatch
+	}
+	for attempt := 0; ; attempt++ {
+		if delay := time.Until(c.batch.nextWrite); delay > 0 {
+			if delay > 2*time.Minute {
+				return errors.New("服务器要求稍后再试，请稍后重新预览")
+			}
+			if delay >= time.Second {
+				p.resumeAt.Store(c.batch.nextWrite.UnixMilli())
+			}
+			err := pause(ctx, p, delay)
+			p.resumeAt.Store(0)
+			if err != nil {
+				return err
+			}
+		}
+		if p.stopped() {
+			return errors.New("已停止")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		started := time.Now()
+		wait, err := c.sendWatched(ctx, id, parent)
+		c.batch.nextWrite = started.Add(p.interval)
+		if err != apiStatus(429) && !(err == apiStatus(503) && wait > 0) {
+			return err
+		}
+		if wait <= 0 {
+			wait = 10 * time.Second << attempt
+		}
+		p.interval = max(p.interval, time.Second)
+		c.batch.nextWrite = time.Now().Add(max(wait, p.interval))
+		if attempt >= 3 || wait > 2*time.Minute {
+			return fmt.Errorf("%w，请在 %d 秒后重试", err, int(wait.Seconds())+1)
+		}
+	}
+}
+
+func (c *client) postEpisodes(ctx context.Context, p *watchPlan, ids []string, done map[string]bool) error {
+	for _, id := range ids {
+		if err := c.postWatched(ctx, p, id, false); err != nil {
+			return err
+		}
+		done[id] = true
+		p.done.Add(1)
+	}
+	return nil
 }
 
 func (c *client) recordWatched(series string, ids []string) {

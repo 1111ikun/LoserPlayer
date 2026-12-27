@@ -40,8 +40,8 @@ export component HistoryPage inherits Rectangle {
             for days[i] in [7,30]:Action{x:4px+92px*i;width:91px;height:33px;label:"近 "+days+" 天";active:days==HistoryUI.days;enabled:!HistoryUI.busy;
                 tapped=>{root.selected=-1;HistoryUI.days=days;HistoryUI.load(0);}}
         }
-        Round{x:parent.width - 80px;y:5px;icon:@image-url("restart.svg");hint:"刷新";enabled:!HistoryUI.busy;hit=>{root.selected=-1;HistoryUI.load(HistoryUI.offset);}}
-        Round{x:parent.width - 37px;y:5px;icon:@image-url("close.svg");hint:"关闭统计";hit=>{root.back();}}
+        Round{z:1;x:parent.width - 80px;y:5px;icon:@image-url("restart.svg");hint:"刷新";enabled:!HistoryUI.busy;hit=>{root.selected=-1;HistoryUI.load(HistoryUI.offset);}}
+        Round{z:1;x:parent.width - 37px;y:5px;icon:@image-url("close.svg");hint:"关闭统计";hit=>{root.back();}}
         stats:=Rectangle{y:67px;height:min(210px,max(151px,pane.height*0.26));border-radius:18px;
             background:@linear-gradient(115deg,#1e2424,#191b20 53%,#1b1d22);border-width:1px;border-color:#ffffff0b;
             property<length> pad:parent.width<1010px?20px:34px;

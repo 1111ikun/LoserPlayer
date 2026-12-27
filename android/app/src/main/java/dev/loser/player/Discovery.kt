@@ -72,13 +72,25 @@ internal fun filterLabels(raw:String):List<String>{
             Pill("恢复默认"){scope.launch{Api.call("display","Kind" to "set-home","Text" to "{}");r.refresh++;r.back()}}
         }
         LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp)){
-            item{Toggle("首页轮播",banner){banner=it}}
-            item{Toggle("继续观看",resume){resume=it}}
-            item{Toggle("记录最近搜索，关闭时清除",recent){recent=it}}
-            item{Hint("媒体库分区 · 隐藏仅影响首页")}
+            item{PreferenceBanner(R.drawable.pref_home,"首页内容","已显示 "+rows.count{it.s("Id") !in hidden}+" 个分区。隐藏分区后，仍可在媒体库中浏览。")}
+            item{
+                Column(Modifier.fillMaxWidth().background(Tile,Shape).padding(5.dp)){
+                    Toggle("首页轮播",banner){banner=it}
+                    Toggle("继续观看",resume){resume=it}
+                }
+            }
+            item{
+                Column(Modifier.fillMaxWidth().background(Tile,Shape).padding(5.dp)){
+                    Toggle("记录最近搜索",recent){recent=it}
+                    Box(Modifier.padding(start=10.dp,end=10.dp,bottom=10.dp)){
+                        Hint(if(!recent)"保存后将清空搜索记录。" else "已登录多个服务器时，在搜索页点「当前服」可切换到「全部来源」。")
+                    }
+                }
+            }
+            item{Heading("媒体库分区")}
             itemsIndexed(rows,key={_,it->it.s("Id")}){i,row->
                 val id=row.s("Id")
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                Row(Modifier.fillMaxWidth().background(Tile,Shape).padding(start=12.dp,end=6.dp,top=6.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     Text(row.s("Name"),Modifier.weight(1f),maxLines=2)
                     Pill(if(id in hidden)"已隐藏" else "显示",id !in hidden){if(!hidden.remove(id))hidden.add(id)}
                     if(i>0)Pill("上移"){rows.add(i-1,rows.removeAt(i))}

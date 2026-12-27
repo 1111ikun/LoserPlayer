@@ -99,14 +99,37 @@ func TestDanmuServicesHandleInaccessibleAndEmpty(t *testing.T) {
 	db := &networkDB{}
 	for n := 1; n <= maxCustomSources+1; n++ {
 		name := fmt.Sprintf("测试%d", n)
-		_, err := db.updateDanmu("key", command{Kind: "danmu-add", Text: name, Password: root + fmt.Sprint(n)})
+		_, err := db.updateDanmu(command{Kind: "danmu-add", Text: name, Password: root + fmt.Sprint(n)})
 		if (err == nil) != (n <= maxCustomSources) {
 			t.Fatal(n, err)
 		}
 	}
-	labels, _ := sourceLabels(db.dmProviders("key"))
+	labels, _ := sourceLabels(db.dmProviders())
 	raw, _ := json.Marshal(labels)
 	if strings.Contains(string(raw), root) {
 		t.Fatal("source path exported")
+	}
+}
+
+func TestDanmuProbeStopsAfterSample(t *testing.T) {
+	isolate(t)
+	c := discoveryClient(t, "https://library.invalid")
+	s := customSource("https://example.invalid/api/v2", "测试")
+	content := `{"comments":[` + strings.Repeat(`{"p":"1,1,1,user","m":"测试"},`, 12000) + `{"p":"2,1,1,user","m":"测试2"}]}`
+	body := strings.NewReader(content)
+	calls := 0
+	c.http.Transport = edgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if strings.HasSuffix(r.URL.Path, "/search/episodes") {
+			return calendarResponse(200, `{"animes":[{"animeTitle":"三国演义(1994)","episodes":[{"episodeId":88,"episodeTitle":"第1集"}]}]}`), nil
+		}
+		if r.URL.Path != "/api/v2/comment/88" || r.URL.Query().Get("withRelated") != "false" {
+			t.Error(r.URL.Path, r.URL.Query())
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(body)}, nil
+	})
+	x, err := (&networkDB{}).probeDanmu(t.Context(), c.root, c, s)
+	if err != nil || calls != 2 || len(content)-body.Len() > 8192 || !strings.Contains(x.(map[string]any)["Notice"].(string), "抽样") {
+		t.Fatal(x, err, calls, len(content)-body.Len())
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,21 +17,24 @@ import (
 )
 
 // Air dates are independent of availability and notification receipts. Keep
-// provider data in the current login only, never in the shared following file.
+// schedule data in a separate account cache, never in the shared following file.
 type airEpisode struct {
 	season, number      int
 	date, clock, source string
 }
 type airEntry struct {
+	season, number                                            int
 	ShowID, Title, Day, Date, Time, Episode, Status, Provider string
 	Available                                                 bool
 }
 type airView struct {
-	Items    []airEntry
-	Week     []airDay
-	Posters  map[string]airBadge
-	Notice   string
-	External bool
+	Complete  bool
+	CheckInMs int64
+	Items     []airEntry
+	Week      []airDay
+	Posters   map[string]airBadge
+	Notice    string
+	External  bool
 }
 type airBadge struct {
 	Label, Episode string
@@ -107,6 +111,8 @@ type airRecord struct {
 }
 type airCache struct {
 	sync.Mutex
+	forecasts  map[string]forecast
+	dirty      bool
 	records    map[string]airRecord
 	generation uint64
 	loading    chan struct{}
@@ -114,9 +120,15 @@ type airCache struct {
 	serverAt   time.Time
 }
 
-func (a *airCache) clear() {
+func (c *client) clearCalendar() {
+	a := &c.calendar
 	a.Lock()
+	a.forecasts = map[string]forecast{}
+	a.dirty = false
+	_ = os.Remove(forecastPath(c))
 	a.records = nil
+	a.server = nil
+	a.serverAt = time.Time{}
 	a.generation++
 	a.Unlock()
 }
@@ -126,7 +138,7 @@ func (e airEpisode) valid() bool {
 	return e.season > 0 && e.number > 0 && err == nil
 }
 func (e airEpisode) entry(t *followed, now time.Time) airEntry {
-	row := airEntry{ShowID: t.Show.Id, Title: t.Show.Name, Date: e.date, Time: e.clock, Provider: e.source, Episode: fmt.Sprintf("S%02dE%02d", e.season, e.number)}
+	row := airEntry{season: e.season, number: e.number, ShowID: t.Show.Id, Title: t.Show.Name, Date: e.date, Time: e.clock, Provider: e.source, Episode: fmt.Sprintf("S%02dE%02d", e.season, e.number)}
 	day, _ := time.ParseInLocation(time.DateOnly, e.date, now.Location())
 	row.Day = day.Format("01/02") + " 周" + string([]rune("日一二三四五六")[day.Weekday()])
 	today := now.Format(time.DateOnly)
@@ -300,7 +312,11 @@ func (c *client) airCalendar(q command) (airView, error) {
 	if err != nil {
 		return v, err
 	}
+	cached, generation := c.cachedForecasts(f.Shows, now)
+	changes := map[string]forecast{}
+	defer c.saveForecasts(changes, generation)
 	if len(f.Shows) == 0 {
+		v.Complete = true
 		v.makeWeek(now)
 		v.Notice = "先在剧集详情页加入追剧"
 		return v, nil
@@ -313,16 +329,31 @@ func (c *client) airCalendar(q command) (airView, error) {
 		f.Shows = map[string]*followed{q.ID: show}
 	}
 	var pending []string
+	automatic := q.Kind == "cached" || q.Kind == "auto"
+	missing, failed, ongoing := 0, 0, 0
 	for id, t := range f.Shows {
-		if !strings.EqualFold(t.Show.Status, "Ended") {
-			pending = append(pending, id)
+		if strings.EqualFold(t.Show.Status, "Ended") {
+			continue
 		}
+		ongoing++
+		if r, ok := cached[id]; automatic && ok && (!q.Refresh || q.Kind == "cached") {
+			r.appendTo(&v, t, now)
+			if r.Empty != "" {
+				missing++
+			}
+			continue
+		}
+		pending = append(pending, id)
+	}
+	if automatic && len(pending) == 0 {
+		v.scheduleCheck(f.Shows, cached, now)
+		v.finishCalendar(now, ongoing, missing, 0, false, false)
+		return v, nil
 	}
 	slices.Sort(pending)
 	a.Lock()
 	reuseServer := q.Kind == "cached" || len(pending) == 0 ||
 		(q.Kind == "auto" && !q.Refresh && now.Sub(a.serverAt) < visitInterval)
-	generation := a.generation
 	a.Unlock()
 	ctx, stop := context.WithTimeout(c.ctx, 12*time.Second)
 	defer stop()
@@ -338,7 +369,7 @@ func (c *client) airCalendar(q command) (airView, error) {
 	var token string
 	networkMu.Lock()
 	if db, e := loadNetwork(); e == nil {
-		token = db.TMDB[serverKey(c.root)]
+		token = db.TMDBToken
 	}
 	networkMu.Unlock()
 	serverRows := map[string][]airEpisode{}
@@ -384,18 +415,20 @@ func (c *client) airCalendar(q command) (airView, error) {
 		a.Unlock()
 	} else if !reuseServer {
 		a.Lock()
-		a.server = maps.Clone(serverRows)
-		a.serverAt = now
+		if generation == a.generation {
+			a.server = maps.Clone(serverRows)
+			a.serverAt = now
+		}
 		a.Unlock()
 	}
 	// Work serially within a bounded visit. Subsequent visits reuse successful
 	// lookups so large lists can continue without hammering external providers.
-	failed, missing := 0, 0
 	var nextMaze time.Time
 	for _, id := range pending {
 		if c.ctx.Err() != nil {
 			return v, c.ctx.Err()
 		}
+		start := len(v.Items)
 		t := f.Shows[id]
 		ids := t.Show.ProviderIds
 		useTMDB := token != "" && ids["Tmdb"] != ""
@@ -429,7 +462,7 @@ func (c *client) airCalendar(q command) (airView, error) {
 		// An entry on a weekly feed can be just the previous episode. Still
 		// check the episode guides for a later date, including a new season.
 		needGuide := platform == nil || !hasBroadcast(platform.Episodes, t, now)
-		if online && canQuery && needGuide && (!ok || now.Sub(record.at) > 4*time.Hour || q.Refresh && now.Sub(record.at) > time.Minute) {
+		if online && canQuery && needGuide && (!ok || now.Sub(record.at) > 4*time.Hour || (q.Refresh || auto && !hasBroadcast(record.rows, t, now)) && now.Sub(record.at) > time.Minute) {
 			sub, cancel := context.WithTimeout(ctx, 5*time.Second)
 			var rows []airEpisode
 			e := sub.Err()
@@ -519,7 +552,26 @@ func (c *client) airCalendar(q command) (airView, error) {
 			}
 			v.Items = append(v.Items, airEntry{Title: t.Show.Name, ShowID: id, Day: "暂无排期", Status: status})
 		}
+		if auto {
+			r := newForecast(t, v.Items[start:], now, lookupFailed || serverErr != nil || len(week) == 0)
+			if old, ok := cached[id]; ok && r.Empty != "" && (serverErr != nil || lookupFailed || len(week) == 0) && len(old.Dates) > 0 {
+				v.Items = v.Items[:start]
+				old.appendTo(&v, t, now)
+				missing--
+			} else if ctx.Err() == nil || len(r.Dates) > 0 || lookupFailed {
+				changes[id] = r
+			}
+		}
 	}
+	if auto {
+		maps.Copy(cached, changes)
+		v.scheduleCheck(f.Shows, cached, now)
+	}
+	v.finishCalendar(now, ongoing, missing, failed, auto && len(week) == 0, serverErr != nil && !online)
+	return v, nil
+}
+
+func (v *airView) finishCalendar(now time.Time, ongoing, missing, failed int, noFeed, serverFailed bool) {
 	slices.SortFunc(v.Items, func(a, b airEntry) int {
 		rank := func(x airEntry) int {
 			if x.Date == "" {
@@ -544,18 +596,17 @@ func (c *client) airCalendar(q command) (airView, error) {
 	v.makeWeek(now)
 	v.makePosters(now)
 	switch {
-	case len(pending) == 0:
+	case ongoing == 0:
 		v.Notice = "已完结的剧集无需预告"
 	case failed > 0:
 		v.Notice = fmt.Sprintf("%d 部暂时无法更新，已保留可用排期，请稍后重试", failed)
-	case auto && len(week) == 0 && !v.External && missing > 0:
+	case noFeed && !v.External && missing > 0:
 		v.Notice = "公开时间表暂时无法访问，稍后可再刷新"
-	case serverErr != nil && !v.External && !online:
+	case serverFailed && !v.External:
 		v.Notice = "媒体库暂时没有返回排期"
 	case missing > 0:
 		v.Notice = fmt.Sprintf("%d 部暂无排期，新集提醒以入库为准", missing)
 	default:
 		v.Notice = "新集提醒以实际入库为准。"
 	}
-	return v, nil
 }

@@ -516,13 +516,19 @@ class MainActivity:ComponentActivity(){
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=if(tv)10.dp else 22.dp),
                 verticalArrangement=Arrangement.spacedBy(14.dp)){
-                if(!split){Brand();Spacer(Modifier.height(6.dp))}
+                if(r.login>0){
+                    val active=rows.firstOrNull{it.s("ID")==Api.profile}
+                    val host=android.net.Uri.parse(Api.server).host.orEmpty()
+                    val account=active?.s("User").orEmpty()
+                    PreferenceBanner(R.drawable.pref_user,account.ifBlank{"当前账号"},
+                        listOf("已连接",active?.s("Name").orEmpty().ifBlank{host},deviceName).filter{it.isNotBlank()}.joinToString("  ·  "))
+                }else if(!split){Brand();Spacer(Modifier.height(6.dp))}
                 Column(Modifier.fillMaxWidth().background(Tile,RoundedCornerShape(23.dp))
                     .border(1.dp,Color.White.copy(.065f),RoundedCornerShape(23.dp)).padding(if(tv)15.dp else 18.dp),
                     verticalArrangement=Arrangement.spacedBy(if(tv)8.dp else 12.dp)){
                 Heading(if(!form)"切换服务器" else if(rows.isEmpty())"连接媒体服务器" else "添加服务器")
                 if(!form){
-                    Hint("选择已保存的账号即可连接。")
+                    Hint(if(r.login>0)"选择账号切换服务器，观看记录会随账号切换。" else "选择已保存的账号即可连接。")
                     rows.forEach{item->
                         val selected=r.login>0 && Api.profile==item.s("ID")
                         Row(Modifier.fillMaxWidth().action(selected,color=Bg.copy(.5f)){if(selected)r.back() else connect(item)}
@@ -611,21 +617,6 @@ class MainActivity:ComponentActivity(){
     val context=LocalContext.current
     val resume=history && when(item.s("Type")){"Episode","Movie","Video"->true;else->false}
     val id=item.s("Id")
-    val pending=item.n("LocalPositionTicks")
-    val choose=if(resume && pending>0L)remember(id,pending){mutableStateOf(false)} else null
-    if(choose?.value==true){
-        fun start(at:Long){
-            choose.value=false
-            startPlayback(context,item,ticks=at,quick=true)
-        }
-        RemoteAlertDialog(onDismissRequest={choose.value=false},title={Heading("选择播放位置")},text={
-            Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                Hint("上次进度未同步，服务器记录可能来自其他设备。")
-                Pill("本机  "+duration(pending/10000)){start(pending)}
-                Pill("服务器  "+duration(resumeTicks(item)/10000)){start(resumeTicks(item))}
-            }
-        },confirmButton={Pill("取消"){choose.value=false}})
-    }
     val actions=if(resume)remember(id){mutableStateOf(false)} else null
     if(actions?.value==true)ResumeActions(r,item){actions.value=false}
     val restore=if(tv && resume)remember(id){FocusRequester()} else null
@@ -639,9 +630,7 @@ class MainActivity:ComponentActivity(){
         if(section.isNotEmpty())r.rememberCard(section,id,order)
         if(resume){
             val record=Api.withPosition(item)
-            if((Api.recentDetail(id)?.list("MediaSources")?.size?:0)>1)r.open(record)
-            else if(choose!=null)choose.value=true
-            else startPlayback(context,record,ticks=resumeTicks(record),quick=true)
+            startPlayback(context,record,ticks=homeResumeTicks(record),quick=true,direct=true)
         }
         else r.open(item)
     }
@@ -659,7 +648,8 @@ class MainActivity:ComponentActivity(){
             else Poster(item,wide,modifier=poster.clip(RoundedCornerShape(11.dp)))
             if(resume){
                 val length=item.n("RunTimeTicks")
-                val time=if(pending>0)"选择进度" else if(length>item.progress())"剩余 "+duration((length-item.progress())/10000) else duration(item.progress()/10000)
+                val at=homeResumeTicks(item)
+                val time=if(length>at)"剩余 "+duration((length-at)/10000) else duration(at/10000)
                 Box(Modifier.matchParentSize().clip(RoundedCornerShape(10.dp)).background(Brush.verticalGradient(
                     0f to Color.Transparent,.48f to Color.Transparent,1f to Color(0xe4000000))))
                 Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal=9.dp,vertical=10.dp),
@@ -1149,8 +1139,9 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
     var picker by remember(selected){mutableStateOf(false)}
     if(picker&&playable!=null)SourcePicker(playable,versions.current?.s("Id").orEmpty()){picker=false}
     var batchStart by remember(seriesKey,r.login){mutableStateOf<Json?>(null)}
+    var through by remember(seriesKey,r.login){mutableStateOf(false)}
     batchStart?.let{start->
-        WatchBatchDialog(r,seriesKey,start,{batchStart=null}){ids,nextEpisode->
+        WatchBatchDialog(r,seriesKey,start,through,{batchStart=null}){ids,nextEpisode->
             ids.forEach{updated[it]=true}
             feed?.rows=feed.rows.map{row->if(row.s("Id") in ids)row.afterWatch(true) else row}
             if(isSeries && nextEpisode!=null){
@@ -1252,8 +1243,9 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
                 if(seriesKey.isNotBlank() && !seriesKey.startsWith("lp~"))Strip{
                     if(r.followed(seriesKey)!=null)SpoilerSwitch(r)
                     if(masked)Pill("仅看本集"){reveal=true}
-                    ThroughButton(r,playable){r.refresh++}
-                    Pill("批量已看"){if(pendingWatch.isBlank())batchStart=playable}
+                    if(playable.n("IndexNumber")>0 && playable.n("ParentIndexNumber")>0)
+                        Pill("看到这里"){if(pendingWatch.isBlank()){through=true;batchStart=playable}}
+                    Pill("批量已看"){if(pendingWatch.isBlank()){through=false;batchStart=playable}}
                 }
                 if(!tv && TVRemote.link!=null && !playable.s("Id").startsWith("lp~"))Strip{
                     Pill("电视播放"){TVRemote.send("play",playable.s("Id"),resumeTicks(playable),playable.s("SeriesName").ifBlank{playable.s("Name")});r.go(Page("remote","电视遥控"))}

@@ -86,7 +86,7 @@ func (c *client) artwork(q command) ([]byte, error) {
 	if remote {
 		networkMu.Lock()
 		if db, e := loadNetwork(); e == nil {
-			token = db.TMDB[serverKey(c.root)]
+			token = db.TMDBToken
 		}
 		networkMu.Unlock()
 		if token == "" {

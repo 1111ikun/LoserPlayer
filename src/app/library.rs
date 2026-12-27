@@ -7,6 +7,7 @@ pub(super) struct Library {
     air: Value,
     posters: Value,
     poster_req: usize,
+    poster_timer: slint::Timer,
     track_req: usize,
     batch_job: i64,
     #[cfg(windows)]
@@ -22,7 +23,6 @@ pub(super) struct Library {
     chosen: Option<(String, String)>,
     term: String,
     series: String,
-    pending: Value,
     picker_item: Value,
 }
 
@@ -503,22 +503,49 @@ fn load_broadcasts(ui: &WindowUI, refresh: bool) {
         return;
     }
     let (owner, revision) = state(|s| {
+        s.library.poster_timer.stop();
         s.library.poster_req += 1;
         (s.login, s.library.poster_req)
     });
     let weak = ui.as_weak();
     thread::spawn(move || {
         for kind in ["cached", "auto"] {
-            let Ok(dates) = net::request(json!({
-                "op":"air-posters","LoginID":owner,"Kind":kind,"Refresh":refresh
+            let Ok(result) = net::request(json!({
+                "op":"air-posters","Text":"schedule","LoginID":owner,"Kind":kind,"Refresh":refresh
             })) else {
                 continue;
             };
+            let done = kind == "auto" || (!refresh && result["Complete"] == true);
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                if state(|s| s.login == owner && s.library.poster_req == revision) {
-                    apply_broadcasts(&ui, dates);
+                if !state(|s| s.login == owner && s.library.poster_req == revision)
+                    || ui.global::<LibraryUI>().get_page() != "following"
+                {
+                    return;
+                }
+                apply_broadcasts(&ui, result["Posters"].clone());
+                let delay = result["CheckInMs"].as_u64().unwrap_or(0);
+                if done && delay > 0 {
+                    let weak = ui.as_weak();
+                    state(|s| {
+                        s.library.poster_timer.start(
+                            slint::TimerMode::SingleShot,
+                            std::time::Duration::from_millis(delay),
+                            move || {
+                                if let Some(ui) = weak.upgrade() {
+                                    if state(|s| {
+                                        s.login == owner && s.library.poster_req == revision
+                                    }) {
+                                        load_broadcasts(&ui, false);
+                                    }
+                                }
+                            },
+                        )
+                    });
                 }
             });
+            if done {
+                break;
+            }
         }
     });
 }
@@ -561,6 +588,7 @@ fn batch_watch(ui: &WindowUI, action: &str) {
         ) {
             if num(&v, "Job") == job {
                 l.set_batch_completed(num(&v, "Completed") as i32);
+                l.set_batch_retry(num(&v, "RetryIn") as i32);
                 if action == "stop" {
                     l.set_batch_stopping(true)
                 }
@@ -574,13 +602,15 @@ fn batch_watch(ui: &WindowUI, action: &str) {
     let save = phase == "preview";
     let number = |v: SharedString| v.trim().parse::<u32>().unwrap_or(0);
     let q = json!({"op":"watch-batch","LoginID":owner,"ID":id,
-        "Kind":if l.get_batch_whole(){"series"}else{"range"},
+        "Source":l.get_batch_through().as_str(),
+        "Kind":if !l.get_batch_through().is_empty(){"through"}else if l.get_batch_whole(){"series"}else{"range"},
         "FromSeason":number(l.get_from_season()),"ToSeason":number(l.get_to_season()),
         "FromEpisode":number(l.get_from_episode()),"ToEpisode":number(l.get_to_episode()),
         "Save":save,"Job":job});
     l.set_batch_stage(if save { "save" } else { "loading" }.into());
     l.set_batch_stopping(false);
     l.set_batch_completed(0);
+    l.set_batch_retry(0);
     l.set_batch_note("".into());
     let weak = ui.as_weak();
     thread::spawn(move || {
@@ -596,6 +626,7 @@ fn batch_watch(ui: &WindowUI, action: &str) {
             match result {
                 Err(err) => {
                     l.set_batch_stage("edit".into());
+                    l.set_batch_through("".into());
                     l.set_batch_note(err.into());
                 }
                 Ok(v) => {
@@ -612,6 +643,7 @@ fn batch_watch(ui: &WindowUI, action: &str) {
                         .into(),
                     );
                     if save {
+                        state(|s| s.recent_stop = None);
                         episodes::after_batch(&ui, &v);
                         load_continue(&ui);
                         sync(&ui, false);
@@ -641,7 +673,7 @@ fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
         s.library.track_req
     });
     let op = op.to_owned();
-    let q = json!({"op":"follow","Kind":if auto{"refresh"}else{&op},"LoginID":owner,"ID":id,"Offset":offset,"Series":if op=="through"{state(|s|s.library.series.clone())}else{String::new()},"Save":op=="through" || (op=="system" && !l.get_system_alerts()),"Refresh":op=="refresh"});
+    let q = json!({"op":"follow","Kind":if auto{"refresh"}else{&op},"LoginID":owner,"ID":id,"Offset":offset,"Save":op=="system" && !l.get_system_alerts(),"Refresh":op=="refresh"});
     let weak = ui.as_weak();
     thread::spawn(move || {
         if auto {
@@ -680,19 +712,11 @@ fn track(ui: &WindowUI, op: &str, id: &str, offset: i32) {
                     {
                         load_broadcasts(&ui, op == "refresh");
                     }
-                    if op == "through" {
-                        l.set_modal("".into());
-                        if episode(&ui)["Id"] == q["ID"] {
-                            episodes::refresh_page(&ui);
-                        }
-                        load_continue(&ui);
-                    }
                     if edit && ui.get_drawer() {
                         ui.set_status(
                             match op.as_str() {
                                 "add" => "已加入我的追剧",
                                 "remove" => "已取消追剧，保留观看进度和收藏",
-                                "through" => "已标记本季进度",
                                 _ => "",
                             }
                             .into(),
@@ -781,17 +805,18 @@ fn calendar(ui: &WindowUI, refresh: bool) {
             let result = net::request(
                 json!({"op":"calendar","LoginID":owner,"ID":show,"Kind":kind,"Refresh":refresh}),
             );
+            let done = kind == "auto" || result.as_ref().is_ok_and(|v| v["Complete"] == true);
             let all_shows = show.is_empty();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 if state(|s| s.login != owner) {
                     return;
                 }
                 let lib = ui.global::<LibraryUI>();
-                lib.set_calendar_busy(kind == "cached");
+                lib.set_calendar_busy(!done);
                 match result {
                     Ok(v) => {
                         calendar_rows(&ui, &v);
-                        if kind == "auto" {
+                        if done {
                             lib.set_calendar_notice(text(&v, "Notice").into());
                             if all_shows {
                                 apply_broadcasts(&ui, v["Posters"].clone());
@@ -802,6 +827,9 @@ fn calendar(ui: &WindowUI, refresh: bool) {
                     Err(e) => lib.set_calendar_notice(e.into()),
                 }
             });
+            if done {
+                break;
+            }
         }
     });
 }
@@ -1250,7 +1278,7 @@ fn play_choice(ui: &WindowUI, resume: bool) {
         d["PreferredSourceId"] = json!(source);
         d["MirrorID"] = json!(mirror);
         ui.set_queued_play(false);
-        render_detail(ui, d, Value::Null, false, false);
+        render_detail(ui, d, Value::Null, DetailMode::Open);
         launch(ui, resume);
     });
 }
@@ -1332,7 +1360,7 @@ pub(super) fn init(ui: &WindowUI) {
         match op.as_str() {
             "scope" => {
                 l.set_across(!l.get_across());
-                if !ui.get_query().trim().is_empty() {
+                if ui.get_dialog().is_empty() && !ui.get_query().trim().is_empty() {
                     navigate(&ui, "search")
                 }
             }
@@ -1423,8 +1451,22 @@ pub(super) fn init(ui: &WindowUI) {
                     open_item(&ui, d["Show"].clone(), Page::default());
                 }
             }
-            "batch" => {
+            "batch" | "through" => {
                 let d = episode(&ui);
+                let through = op == "through";
+                if through
+                    && (num(&d, "IndexNumber") <= 0
+                        || num(&d, "ParentIndexNumber") <= 0
+                        || text(&d, "Id").is_empty())
+                {
+                    ui.set_status("请选择正片集数".into());
+                    return;
+                }
+                l.set_batch_through(if through {
+                    text(&d, "Id").into()
+                } else {
+                    SharedString::default()
+                });
                 let season = num(&d, "ParentIndexNumber").max(1).to_string();
                 let number = num(&d, "IndexNumber").max(1).to_string();
                 l.set_from_season(season.clone().into());
@@ -1435,30 +1477,15 @@ pub(super) fn init(ui: &WindowUI) {
                 l.set_batch_stage("edit".into());
                 l.set_batch_note("".into());
                 l.set_modal("batch".into());
+                if through {
+                    batch_watch(&ui, "run");
+                }
             }
             "batch-run" => batch_watch(&ui, "run"),
             "batch-status" => batch_watch(&ui, "status"),
             "batch-stop" => batch_watch(&ui, "stop"),
-            "through" => {
-                let d = episode(&ui);
-                let n = num(&d, "IndexNumber");
-                if n <= 0 || num(&d, "ParentIndexNumber") <= 0 {
-                    ui.set_status("请选择正片集数".into());
-                    return;
-                }
-                state(|s| s.library.pending = d);
-                l.set_confirm(format!("将本季第 1 集至第 {n} 集一起标为已看。").into());
-                l.set_modal("through".into());
-            }
             "confirm" => {
-                if l.get_modal() == "through" {
-                    track(
-                        &ui,
-                        "through",
-                        &state(|s| text(&s.library.pending, "Id")),
-                        0,
-                    )
-                } else {
+                if l.get_modal() == "remove" {
                     track(&ui, "remove", &l.get_managed().key, 0);
                     l.set_modal("".into());
                 }
@@ -1469,6 +1496,7 @@ pub(super) fn init(ui: &WindowUI) {
                     &ui,
                     json!({"op":"mark-unplayed","id":item["Id"]}),
                     move |ui, _| {
+                        state(|s| s.recent_stop = None);
                         sync(ui, false);
                         load_continue(ui);
                         open_item(ui, item, Page::default());

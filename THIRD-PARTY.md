@@ -5,17 +5,24 @@
 本页列出主要依赖、来源、许可和校验值。随 Windows 安装包提供的许可文件位于 `licenses/`。Android 的组件说明和许可见 `android/app/src/main/assets/`。客户端源码包不包含全部第三方源码。
 
 - 界面使用 Slint 1.19.1，https://github.com/slint-ui/slint/tree/v1.19.1 。授权选项见该版本的 Cargo.toml（GPL-3.0-only 或 Slint 的其他许可）。Rust 依赖版本和校验值见 Cargo.lock。Go 网络模块使用 Go 工具链、标准库及 engine/go.mod 所列组件，版本及校验值见 engine/go.sum。
+- Windows 弹幕使用 [windows-rs](https://github.com/microsoft/windows-rs) 的 windows 0.62.2 和 windows-numerics 0.3.1 调用 DirectWrite、Direct2D 和 DirectComposition。MIT 许可见源码中的 `licenses/windows-rs.txt`，Windows 压缩包中附于本文末尾。
 - 播放核心使用 mpv / libmpv，https://github.com/mpv-player/mpv ，Windows 预构建库来自 https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210 ，构建脚本及所用编解码库请对照该版本。许可见上游 Copyright（GPL 构建）。本项目未修改 DLL。
   - [下载 Windows 播放库](https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z)
   - 7z SHA-256 为 9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5
   - libmpv-2.dll SHA-256 为 0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a
-- 字体使用 WenQuanYi Zen Hei，Debian fonts-wqy-zenhei 0.9.45-8。界面内嵌该字体。fonts 文件夹另供 libass 使用。版权、嵌入例外与字体许可见 licenses/FONT-LICENSE.txt（源码 ui/FONT-LICENSE.txt）。GPL 文本见 licenses 目录。
+- 字体使用 WenQuanYi Zen Hei，Debian fonts-wqy-zenhei 0.9.45-8。界面和 libass 共用同一份 `fonts/wqy-zenhei.ttc`。版权、嵌入例外与字体许可见 licenses/FONT-LICENSE.txt（源码 ui/FONT-LICENSE.txt）。GPL 文本见 licenses 目录。
+- Windows 的 libass 后备绘制使用 [Noto Emoji](https://github.com/google/fonts/tree/main/ofl/notoemoji) 单色字体。源文件 ui/NotoEmoji.ttf 的 SHA-256 为 de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551，采用 SIL Open Font License 1.1。版权和许可随附于 licenses/FONT-LICENSE.txt。
 
 交互设计参考 LinPlayer 剧集详情选季（https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/src/pages/detail.rs ）、服务器管理及账号备份（https://github.com/zzzwannasleep/LinPlayer ）。本项目独立实现界面，使用独立的加密备份格式。
 
 图片加载与缓存设计参考 LinPlayer 的[图片任务调度](https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/src/core/images.rs)、[内存和磁盘缓存](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/imgcache/imgcache.go)、[预读](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/net/prefetch/prefetch.go)与[播放偏好设置](https://github.com/zzzwannasleep/LinPlayer/blob/main/apps/windows-slint/ui/pages/settings.slint)。本项目独立实现三项缓存换算、共用 Range 传输及 Emby 图片缓存。播放核心相关参数可查阅 [mpv 手册](https://mpv.io/manual/stable/#options-cache-secs)。
 
 ## 追剧日历与播放器内弹幕
+
+- 文字表情的处理参考了 [DanmakuFlameMaster 图文弹幕说明](https://github.com/bilibili/DanmakuFlameMaster/wiki/常见问题) 和 [表情列表接口说明](https://github.com/pskdje/bilibili-API-collect/blob/main/docs/emoji/list.md)。本项目仅参考公开的表情名称，自行选择近似的 Unicode 符号，不包含哔哩哔哩表情图片。原文模式参考了 [LinPlayer 的弹幕解析](https://github.com/zzzwannasleep/LinPlayer/blob/8e5dc90992a69d35920cb5c4c44289e155ceb973/core/danmaku/client.go#L234-L250)。
+- 直播表情资源 ID 与名称取自 [ZYar-er/bili-danmu-plus1 的 CSV](https://github.com/ZYar-er/bili-danmu-plus1/blob/cdd446a76c58cdcc5a19d3d5315e203f5e16c3c6/bilibili-emoji/bilibili-emoji.csv)。常用名称还参考了 [QFace](https://github.com/koishijs/QFace) 和 [HGTV 的弹幕标签记录](https://github.com/pan8664716/HGTV/blob/main/docs/CHANGELOG.md)。上述三个项目的 MIT 许可见 Windows 和 Android 随附的 GO-NOTICES.txt。
+- 参考 [KikoPlayScript 的腾讯视频解析](https://github.com/KikoPlayProject/KikoPlayScript/blob/master/danmu/tencent.lua) 和 [芒果 TV 解析](https://github.com/KikoPlayProject/KikoPlayScript/blob/master/danmu/mgtv.lua) 核对公开弹幕中的文字标签。Unicode 近似符号由本项目选配，未打包各平台的表情图片。
+- 简体和繁体中文 Emoji 名称选自 [Unicode CLDR JSON](https://github.com/unicode-org/cldr-json) 的 cldr-annotations-full 48.0.0。按 Unicode License v3 使用，版权和许可随 Windows 及 Android 的 GO-NOTICES.txt 提供。
 
 - 内置作品索引取自 [bangumi-data 贡献者](https://github.com/bangumi-data/bangumi-data) 的 0.3.242 版数据（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）和 [Wikidata 贡献者](https://www.wikidata.org/wiki/Wikidata:Licensing) 的公开数据（CC0）。本项目提取并合并了译名、年份、类型与作品编号，去重后压缩。转换脚本为 `tools/public_index.py`。
 - 日历参考 LinPlayer 的 [Bangumi 放送表](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/sync/bangumi.go) 和 [哔哩哔哩时间表](https://github.com/zzzwannasleep/LinPlayer/blob/main/core/sync/bilibili.go) 实现。部分剧集排期来自 [TVmaze](https://www.tvmaze.com/)，数据遵循 [CC BY-SA 许可](https://www.tvmaze.com/api#licensing)。

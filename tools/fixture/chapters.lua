@@ -42,7 +42,7 @@ local mp={
 }
 package.loaded["mp"]=mp
 package.loaded["mp.assdraw"]={ass_new=draw}
-package.loaded["mp.utils"]={parse_json=function(t)return t end}
+package.loaded["mp.utils"]={parse_json=function(t)return t end,format_json=function(t)return t end}
 dofile("ui/controls.lua")
 local function at(t)
     cur=t;now=now+.1;refresh()
@@ -166,22 +166,22 @@ msg["lp-danmu-data"]({Enabled=true,Custom=false,Choices={{ID="cid:99999",Label="
 at(120);check("第 3 集",true)
 check("按当前片名搜索",true)
 check("粘贴公开分集链接",true)
-click(706,264)
+click(706,302)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="99999")
 msg["lp-danmu-data"]({Enabled=true,Choices={{ID="cid:99999",Label="第 3 集"}},Note="请选择"})
 at(120)
-click(706,378)
+click(706,416)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="5")
 local providers={{ID="bili",Name="哔哩哔哩",Enabled=true},{ID="off",Name="未启用",Enabled=false},{ID="iqiyi",Name="爱奇艺",Enabled=true}}
 msg["lp-danmu-data"]({Enabled=true,Note="请选择",Sources=providers})
-at(120);check("全部来源",true);check("仅用 哔哩哔哩",true);check("仅用 爱奇艺",true);check("仅用 未启用",false)
+at(120);check("全部来源",true);check("仅用 哔哩哔哩",true);keys.WHEEL_DOWN();at(120);check("仅用 爱奇艺",true);check("仅用 未启用",false)
 click(706,454)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="100002")
 msg["lp-danmu-data"]({Enabled=true,Note="请选择",Sources=providers,Selected="iqiyi"})
-at(120);click(706,378)
+at(120);click(706,416)
 chosen=commands[#commands]
 assert(chosen[2]=="lp-danmu" and chosen[3]=="100000")
 msg["lp-danmu-data"]({Enabled=true,Origin="本服",Note="已加载 2 条弹幕",Lines={
@@ -189,9 +189,9 @@ msg["lp-danmu-data"]({Enabled=true,Origin="本服",Note="已加载 2 条弹幕",
     {At=130000,Mode=1,Text="滚动测试",Color=16777215}}})
 at(119);check("本服 · 已加载 2 条弹幕",true);click(604,42);now=now+5;at(119);check("同步测试",false)
 at(121);check("同步测试",true);check("{\\pos(0,0)}",false)
-msg["lp-options"]({danmu_style={Area=25,Size=14,Opacity=85,Density=3,Words="测试词，同步测试"}})
+msg["lp-options"]({danmu_style={Area=25,Scale=77,Opacity=85,Density=3,Words="测试词，同步测试"}})
 at(121);check("同步测试",false)
-msg["lp-options"]({danmu_style={Area=50,Size=18,Opacity=85,Density=6,Words=""}})
+msg["lp-options"]({danmu_style={Area=50,Scale=100,Opacity=85,Density=6,Words=""}})
 paused=true;at(121);check("同步测试",true)
 paused=false;at(133);check("同步测试",false);check("滚动测试",true)
 at(121);check("同步测试",true);check("滚动测试",false)
@@ -221,7 +221,7 @@ local function second(rate)
         now=now+1/60;cur=t+math.floor(i*24/60)*speed/24
         assert(animation.active and animation.interval<=1/60)
         animation.step()
-        assert(math.abs(left()-(initial-i*125/60))<.01,"uneven scroll")
+        assert(left()==math.floor(initial-i*125/60+.5) or math.abs(left()-(initial-i*125/60))<=.50001,"uneven pixel steps")
     end
 end
 second(1)
@@ -266,3 +266,66 @@ msg["lp-stats"]({BufferEndMs=18000})
 edge(3,18)
 start({},true,2);paused=true;edge(4,4)
 print("PASS: cached bar across a drained decoder queue, settled seek, real gap and episode reset")
+
+-- Native layout is handed off only at cue/pause boundaries. The compositor
+-- owns motion between samples, including while time-pos repeats.
+paused=false;waiting=false;seeking=false;speed=1
+start({},true,2)
+msg["lp-options"]({native_danmu=true,danmu_style={Area=50,Scale=75,Opacity=85,Density=6,Words="",Monochrome=true}})
+msg["lp-danmu-data"]({Enabled=true,Lines={{At=0,Mode=1,Text="原生测试",Color=65280}}})
+at(0)
+local function frame_messages()
+    local last,count=nil,0
+    for _,c in ipairs(commands) do
+        if c[2]=="lp-danmu-frame" then last,count=c[3],count+1 end
+    end
+    return last,count
+end
+local first,total=frame_messages()
+assert(first.running and first.width==1000 and first.seconds==8)
+assert(first.size==19.5 and first.monochrome and first.rows[1].color==16777215)
+assert(first.rows[1].text=="原生测试" and first.rows[1].x==1000)
+for i=1,120 do
+    now=now+1/120;cur=math.floor(i*24/120)/24
+    animation.step()
+end
+local still,count=frame_messages()
+assert(count==total and still==first)
+paused=true;at(cur)
+local frozen=frame_messages()
+assert(not frozen.running and math.abs(frozen.rows[1].x-875)<.01)
+paused=false;at(cur)
+local resume=frame_messages()
+assert(resume.running and resume.rows[1].id==first.rows[1].id)
+msg["lp-danmu-active"]()
+speed=2
+at(cur+.2)
+assert(frame_messages()==resume)
+events.seek()
+assert(frame_messages()=="{}")
+at(60)
+check("原生测试",false)
+speed=1;at(0)
+assert(frame_messages().rows[1].id~=first.rows[1].id)
+msg["lp-danmu-style"]({Area=50,Scale=113,Opacity=85,Density=6,Words=""})
+at(0)
+assert(math.abs(frame_messages().size-29.38)<.001 and frame_messages().rows[1].color==65280)
+msg["lp-danmu-fallback"]()
+at(cur)
+check("原生测试",true);check("\\fs29",true);check("\\1c&H00FF00",true)
+msg["lp-danmu-data"]({Enabled=true,Lines={{At=0,Mode=1,FaceText="笑🙂啦",Text="笑[微笑]啦",Color=0x123456}}})
+msg["lp-danmu-style"]({Area=50,Scale=50,Opacity=85,Density=6,Words="",Monochrome=true})
+at(0)
+check("笑{\\fnNoto Emoji}🙂{\\fn}啦",true)
+check("\\fs13",true);check("\\1c&HFFFFFF",true);check("\\1c&H563412",false)
+msg["lp-danmu-style"]({Area=50,Scale=100,Opacity=85,Density=6,Words="",ConvertFaces=false})
+at(0);check("笑[微笑]啦",true);check("🙂",false)
+msg["lp-danmu-style"]({Area=50,Scale=170,Opacity=85,Density=6,Words="[微笑]",ConvertFaces=true})
+at(0);check("🙂",false)
+click(604,42);at(0);check("170%",true)
+click(931,188);at(0)
+local scale_event=commands[#commands]
+assert(scale_event[2]=="lp-danmu-scale" and scale_event[3]=="170")
+click(791,188);at(0);check("165%",true)
+msg["lp-standby"]()
+print("PASS: native scene handoff, 120 repeated ticks, pause/resume, renderer fallback")

@@ -102,6 +102,10 @@ func lookup(key int64) *stream {
 	s, _ := v.(*stream)
 	return s
 }
+
+// The settings window and the independent mpv window may both write.
+var settingsMu sync.Mutex
+
 func dispatch(q command) (any, error) {
 	switch q.Op {
 	case "update":
@@ -135,6 +139,8 @@ func dispatch(q command) (any, error) {
 		v, _ := readSettings()
 		return map[string]bool{"ExitOnClose": v.ExitOnClose}, nil
 	case "danmu-settings":
+		settingsMu.Lock()
+		defer settingsMu.Unlock()
 		v, err := readSettings()
 		if q.Kind == "" || err != nil {
 			return v, err
@@ -144,6 +150,12 @@ func dispatch(q command) (any, error) {
 			v.DanmuDisabled = !q.Save
 		case "auto":
 			v.DanmuDefault = q.Save
+		case "scale":
+			v.DanmuStyle.Scale = q.Offset
+		case "colors":
+			v.DanmuStyle.Monochrome = !q.Save
+		case "faces":
+			v.DanmuStyle.ConvertFaces = q.Save
 		case "style":
 			v.DanmuStyle = q.Settings.DanmuStyle
 		default:
@@ -161,6 +173,15 @@ func dispatch(q command) (any, error) {
 		caption, _ := captions(nil)
 		return map[string]any{"Caption": caption, "Values": v, "DefaultDir": dir, "Notice": notice, "VideoUsed": used, "Cache": v.cacheState(used)}, nil
 	case "save-settings":
+		settingsMu.Lock()
+		defer settingsMu.Unlock()
+		if q.Kind == "preferences" {
+			if saved, err := readSettings(); err == nil {
+				q.Settings.DanmuDefault = saved.DanmuDefault
+				q.Settings.DanmuDisabled = saved.DanmuDisabled
+				q.Settings.DanmuStyle = saved.DanmuStyle
+			}
+		}
 		v, err := saveSettings(q.Settings)
 		if err == nil && q.Caption != nil {
 			_, err = captions(q.Caption)
@@ -264,6 +285,9 @@ func (c *client) invoke(q command) (any, error) {
 		return c.airCalendar(q)
 	case "air-posters":
 		v, err := c.airCalendar(q)
+		if q.Text == "schedule" {
+			return map[string]any{"Posters": v.Posters, "CheckInMs": v.CheckInMs, "Complete": v.Complete}, err
+		}
 		return v.Posters, err
 	case "danmaku":
 		return c.danmaku(q)
@@ -296,7 +320,7 @@ func (c *client) invoke(q command) (any, error) {
 	case "playlist":
 		return c.playlistFor(q.Series, q.ID)
 	case "preview":
-		return c.preview(), nil
+		return c.pages.withHearts(c.preview()), nil
 	case "browse":
 		return c.page(q)
 	case "warm-detail":
@@ -362,15 +386,7 @@ func (c *client) invoke(q command) (any, error) {
 		}
 		return err == nil, err
 	case "favorite":
-		method := "POST"
-		if q.Offset == 0 {
-			method = "DELETE"
-		}
-		err := c.request(c.ctx, c.path()+"/FavoriteItems/"+url.PathEscape(q.ID), nil, nil, method)
-		if err == nil {
-			c.pages.reset()
-		}
-		return true, err
+		return c.setFavorite(q.ID, q.Offset != 0)
 	case "poster":
 		return c.artwork(q)
 	case "play":

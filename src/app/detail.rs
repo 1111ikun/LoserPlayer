@@ -710,8 +710,18 @@ pub(super) fn init(ui: &WindowUI) {
     let w = ui.as_weak();
     ui.on_like_slide(move |idx| {
         let ui = w.unwrap();
-        if let Some(row) = ui.get_cards().row_data(idx.max(0) as usize) {
-            set_favorite(&ui, row.item_id.to_string(), !row.liked);
+        let cards = ui.get_cards();
+        let index = idx.max(0) as usize;
+        if let Some(mut row) = cards.row_data(index) {
+            let id = row.favorite_id.to_string();
+            if row.banner_ready {
+                set_favorite(&ui, id, !row.banner_liked);
+            } else if !row.banner_loading {
+                let (login, revision) = state(|s| (s.login, s.banner_revision));
+                row.banner_loading = true;
+                cards.set_row_data(index, row);
+                refresh_banner_hearts(&ui, login, revision, vec![id], true);
+            }
         }
     });
 }
@@ -734,8 +744,16 @@ fn show_favorite(ui: &WindowUI, id: &str, on: bool, pending: bool) {
         ui.set_favorite_pending(pending);
         ui.set_favorite(on);
     }
+    let cards = ui.get_cards();
+    for i in 0..cards.row_count().min(5) {
+        if let Some(mut row) = cards.row_data(i).filter(|r| r.favorite_id == id) {
+            row.banner_liked = on;
+            row.banner_loading = false;
+            row.banner_ready = true;
+            cards.set_row_data(i, row);
+        }
+    }
     if let Some(i) = idx {
-        let cards = ui.get_cards();
         if let Some(mut row) = cards.row_data(i) {
             row.liked = on;
             cards.set_row_data(i, row);
@@ -749,6 +767,7 @@ fn set_favorite(ui: &WindowUI, id: String, on: bool) {
     }
     let login = state(|s| {
         s.pending_favorites.insert(id.clone(), on);
+        s.banner_edits.insert(id.clone());
         s.login
     });
     show_favorite(ui, &id, on, true);

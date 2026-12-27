@@ -535,18 +535,46 @@ mp.add_periodic_timer(2,remember_frame)
 -- Cue timestamps use the media clock. Once admitted, every scrolling comment
 -- moves on the same unpaused real-time clock, even during a speed change.
 local travel_ms=8000
-local dm={size=26,area=50,lanes=6,opacity=85}
+local dm={size=26,percent=100,area=50,lanes=6,opacity=85}
+local function comment_scale(n,save)
+    dm.percent=clamp(floor(n+.5),50,170)
+    dm.size=26*dm.percent/100
+    dm.plan=nil
+    if save then mp.commandv("script-message","lp-danmu-scale",tostring(dm.percent)) end
+end
+local function comment_style(style)
+    if type(style)~="table" or not style.Area then return end
+    opts.danmu_style=style
+    dm.area,dm.lanes,dm.opacity=style.Area,style.Density,style.Opacity
+    dm.white=style.Monochrome==true
+    dm.faces=style.ConvertFaces~=false
+    comment_scale(style.Scale or 100,false)
+end
+mp.register_script_message("lp-danmu-style",function(s) comment_style(utils.parse_json(s)) end)
 local comments=mp.create_osd_overlay("ass-events")
 osd.z=1 -- keep the controls and menus above the independent comment layer
 local animation
+local function hide_native()
+    if dm.visible then
+        mp.commandv("script-message","lp-danmu-frame","{}")
+        dm.visible=false
+    end
+end
+mp.register_script_message("lp-danmu-active",function()
+    dm.composed=true
+end)
+mp.register_script_message("lp-danmu-fallback",function()
+    dm.native,dm.visible,dm.composed=false,false,false
+end)
 local function clear_comments()
+    hide_native()
     if animation then animation:kill() end
     if comments.data~="" then comments:remove();comments.data="" end
     dm.plan=nil
 end
 local function dm_reset()
     clear_comments()
-    dm.sources,dm.selected={}, ""
+    dm.sources,dm.selected,dm.composed={}, "",false
     dm.enabled,dm.busy,dm.custom,dm.origin=false,false,false,""
     dm.offset,dm.note,dm.choices,dm.lines=0,"",{},{}
 end
@@ -577,8 +605,8 @@ mp.register_script_message("lp-danmu-data",function(s)
 end)
 local function reset_lanes(pos,now,speed)
     local p={lanes=max(1,min(dm.lanes,floor(H*dm.area/100/(dm.size*1.35)))),
-        w=W,h=H,offset=dm.offset,blocked={},active={},free={},clear={},
-        clock=0,now=now,pos=pos,advanced=now}
+        w=W,h=H,scale=scale,offset=dm.offset,blocked={},active={},free={},clear={},
+        clock=0,now=now,pos=pos,advanced=now,hz=num("display-fps",60)}
     for word in ((opts.danmu_style or {}).Words or ""):gsub("，",","):gmatch("[^,%s]+") do
         p.blocked[#p.blocked+1]=word
     end
@@ -594,16 +622,34 @@ local function reset_lanes(pos,now,speed)
     dm.plan=p
     return p
 end
+-- libass does not always select an emoji fallback font. Switch only for
+-- emoji runs after escaping input, once per admitted cue. Keep ZWJ and
+-- variation selectors in the same run, and never alter the native text.
+local function comment_glyphs(text)
+    if not text:find("[\226\239\240]") then return text end
+    local face=false
+    local formatted=text:gsub("[\1-\127\194-\244][\128-\191]*",function(c)
+        local a,b,d=c:byte(1,3)
+        local emoji=a==240 and b==159 and d<=171 -- U+1F000..U+1FAFF
+            or a==226 and b>=152 and b<=158
+            or face and (c=="\226\128\141" or c=="\239\184\143")
+        if emoji==face then return c end
+        face=emoji
+        return (face and "{\\fnNoto Emoji}" or "{\\fn}")..c
+    end)
+    return face and formatted.."{\\fn}" or formatted
+end
 local function admit(p,line,born)
+    local shown=dm.faces and line.FaceText or line.Text
     for _,word in ipairs(p.blocked) do
-        if line.Text:find(word,1,true) then return end
+        if line.Text:find(word,1,true) or (shown~=line.Text and shown:find(word,1,true)) then return end
     end
     local scroll=line.Mode==1
     for k=1,p.lanes do
         local i=line.Mode==4 and p.lanes-k+1 or k
         local available=(scroll and p.free or p.clear)[i]
         if not available or born>=available then
-            local text=clean(line.Text,70)
+            local text=clean(shown,70)
             local width=0
             for c in text:gmatch("[^\128-\191]") do
                 width=width+(c:byte()<128 and .75 or 1.1)*dm.size
@@ -613,9 +659,14 @@ local function admit(p,line,born)
             p.free[i]=scroll and finish-travel_ms+260 or finish
             if finish>p.clock then
                 local alpha=floor(255*(100-dm.opacity)/100)
-                local style=ink(("%06X"):format(line.Color or 16777215),alpha)
-                p.active[#p.active+1]={born=born,finish=finish,y=8+(i-1)*dm.size*1.35,scroll=scroll,
-                    text=style..("{\\fs%d\\bord1.7\\3c&H000000&\\3a&H%02X&\\q2}"):format(dm.size,alpha)..text}
+                local color=dm.white and 16777215 or line.Color or 16777215
+                local style=ink(("%06X"):format(color),alpha)
+                dm.serial=(dm.serial or 0)+1
+                local size=floor(dm.size*scale+.5)
+                p.active[#p.active+1]={id=dm.serial,born=born,finish=finish,
+                    y=floor((8+(i-1)*dm.size*1.35)*scale+.5),scroll=scroll,
+                    raw=shown,color=color,
+                    text=style..("{\\fs%d\\bord%.1f\\3c&H000000&\\3a&H%02X&\\q2}"):format(size,max(1,size*.055),alpha)..comment_glyphs(text)}
             end
             return
         end
@@ -632,7 +683,7 @@ local function draw_comments()
     local running=not mp.get_property_bool("pause",false) and not mp.get_property_bool("paused-for-cache",false)
         and not mp.get_property_bool("seeking",false)
     local p=dm.plan
-    if not p or p.w~=W or p.h~=H or p.offset~=dm.offset or pos<p.pos-100
+    if not p or p.w~=W or p.h~=H or p.scale~=scale or p.offset~=dm.offset or pos<p.pos-100
         or math.abs(pos-p.pos-(now-p.now)*speed)>max(450,300*speed) and pos~=p.pos then
         p=reset_lanes(pos,now,speed)
     end
@@ -642,30 +693,69 @@ local function draw_comments()
     if running and p.running and now-p.advanced<max(300,100/speed) then
         p.clock=p.clock+max(0,now-p.now)
     end
+    local moving_now=running and now-p.advanced<max(300,100/speed)
+    local changed=p.moving_now~=moving_now or p.serial~=dm.serial
+    p.moving_now=moving_now
     p.running,p.pos,p.now=running,pos,now
     while p.next<=#dm.lines and dm.lines[p.next].At<=pos do
         local line=dm.lines[p.next]
         admit(p,line,p.clock-(pos-line.At)/speed)
         p.next=p.next+1
     end
-    local layer=assdraw.ass_new()
     local keep,moving=0,false
     for _,row in ipairs(p.active) do
         if row.finish>p.clock then
             keep=keep+1
             p.active[keep]=row
             moving=moving or row.scroll
-            layer:new_event(); layer:an(row.scroll and 7 or 8)
-            layer:pos(row.scroll and W*(1-(p.clock-row.born)/travel_ms) or W/2,row.y)
-            layer:append(row.text)
         end
     end
+    changed=changed or p.serial~=dm.serial or keep~=#p.active
+    p.serial=dm.serial
     for i=#p.active,keep+1,-1 do p.active[i]=nil end
-    if keep==0 then
+    local width,height=floor(W*scale+.5),floor(H*scale+.5)
+    local function left(row)
+        return row.scroll and width*(1-(p.clock-row.born)/travel_ms) or width/2
+    end
+    -- Only submit changed rows or a new running state. DirectComposition
+    -- interpolates each retained glyph surface on the monitor's own clock.
+    -- Use the normal ASS z-order while the user is interacting with a menu.
+    local native=dm.native and not menu and keep>0
+    -- Native motion needs only cue and pause updates. On the ASS path
+    -- pace redraws to the display instead of assuming a 60 Hz monitor.
+    animation.timeout=native and 1/40 or 1/max(60,min(144,p.hz))
+    if not native then hide_native() end
+    if keep==0 or native then
         if comments.data~="" then comments:remove();comments.data="" end
-    elseif comments.data~=layer.text or comments.res_x~=floor(W) or comments.res_y~=floor(H) then
-        comments.res_x,comments.res_y,comments.data=floor(W),floor(H),layer.text
-        comments:update()
+        if native and (changed or not dm.visible) then
+            local rows={}
+            for _,row in ipairs(p.active) do
+                rows[#rows+1]={id=row.id,text=row.raw,color=row.color,x=left(row),
+                    y=row.y,scroll=row.scroll}
+            end
+            local data=utils.format_json({width=width,size=dm.size*scale,
+                opacity=dm.opacity/100,monochrome=dm.white,seconds=travel_ms/1000,running=moving_now,rows=rows})
+            if data then
+                mp.commandv("script-message","lp-danmu-frame",data)
+                dm.visible=true
+            else
+                hide_native()
+                dm.native=false
+            end
+        end
+    else
+        -- Rasterize once at the output's physical scale. The same glyph
+        -- stays on the same pixel grid throughout its travel.
+        local layer=assdraw.ass_new()
+        for _,row in ipairs(p.active) do
+            layer:new_event(); layer:an(row.scroll and 7 or 8)
+            layer:pos(floor(left(row)+.5),row.y)
+            layer:append(row.text)
+        end
+        if comments.data~=layer.text or comments.res_x~=width or comments.res_y~=height then
+            comments.res_x,comments.res_y,comments.data=width,height,layer.text
+            comments:update()
+        end
     end
     if moving and running then
         if not animation:is_enabled() then animation:resume() end
@@ -688,6 +778,7 @@ local function dm_menu(add)
         add(dm.custom and "开启后向自定义来源发送片名和季集号" or "优先本服，缺失时匹配已启用的来源")
         return
     end
+    add("文字大小",false,nil,true)
     add("重新匹配",false,function() dm_load(1) end)
     add("粘贴公开分集链接到公共弹幕库",false,function() dm_load(99999) end)
     add("按当前片名搜索",false,function() dm_load(2) end)
@@ -713,14 +804,13 @@ local function dm_menu(add)
     end
     cycle("area","显示区域",{25,50,75},"%")
     cycle("lanes","密度",{3,6,10}," 行")
-    cycle("size","字号",{20,26,32,38},"")
     cycle("opacity","不透明度",{55,70,85,100},"%")
 end
 
 local function panel()
     if not menu then return end
     local rows={}
-    local function add(name,on,cb) rows[#rows+1]={name=name,on=on,cb=cb} end
+    local function add(name,on,cb,zoom) rows[#rows+1]={name=name,on=on,cb=cb,zoom=zoom} end
     local title=menu
     local chapter_count
     if menu=="章节" then
@@ -813,6 +903,10 @@ local function panel()
         add("播放线路    "..clean(stats.Route or "连接中",16),false,function() toggle("线路") end)
         if (stats.Selected or 0)>0 then add("本次指定    "..clean((opts.lanes or {})[stats.Selected+1],15)) end
         add("诊断    "..(stats.Diagnostic or "启动中").."  ·  掉帧 "..(stats.Dropped or 0))
+        if dm.enabled and #dm.lines>0 then
+            local mode=dm.composed and "系统合成" or dm.native and "等待首条弹幕" or "播放器绘制"
+            add("弹幕绘制    "..mode)
+        end
         if (stats.Remaining or 0)>0 then add("定时停止    "..clock(stats.Remaining)) end
         if opts.last_episode then add("本集播完后停止连播") end
         if stats.Preloaded then add("已从下一集预缓存起播") end
@@ -872,6 +966,11 @@ local function panel()
         if r.on or over then box(x+10,top,pw-20,36,r.on and "1F4034" or "2C3541",7) end
         if r.time then label(x+22,top+18,r.time,17,r.on and green or dim) end
         label(x+(r.time and 114 or 22),top+18,r.name,18,r.on and green or white)
+        if r.zoom then
+            button(x+pw-185,top+18,42,"-",function() comment_scale(dm.percent-5,true) end)
+            button(x+pw-115,top+18,82,dm.percent.."%",function() comment_scale(100,true) end,false,"恢复 100%")
+            button(x+pw-45,top+18,42,"+",function() comment_scale(dm.percent+5,true) end)
+        end
         if r.on then box(x+pw-32,top+14,8,8,green,4) end
     end
     if foot>10 then
@@ -1140,12 +1239,8 @@ key("n",function() toggle("线路") end)
 mp.register_script_message("lp-options",function(s)
     opts=utils.parse_json(s) or {}; markers,timeline=nil,nil
     if type(opts.caption)=="table" then caption=opts.caption;apply_caption(false) end
-    local style=opts.danmu_style
-    if type(style)=="table" and style.Area then
-        dm.area,dm.lanes,dm.opacity=style.Area,style.Density,style.Opacity
-        dm.size=style.Size*1.5-1
-        dm.plan=nil
-    end
+    dm.native=opts.native_danmu==true
+    comment_style(opts.danmu_style)
     set_keys(opts.keys)
 end)
 key("m",function() mp.commandv("cycle","mute");last_move=mp.get_time() end)

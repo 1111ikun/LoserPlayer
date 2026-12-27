@@ -50,7 +50,7 @@ func TestDanmuParse(t *testing.T) {
       <d p="1,9,25,123">取消</d>
     </i>`
 	v, err := parseDanmu([]byte(xml))
-	if err != nil || len(v) != 2 || v[0] != (danmuLine{1125, 1, 0xff0000, "你好 & 好"}) || v[1].Mode != 4 {
+	if err != nil || len(v) != 2 || v[0] != (danmuLine{At: 1125, Mode: 1, Color: 0xff0000, Text: "你好 & 好"}) || v[1].Mode != 4 {
 		t.Fatalf("%+v %v", v, err)
 	}
 	var rows []string

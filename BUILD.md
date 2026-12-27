@@ -12,7 +12,7 @@ iOS 16 及以上版本的 iPhone 客户端使用 SwiftUI、Go 和 libmpv。编�
 
 ## Windows x64
 
-Windows 构建需要 Rust stable（x86_64-pc-windows-gnu）、MinGW-w64 x64 GCC 和 Go 1.26.5。按 [第三方组件](THIRD-PARTY.md) 核对 libmpv-2.dll 的校验值后将其放到工程根目录。也可以使用 Windows 发行包中的同一文件。在本目录打开 PowerShell 运行以下命令。
+Windows 构建需要 Rust stable（x86_64-pc-windows-gnu）、MinGW-w64 x64 GCC、Go 1.26.5 和 Python 3。字体打包使用 fontTools，将中文和表情字体放在同一个字体集合内。按 [第三方组件](THIRD-PARTY.md) 核对 libmpv-2.dll 的校验值后将其放到工程根目录。也可以使用 Windows 发行包中的同一文件。在本目录打开 PowerShell 运行以下命令。
 
 ```powershell
 rustup target add x86_64-pc-windows-gnu
@@ -25,13 +25,17 @@ $env:GOFLAGS = "-tags=no_tailscale,no_easytier,no_zerotier"
 go -C engine build -buildvcs=false -trimpath -buildmode=c-shared -ldflags="-s -w" -o "../$bin/loser_net.dll" .
 Copy-Item libmpv-2.dll "$bin/"
 Copy-Item ui/controls.lua "$bin/"
-New-Item -ItemType Directory -Force "$bin/fonts"
-Copy-Item ui/wqy-zenhei.ttc "$bin/fonts/"
+python -m pip install fonttools
+python tools/bundle_fonts.py "$bin/fonts/wqy-zenhei.ttc"
+New-Item -ItemType Directory -Force "$bin/licenses"
+Copy-Item ui/FONT-LICENSE.txt "$bin/licenses/"
 Copy-Item "$bin/loser-player.exe" "$bin/LoserPlayer.exe"
 & "$bin/LoserPlayer.exe"
 ```
 
 Linux 下先执行 `export GOFLAGS="-tags=no_tailscale,no_easytier,no_zerotier"`。交叉编译时同样使用 Windows GNU target，Rust 链接器设置 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc，Go 设置 GOOS=windows、GOARCH=amd64、CGO_ENABLED=1、CC=x86_64-w64-mingw32-gcc。编译输出只需 EXE、两个 DLL、controls.lua、fonts 以及说明文件和版权声明。
+
+在 PowerShell 运行 `python tools/package_windows.py "$bin" LoserPlayer-1.0.18-win-x64.zip` 生成本地 ZIP。输出文件名按当前版本调整。脚本会将两个字体合并一次，只打包更新器支持的文件，附上依赖许可。有 7-Zip 时自动使用高压缩率的标准 Deflate，也可通过 `--sevenzip` 指定 7z 可执行文件的绝对路径。否则使用 Python 自带的 ZIP 压缩。
 
 ## 网络测试
 
@@ -72,11 +76,17 @@ LP_TEST_MEDIA="$PWD/short.mp4" LP_TEST_SUB=ass LP_TEST_PROXY=split go -C engine 
 
 默认单元测试不访问公网。另可用 `LP_TEST_CF=1 go -C engine test -run TestPublicEdgeOptIn -count=1 -v` 对 Cloudflare 公开站点完成一次手动 IPv4 测速验证。可用 LP_TEST_CF_TARGET 指定有权测试的完整面板根地址，不能带账号或查询串。
 
+## 文字表情词表
+
+简繁中文表情名取自 Unicode CLDR 48.0.0 的注释数据，许可见 licenses/GO-NOTICES.txt。构建时直接嵌入 engine/danmu_names.json，无需网络。需要重新生成时安装 fontTools 后运行 `python tools/emoji_names.py`，生成器会校验数据包并排除不在后备字体中的字形、歧义名称和关键词。社区弹幕习惯用名和表情包前缀见 engine/danmu_emoji.go。engine/danmu_bili_ids.go 只保留所注明版本的 CSV 中 resource_id 和 name 两列。可运行 `go -C engine test -run "TestBiliDanmuResourceIDs|TestDanmuPlatformNames" .` 检查表情资源 ID、不同括号和原文保留。
+
 ## 可选的窗口调试
 
 运行 `go run -buildvcs=false tools/fixture/main.go sample.mp4`，使用 30 秒的独立测试文件。客户端连接 http://127.0.0.1:39427/test ，随便填测试用户名，密码留空。该服务仅为本地模拟，没有真实鉴权，不要输入生产密码或转发到公网。可在视频路径后追加多个包含 poster.jpg 和 fanart.jpg 的样例目录，模拟多部影片进行界面测试。不提供目录时仅显示单部无图视频。默认音频走系统设备，只有在无声卡的模拟环境才设置 LOSER_TEST_NULL_AUDIO=1。
 
 启动模拟服务时可设 LP_SLOW_FIXTURE=1，对全局最近添加、继续观看、图片、收藏和退出请求分别注入延迟。另设 LP_FAIL_FAVORITE=1 会让收藏写入返回 HTTP 500，可检查按钮即时更新、错误提示与回滚。使用独立的配置和缓存目录进行测试。
+
+加一个样例目录并设置 LP_TEST_HOME=1 和 LP_TEST_SERIES=1，可在本机测试整剧收藏回显、多版本电影从第 21 秒直接续播、剧集从第 12 秒直接续播和带表情的彩色弹幕。设置 LP_TEST_GROUPED=1 可模拟 MG 在 Latest 中返回收藏字段始终为 false 的整剧，LP_TEST_FAVORITE=1 可设置服务器已收藏。另设 LP_TEST_NEW_MOVIE=1 让电影详情一直返回零进度，播放数秒后关闭，立即重进详情并续播，检查日志中第二次 start ticks 是否接近上次 Stopped 位置。运行 luajit tools/fixture/chapters.lua 可回归播放窗口字号、颜色、屏蔽词和绘制回退。
 
 开发测试服务支持环境变量 LP_SLOW_FIXTURE=1 模拟慢列表与图片，LP_SLOW_DETAIL=1 将详情延迟 2.1 秒，LP_SLOW_HOME=1 将首页接口延迟 3.1 秒。
 

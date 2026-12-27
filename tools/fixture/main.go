@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +33,11 @@ func main() {
 		{"Type": "Subtitle", "Index": 3, "DisplayTitle": "英语", "IsExternal": true, "DeliveryUrl": "/api/subtitles/video?path=test.en.srt", "Codec": "srt"},
 	}, "DirectStreamUrl": "/Videos/video/stream?Static=true"}
 	m := obj{"Id": "video", "Type": "Movie", "Name": "星海 · 播放测试", "ProductionYear": 2026, "Overview": "通过本机 Emby 测试服务播放指定文件。此视频包含一条用于验证外挂字幕的测试轨道。", "RunTimeTicks": 300000000, "UserData": obj{"PlaybackPositionTicks": 210000000}, "MediaSources": []obj{src}}
+	// Keep serving the initial snapshot even after Stopped to reproduce
+	// slow media-server progress updates without an external account.
+	if os.Getenv("LP_TEST_NEW_MOVIE") == "1" {
+		m["UserData"] = obj{}
+	}
 	// Optional, explicitly chosen local poster/fanart pairs for visual tests.
 	rows := []obj{}
 	assets := map[string]string{}
@@ -93,6 +99,17 @@ func main() {
 		delete(people[1], "Id")
 		rows[0]["People"] = people
 	}
+	// Opt in with one poster directory. Exercise series hearts across new
+	// episodes and direct resume of a movie with more than one edition.
+	testHome := os.Getenv("LP_TEST_HOME") == "1" && len(episodes["s1"]) >= 3
+	grouped := os.Getenv("LP_TEST_GROUPED") == "1"
+	var liked atomic.Bool
+	liked.Store(os.Getenv("LP_TEST_FAVORITE") == "1")
+	if testHome {
+		alternate := maps.Clone(src)
+		alternate["Id"], alternate["Name"] = "v2", "测试版本 2"
+		m["MediaSources"] = []obj{src, alternate}
+	}
 	slow := os.Getenv("LP_SLOW_FIXTURE") == "1"
 	log.SetFlags(log.Lmicroseconds)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +138,37 @@ func main() {
 			}
 		}
 		send := func(x any) { w.Header().Set("Content-Type", "application/json"); json.NewEncoder(w).Encode(x) }
+		if testHome {
+			switch p {
+			case "/emby/Users/1/Items/Latest":
+				if grouped {
+					row := maps.Clone(rows[0])
+					row["UserData"] = obj{"IsFavorite": false}
+					log.Printf("MG grouped Latest false, actual favorite %v", liked.Load())
+					send([]obj{row, m})
+					return
+				}
+				ep := episodes["s1"][1]
+				if liked.Load() {
+					ep = episodes["s1"][2]
+				}
+				send([]obj{ep, m})
+				return
+			case "/emby/Users/1/Items/Resume":
+				send(obj{"Items": []obj{m, episodes["s1"][1]}, "TotalRecordCount": 2})
+				return
+			case "/emby/Users/1/Items/sample0":
+				row := maps.Clone(rows[0])
+				confirmed := liked.Load()
+				if grouped {
+					time.Sleep(500 * time.Millisecond)
+				}
+				row["UserData"] = obj{"IsFavorite": confirmed}
+				log.Println("series favorite", confirmed)
+				send(row)
+				return
+			}
+		}
 		if os.Getenv("LP_TEST_SERIES") == "1" {
 			switch {
 			case p == "/emby/Shows/Upcoming":
@@ -136,7 +184,7 @@ func main() {
 				w.Header().Set("Content-Type", "application/xml")
 				fmt.Fprint(w, "<i>")
 				for t := 0; t < 60; t += 6 {
-					fmt.Fprintf(w, "<d p=\"%d,1,25,16777215\">这个镜头真好看</d><d p=\"%d,5,25,12712042\">追剧打卡</d><d p=\"%d,1,25,10547967\">期待下一集</d>", t, t+1, t+3)
+					fmt.Fprintf(w, "<d p=\"%d,1,25,16777215\">这个镜头真好看[微笑][tv_呕吐]</d><d p=\"%d,5,25,12712042\">追剧打卡[眨眼]🎉</d><d p=\"%d,1,25,10547967\">期待下一集[笑哭N]［旺柴］【捂脸2】</d>", t, t+1, t+3)
 				}
 				fmt.Fprint(w, "</i>")
 				return
@@ -170,6 +218,12 @@ func main() {
 			if os.Getenv("LP_FAIL_FAVORITE") == "1" {
 				w.WriteHeader(500)
 				return
+			}
+			if testHome {
+				log.Println(r.Method, p)
+				if strings.HasSuffix(p, "/sample0") {
+					liked.Store(r.Method == "POST")
+				}
 			}
 			send(obj{"IsFavorite": r.Method == "POST"})
 			return

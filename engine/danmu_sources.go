@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -11,12 +12,13 @@ import (
 )
 
 func (db *networkDB) probeDanmu(ctx context.Context, u *url.URL, tester *client, s dmProvider) (any, error) {
-	ctx, stop := context.WithTimeout(ctx, dmFetchTimeout)
+	ctx, stop := context.WithTimeout(ctx, 12*time.Second)
 	defer stop()
 	start := time.Now()
 	episode := item{Type: "Episode", SeriesName: "三国演义", ProductionYear: 1994, ParentIndexNumber: 1, IndexNumber: 1}
 	var v danmuView
 	lookup := newDMLookup(tester, s, episode, &v)
+	lookup.probe = true
 	err := lookup.searchEpisodes(ctx, episode.SeriesName, false, false)
 	if !dmStop(err) && len(v.Lines) == 0 && len(v.Choices) == 0 && ctx.Err() == nil {
 		if e := lookup.searchWorks(ctx, episode.SeriesName, true); e == nil || dmStop(e) {
@@ -28,7 +30,7 @@ func (db *networkDB) probeDanmu(ctx context.Context, u *url.URL, tester *client,
 	}
 	status := fmt.Sprintf("搜索可用 · %d 个候选，未核实弹幕", len(v.Choices))
 	if len(v.Lines) > 0 {
-		status = fmt.Sprintf("已读取测试集弹幕 %d 条", len(v.Lines))
+		status = fmt.Sprintf("抽样读取测试集弹幕 %d 条", len(v.Lines))
 	} else if lookup.lastErr != nil {
 		return nil, fmt.Errorf("搜索可用，读取弹幕失败 · %w", lookup.lastErr)
 	} else if len(lookup.downloads) > 0 {
@@ -44,7 +46,7 @@ const (
 	maxCustomSources = 8
 )
 
-// Persist the priority order per media server. UI selections carry only
+// Keep one priority order for the device. UI selections carry only
 // the source ID and a label, never the endpoint path or access token.
 type dmProvider struct {
 	ID, Name string
@@ -73,19 +75,64 @@ func customSource(raw, name string) dmProvider {
 	return dmProvider{ID: digest("danmu\x00" + raw), Name: name, Base: raw}
 }
 
-func (db *networkDB) dmProviders(key string) []dmProvider {
-	if rows, ok := db.DanmuSources[key]; ok {
-		return slices.Clone(rows)
-	}
-	rows := builtinSources()
-	// A 1.0.14 custom endpoint was exclusive. Preserve that choice on upgrade.
-	if old := db.Danmu[key]; old != "" {
-		for i := range rows {
-			rows[i].Disabled = true
+// Upgrade in memory before publishing the snapshot. The next successful
+// network save persists the device-wide configuration in the encrypted file.
+// A stable order makes conflicting legacy settings predictable across launches.
+func (db *networkDB) migrateMediaSettings() {
+	for _, k := range slices.Sorted(maps.Keys(db.TMDB)) {
+		if db.TMDBToken == "" {
+			db.TMDBToken = db.TMDB[k]
 		}
-		rows = append([]dmProvider{customSource(old, "")}, rows...)
 	}
-	return rows
+	if len(db.CommentSources) == 0 {
+		if db.DanmuSources == nil {
+			db.DanmuSources = map[string][]dmProvider{}
+		}
+		for key, base := range db.Danmu {
+			if base == "" || len(db.DanmuSources[key]) > 0 {
+				continue
+			}
+			rows := builtinSources()
+			for i := range rows {
+				rows[i].Disabled = true
+			}
+			db.DanmuSources[key] = append([]dmProvider{customSource(base, "")}, rows...)
+		}
+		db.LegacyComment = len(db.DanmuSources) == 1 && len(db.Danmu) == 1
+		seen := map[string]int{}
+		active := 0
+		for _, key := range slices.Sorted(maps.Keys(db.DanmuSources)) {
+			for _, row := range db.DanmuSources[key] {
+				if i, ok := seen[row.ID]; ok {
+					old := &db.CommentSources[i]
+					if old.Auth == nil && row.Auth != nil {
+						old.Auth = row.Auth
+					}
+					if row.Base != "" && old.Disabled && !row.Disabled && active < maxCustomSources {
+						old.Disabled = false
+						active++
+					}
+					continue
+				}
+				if row.Base != "" && !row.Disabled {
+					row.Disabled = active >= maxCustomSources
+					if !row.Disabled {
+						active++
+					}
+				}
+				seen[row.ID] = len(db.CommentSources)
+				db.CommentSources = append(db.CommentSources, row)
+			}
+		}
+	}
+	db.TMDB, db.Danmu, db.DanmuSources = nil, nil, nil
+}
+
+func (db *networkDB) dmProviders() []dmProvider {
+	if len(db.CommentSources) == 0 {
+		return builtinSources()
+	}
+	return slices.Clone(db.CommentSources)
 }
 
 func sourceLabels(rows []dmProvider) ([]dmLabel, bool) {
@@ -99,27 +146,27 @@ func sourceLabels(rows []dmProvider) ([]dmLabel, bool) {
 	return labels, custom
 }
 
-func (db *networkDB) updateDanmu(key string, q command) (string, error) {
-	rows := db.dmProviders(key)
+func (db *networkDB) updateDanmu(q command) (string, error) {
+	rows := db.dmProviders()
 	at := slices.IndexFunc(rows, func(p dmProvider) bool { return p.ID == q.ID })
 	missing := errors.New("来源已变更，请重新打开弹幕源设置")
 	var note string
 	switch q.Kind {
 	case "danmu", "danmu-clear": // legacy single-source clients
 		if q.Kind == "danmu-clear" {
-			delete(db.DanmuSources, key)
-			delete(db.Danmu, key)
+			db.CommentSources, db.LegacyComment = nil, false
 			return "已恢复内置来源", nil
 		}
 		base, e := danmuEndpoint(q.Password, false)
 		if e != nil {
 			return "", e
 		}
-		if db.Danmu == nil {
-			db.Danmu = map[string]string{}
+		rows = builtinSources()
+		for i := range rows {
+			rows[i].Disabled = true
 		}
-		delete(db.DanmuSources, key)
-		db.Danmu[key] = base
+		db.CommentSources = append([]dmProvider{customSource(base, "")}, rows...)
+		db.LegacyComment = true
 		return "已保存自定义弹幕服务", nil
 	case "danmu-add", "danmu-edit":
 		edit := q.Kind == "danmu-edit"
@@ -204,11 +251,16 @@ func (db *networkDB) updateDanmu(key string, q command) (string, error) {
 	default:
 		return "", errors.New("未知的弹幕源操作")
 	}
-	delete(db.Danmu, key)
-	if db.DanmuSources == nil {
-		db.DanmuSources = map[string][]dmProvider{}
+	enabled := 0
+	for _, row := range rows {
+		if row.Base != "" && !row.Disabled {
+			enabled++
+		}
 	}
-	db.DanmuSources[key] = rows
+	if enabled > maxCustomSources {
+		return "", fmt.Errorf("最多启用 %d 个自定义来源", maxCustomSources)
+	}
+	db.CommentSources, db.LegacyComment = rows, false
 	if !slices.ContainsFunc(rows, func(s dmProvider) bool { return !s.Disabled }) {
 		note = "已停用在线匹配，仅使用本服或导入的弹幕"
 	}
