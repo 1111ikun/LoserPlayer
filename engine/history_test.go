@@ -121,9 +121,12 @@ func TestUnsentPositionIsScopedAndNeverOverridesServer(t *testing.T) {
 	}
 	check := func(want int64) {
 		t.Helper()
-		rows := []item{{Id: "episode"}, {Id: "episode2"}}
+		rows := []item{{Id: "episode", MediaSources: []source{{Id: "v2"}, {Id: "v1"}}}, {Id: "episode2"}}
 		rows[0].UserData.PlaybackPositionTicks = 950000000
 		c.localPositions(rows)
+		if (c.user == "alice" && rows[0].ResumeSourceId != "v1") || (c.user != "alice" && rows[0].ResumeSourceId != "") {
+			t.Fatal("wrong edition or account", rows[0].ResumeSourceId)
+		}
 		if rows[0].LocalPositionTicks != want || rows[0].UserData.PlaybackPositionTicks != 950000000 || rows[1].LocalPositionTicks != 0 {
 			t.Fatal(rows)
 		}

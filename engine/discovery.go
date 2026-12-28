@@ -247,8 +247,13 @@ func (c *client) coverage(q command) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	db, _ := openHistory()
+	if db != nil {
+		defer db.Close()
+	}
 	for _, src := range list[:min(48, len(list))] {
-		path := filepath.Join(root, videoFolder, videoKey(c, q, src)+".lpvideo")
+		key := c.storedVersion(db, q, src, videoKey(c, q, src))
+		path := filepath.Join(root, videoFolder, key+".lpvideo")
 		st, e := os.Lstat(path)
 		if e != nil || !st.Mode().IsRegular() {
 			continue

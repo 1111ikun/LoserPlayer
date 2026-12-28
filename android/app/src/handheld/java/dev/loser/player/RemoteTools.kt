@@ -9,6 +9,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.*
@@ -88,10 +90,33 @@ import kotlinx.coroutines.*
         else->KeyboardType.Text
     }
     // Never persist a draft in saved state or initialise it from TV contents.
-    var text by remember{mutableStateOf("")}
+    val context=LocalContext.current
+    var draft by remember{mutableStateOf(TextFieldValue())}
+    val text=draft.text
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
     val scope=rememberCoroutineScope()
+    fun paste(){
+        // Read only on a user gesture. Leave the selection and draft intact on failure.
+        val clip=runCatching{
+            context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+                ?.takeIf{it.itemCount>0}?.getItemAt(0)
+        }.getOrNull()
+        val value=(clip?.text?.toString()?:clip?.uri?.takeIf{it.scheme=="https" || it.scheme=="http"}?.toString())
+            ?.trimEnd('\r','\n').orEmpty()
+        if(value.isEmpty()){
+            error="剪贴板中没有可粘贴的文字"
+            return
+        }
+        val start=draft.selection.min
+        val next=text.replaceRange(start,draft.selection.max,value)
+        if(next.any{it=='\n' || it=='\r' || it=='\u0000'} || next.codePointCount(0,next.length)>4096){
+            error="请粘贴不超过 4096 字的单行内容"
+            return
+        }
+        draft=TextFieldValue(next,TextRange(start+value.length))
+        error=""
+    }
     fun reply(value:String?){
         if(busy)return
         busy=true
@@ -115,7 +140,8 @@ import kotlinx.coroutines.*
             keyboard?.show()
         }
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            OutlinedTextField(text,{text=it},modifier=Modifier.fillMaxWidth().focusRequester(focus),
+            OutlinedTextField(draft,{draft=it;error=""},modifier=Modifier.fillMaxWidth().focusRequester(focus),
+                enabled=!busy,trailingIcon={TextButton(onClick={paste()},enabled=!busy){Text("粘贴",color=Neon)}},
                 label={Text(editor.s("Value"))},shape=Shape,singleLine=true,
                 visualTransformation=if(secret)PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions=KeyboardOptions(keyboardType=kind,imeAction=ImeAction.Done,autoCorrectEnabled=false),

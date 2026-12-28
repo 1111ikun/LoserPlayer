@@ -91,6 +91,40 @@ class DanmakuTest {
         assertEquals(0,track.frame(0,5600,true,1f).single().item.line.at)
     }
 
+    @Test fun tvMotionUsesFractionalStepsAcrossDisplayModes(){
+        for(width in listOf(1280f,1920f,3840f))for(hz in listOf(24,25,30,50,60,120)){
+            val track=DanmuTimeline(listOf(MeasuredDanmu(line(0,1),100f)),width,1,smoothFrames=true)
+            val cue=track.frame(0,0,true,1f).single()
+            var x=track.x(cue)
+            for(i in 1..hz*4){
+                val ns=i*1_000_000_000L/hz
+                track.frameNanos(ns/1_000_000L,ns,true,1f)
+                val next=track.x(cue)
+                assertEquals(width/(8*hz),x-next,.001f)
+                x=next
+            }
+            assertEquals(width/2,x,.01f)
+        }
+    }
+
+    @Test fun tvMotionAbsorbsMissedFramesAndResetsOnPauseOrSeek(){
+        val track=DanmuTimeline(listOf(MeasuredDanmu(line(0,1),100f)),1280f,1,smoothFrames=true)
+        val cue=track.frame(0,0,true,1f).single()
+        track.frame(20,20,true,1f)
+        val start=track.x(cue)
+        track.frame(60,60,true,1f)
+        assertEquals(3.84f,start-track.x(cue),.001f)
+        for(ms in 80L..1060L step 20)track.frame(ms,ms,true,1f)
+        val x=track.x(cue)
+        assertEquals(1280f-1060*.16f,x,.01f)
+        track.frame(1060,1060,false,1f)
+        track.frame(1060,2600,true,1f)
+        assertEquals(x,track.x(cue),.001f)
+        track.frame(1100,2640,true,1f)
+        assertEquals(6.4f,x-track.x(cue),.001f)
+        assertTrue(track.frame(80000,2660,true,1f).isEmpty())
+    }
+
     @Test fun refreshRateAndVideoCadenceDoNotSetScrollingSpeed(){
         for(hz in listOf(60,90,120,144)){
             val track=timeline(line(0,1),width=1920f)

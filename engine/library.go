@@ -66,6 +66,7 @@ type item struct {
 	CrossKey                                              string          `json:",omitempty"`
 	Draft                                                 *trackSelection `json:",omitempty"`
 	ProviderIds                                           providerIDs     `json:",omitempty"`
+	ResumeSourceId                                        string          `json:",omitempty"`
 	PreferredSourceId                                     string          `json:",omitempty"`
 	LocalPositionTicks                                    int64           `json:",omitempty"`
 	PrimaryImageItemId, ParentThumbImageTag               string          `json:",omitempty"`
@@ -474,7 +475,7 @@ func (c *client) detail(id string) (any, error) {
 	it.UserData.HideFromResume = it.UserData.HideFromResume || c.pages.hidden[id]
 	c.pages.Unlock()
 	c.pages.applyFavorite(&it)
-	it.PreferredSourceId = ""
+	it.PreferredSourceId, it.ResumeSourceId = "", ""
 	if it.Type == "Episode" && len(it.MediaSources) > 1 {
 		if v := c.preferredVersion(it.SeriesId); v != nil {
 			if i := v.choose(it.MediaSources); i >= 0 {

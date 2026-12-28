@@ -267,12 +267,15 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
 }
 
 @Composable private fun EpisodeCard(ep:Json,selected:Boolean,modifier:Modifier,choose:()->Unit){
-    Column(modifier.action(selected,Shape,if(selected)Panel else Color.Transparent,choose).padding(4.dp)){
+    // On TV the highlight belongs to the remote focus, even before confirming.
+    val highlight=selected && !tv
+    Column(modifier.action(highlight,Shape,if(highlight)Panel else Color.Transparent,choose).padding(4.dp)){
         val corner=RoundedCornerShape(10.dp)
         Box(Modifier.fillMaxWidth().aspectRatio(16/9f).clip(corner)
-            .then(if(selected)Modifier.border(2.dp,Lime,corner) else Modifier)){
+            .then(if(highlight)Modifier.border(2.dp,Lime,corner) else Modifier)){
             if(maskEpisode(ep))HiddenEpisode() else Poster(ep,true,modifier=Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xbb000000)))))
+            if(tv && selected)Text("已选",Modifier.align(Alignment.TopStart).padding(7.dp).background(Bg.copy(.72f),Shape).padding(4.dp),color=Neon,fontSize=11.sp)
             Text("第 "+ep.n("IndexNumber")+" 集",Modifier.align(Alignment.BottomStart).padding(9.dp),
                 color=if(selected)Neon else Color.White,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
             val d=ep.n("RunTimeTicks")

@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EditionTest {
+    @Test fun resumeMatchesLastPlayedVersionOnlyIfStillAvailable(){
+        val options=JSONArray().put(version("a",1920,1080)).put(version("b",3840,2160))
+        val item=json("MediaSources" to options,"PreferredSourceId" to "a","ResumeSourceId" to "b")
+        assertEquals("b",item.preferredSource(resume=true)?.s("Id"))
+        assertEquals("a",item.preferredSource()?.s("Id"))
+        item.put("ResumeSourceId","removed")
+        assertEquals("a",item.preferredSource(resume=true)?.s("Id"))
+    }
+
     @Test fun remoteSeekAndBadgeBoundaries(){
         var at=15000L
         repeat(3){at=remoteTarget(at,65000,10,true,0)}

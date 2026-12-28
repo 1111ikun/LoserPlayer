@@ -6,9 +6,9 @@
 
 | 设备 | 安装文件 | 平台 |
 | --- | --- | --- |
-| 手机 | `LoserPlayer-1.0.19-android-mobile.apk` | Android 7.0 起，ARM64 |
-| 平板 | `LoserPlayer-1.0.19-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
-| Android TV、电视盒子 | `LoserPlayer-1.0.19-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
+| 手机 | `LoserPlayer-1.0.20-android-mobile.apk` | Android 7.0 起，ARM64 |
+| 平板 | `LoserPlayer-1.0.20-android-pad.apk` | Android 7.0 起，32 位或 64 位 ARM，支持横竖屏与分屏 |
+| Android TV、电视盒子 | `LoserPlayer-1.0.20-android-tv.apk` | Android 7.0 起，32 位或 64 位 ARM，带 Leanback 桌面入口 |
 
 三个应用的包名分别是 `dev.loser.player.mobile`、`dev.loser.player.pad` 和 `dev.loser.player.tv`，可以共存，各自保存配置和进度统计。包内没有预置服务器或账户。首次登录请填写原版 Emby 或 MG 的服务地址、用户名和密码。推荐使用 HTTPS。如果填写 HTTP，登录页会要求确认明文传输的风险。
 
@@ -124,7 +124,10 @@
 
 ## 请求分段
 
-本地节点与未标记的 Emby 冷启动通常先请求 1 MiB，MKV 为 4 MiB。大文件连续读取成功后，按总大小和码率逐步增加分段，最大 512 MiB。拖动跳转后缩小分段，已缓存区域不重复填充。网盘非 full 使用最多 512 MiB 的长 Range，明确标记 full 的节点最多 128 MiB。没有文件大小提示时第一次请求也有上限。实际读取量取决于缓存目标和播放行为。
+- 未标记的 Emby 和本地节点通常先取 1 MiB。MKV 从头播放先取 4 MiB，已知需要较大文件头时可取 8 MiB。续播需要重新请求文件头时最多取 1 MiB。
+- 只有明确的本地节点使用智能分段。连续播放时按文件大小和码率逐步扩大请求，最大 512 MiB，拖动跳转后重新从小段开始。
+- 未识别节点取完文件头后直接改用最多 512 MiB 的长 Range，拖动后仍用长段。明确的网盘节点从头播放直接使用长 Range，VFS full 最多 128 MiB，其他网盘最多 512 MiB。
+- 请求会在缓存边界、已定位的尾部索引或文件末尾缩短。长请求遇到特定错误时回退到最多 32 MiB 的兼容分段。实际读取量取决于缓存目标和播放行为，下一集预缓存仍使用独立预算。
 
 ## 数据和网络
 

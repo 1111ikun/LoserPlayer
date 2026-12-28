@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS plays (
 CREATE INDEX IF NOT EXISTS plays_scope ON plays(owner,started DESC);
 CREATE TABLE IF NOT EXISTS resume_status (
  item TEXT PRIMARY KEY, play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, pending INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS resume_versions (
+ detail TEXT PRIMARY KEY, file TEXT NOT NULL, play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS play_art (play TEXT PRIMARY KEY REFERENCES plays(id) ON DELETE CASCADE, item TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS traffic (
  play TEXT NOT NULL REFERENCES plays(id) ON DELETE CASCADE, route TEXT NOT NULL,
@@ -155,6 +157,21 @@ func pruneHistory(days int) {
 	}
 }
 
+// Resolve a current detail fingerprint to the file used by a previous play.
+// A cold start still needs fresh detail and the same account / source ID.
+func (c *client) storedVersion(db *sql.DB, q command, src source, detail string) string {
+	if db == nil {
+		return detail
+	}
+	var key string
+	err := db.QueryRow("SELECT file FROM resume_versions JOIN plays ON play=id WHERE detail=? AND owner=? AND media=?",
+		detail, ownerID(c), digest(q.ID+"\x00"+src.Id)).Scan(&key)
+	if err == nil && videoName.MatchString(key+".lpvideo") {
+		return key
+	}
+	return detail
+}
+
 // The reporting queue is independent of the decoder. Every write replaces
 // cumulative totals for this play, so retries cannot double count traffic.
 func (s *stream) saveHistory(q command) error {
@@ -197,6 +214,18 @@ func (s *stream) saveHistory(q command) error {
 	_, err = tx.Exec("INSERT INTO plays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,watched_ms=excluded.watched_ms,position_ms=excluded.position_ms,duration_ms=excluded.duration_ms,received=excluded.received,proxied=excluded.proxied,reused=excluded.reused,ended=excluded.ended", l.id, l.owner, l.media, l.title, l.started, time.Now().Unix(), max(0, q.WatchedMs), max(0, q.Position/10000), max(0, q.Duration/10000), m.Received+m.NextBytes, m.ProxyBytes, m.Reused, q.Completed)
 	if err != nil {
 		return err
+	}
+	// Only a validated start can associate the two server responses. Both
+	// keys include owner, item and source. No URL, token or session is saved.
+	if q.Event == "Start" && s.detailKey != "" && s.cacheKey != "" {
+		if s.detailKey == s.cacheKey {
+			_, err = tx.Exec("DELETE FROM resume_versions WHERE detail=?", s.detailKey)
+		} else {
+			_, err = tx.Exec("INSERT OR REPLACE INTO resume_versions VALUES(?,?,?)", s.detailKey, s.cacheKey, l.id)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if shareID(s.session.item) {
 		if _, err = tx.Exec("INSERT OR IGNORE INTO play_art VALUES(?,?)", l.id, s.session.item); err != nil {
@@ -378,8 +407,8 @@ func (c *client) localPositions(rows []item) {
 	}
 	defer db.Close()
 	owner := ownerID(c)
-	stmt, err := db.Prepare(`SELECT position_ms FROM resume_status JOIN plays ON play=id
-		WHERE item=? AND owner=? AND pending=1 AND ended=0 AND position_ms>0`)
+	stmt, err := db.Prepare(`SELECT position_ms, pending, media FROM resume_status JOIN plays ON play=id
+		WHERE item=? AND owner=? AND ended=0 AND position_ms>0`)
 	if err != nil {
 		return
 	}
@@ -390,7 +419,22 @@ func (c *client) localPositions(rows []item) {
 			continue
 		}
 		var ms int64
-		if stmt.QueryRow(resumeID(c, it.Id), owner).Scan(&ms) == nil && ms > 0 && ms < 1e12 {
+		var pending bool
+		var media string
+		if stmt.QueryRow(resumeID(c, it.Id), owner).Scan(&ms, &pending, &media) != nil {
+			continue
+		}
+		// A direct resume should return to the edition actually watched,
+		// even if the server now lists another edition first.
+		if len(it.MediaSources) > 1 {
+			for _, src := range it.MediaSources {
+				if digest(it.Id+"\x00"+src.Id) == media {
+					it.ResumeSourceId = src.Id
+					break
+				}
+			}
+		}
+		if pending && ms > 0 && ms < 1e12 {
 			pos := ms * 10000
 			if (it.RunTimeTicks <= 0 || pos < it.RunTimeTicks) && pos/10000 != it.UserData.PlaybackPositionTicks/10000 {
 				it.LocalPositionTicks = pos

@@ -59,6 +59,7 @@ type stream struct {
 	versionRoute      *networkPair
 	lane              playbackLane
 	cacheKey          string
+	detailKey         string
 	validated         time.Time
 	activeAt          time.Time
 	backoffUntil      time.Time
@@ -238,7 +239,7 @@ func (s *stream) fetchOnce(dst []byte, off int64, filling bool) (int, error) {
 	}
 	var failures int
 	for {
-		if filling && !s.wants(off, nil) {
+		if filling && s.fillLimit(off, nil) == 0 {
 			return 0, context.Canceled
 		}
 		if err := s.ctx.Err(); err != nil {
@@ -303,18 +304,13 @@ func (s *stream) fetchOnce(dst []byte, off int64, filling bool) (int, error) {
 		}
 		buf := s.scratch[:min(int64(len(s.scratch)), readEnd-from)]
 		if filling {
-			if !s.wants(off, t.cancel) {
+			// Stop reading at the budget, leaving this Range open for the
+			// next decoder read or refill. No timer runs while it is parked.
+			limit := s.fillLimit(off, t.cancel)
+			if limit == 0 {
 				return 0, context.Canceled
 			}
-			s.diskMu.Lock()
-			// Pause an open range at the target. Reuse its socket when
-			// playback advances, instead of a new GET on every sample.
-			left := s.limit - from
-			s.diskMu.Unlock()
-			if left <= 0 {
-				return 0, context.Canceled
-			}
-			buf = buf[:min(int64(len(buf)), left)]
+			buf = buf[:min(int64(len(buf)), limit-from)]
 		}
 		timer := time.AfterFunc(20*time.Second, t.cancel)
 		var n int
@@ -325,6 +321,9 @@ func (s *stream) fetchOnce(dst []byte, off int64, filling bool) (int, error) {
 			n, err = t.body.Read(buf)
 		}
 		timer.Stop()
+		if filling {
+			s.endFillIO()
+		}
 		t.at += int64(n)
 		if err != nil || n == 0 || t.at >= readEnd {
 			if slot == &s.active {
@@ -426,10 +425,6 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 			parent = context.WithValue(parent, mediaPairKey{}, s.lane.current)
 		}
 		ctx, cancel := context.WithCancel(parent)
-		if filling && !s.wants(start, cancel) {
-			cancel()
-			return nil, context.Canceled
-		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 		if err != nil {
 			cancel()
@@ -469,8 +464,16 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 			}
 		}
 		if resp == nil {
+			if filling && s.fillLimit(start, cancel) == 0 {
+				cancel()
+				s.update(func(m *metrics) { s.activeAt = time.Time{} })
+				return nil, context.Canceled
+			}
 			s.update(func(m *metrics) { m.Requests++ })
 			resp, err = s.c.http.Do(mediaRequest(req))
+			if filling {
+				s.endFillIO()
+			}
 		}
 		s.update(func(m *metrics) { s.activeAt = time.Time{} })
 		if err != nil {
@@ -585,7 +588,7 @@ func (s *stream) getRange(start, end int64, filling bool) (*transfer, error) {
 			}
 			s.diskMu.Unlock()
 		}
-		if s.lane.current == nil && s.c.network.active.Load().plain() && kind.adaptive() {
+		if s.lane.current == nil && s.c.network.active.Load().plain() && (kind == storageUnknown || kind.adaptive()) {
 			s.c.node.remember(s.c.root, target)
 		}
 		destination := origin(target)

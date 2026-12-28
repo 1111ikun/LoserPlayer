@@ -37,7 +37,7 @@ func TestRcloneSequence(t *testing.T) {
 		t.Skip("optional loopback rclone comparison")
 	}
 	const length = 128 * mib
-	for _, name := range []string{"longRange", "nextEpisode"} {
+	for _, name := range []string{"local", "unknown", "longRange", "nextEpisode"} {
 		t.Run(name, func(t *testing.T) {
 			var files, meta, upstreamBytes atomic.Int64
 			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +118,12 @@ func TestRcloneSequence(t *testing.T) {
 				return
 			}
 			s := openTestStream(t, "http://"+addr)
-			s.policy.direct = storageCloud
+			switch name {
+			case "local":
+				s.policy.direct = storageLocal
+			case "longRange":
+				s.policy.direct = storageCloud
+			}
 			s.original, _ = url.Parse("http://" + addr + "/movie.bin")
 			s.session.Duration = 320 * 10000000
 			s.prefs = defaults()
@@ -133,7 +138,8 @@ func TestRcloneSequence(t *testing.T) {
 			m := s.snapshot()
 			s.close()
 			t.Logf("player GETs=%d upstream GETs=%d metadata requests=%d body bytes=%d remote bytes=%d", m.Requests, files.Load(), meta.Load(), m.Received, upstreamBytes.Load())
-			if m.Requests != 1 || m.Received != length || files.Load() == 0 {
+			want := map[string]int64{"longRange": 1, "unknown": 2, "local": 7}
+			if m.Requests != want[name] || m.Received != length || files.Load() == 0 {
 				t.Fatal(m)
 			}
 		})

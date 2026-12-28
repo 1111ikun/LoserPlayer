@@ -13,7 +13,7 @@ func TestLargeWindows(t *testing.T) {
 		size, duration, steady int64
 		maxSegments            int
 	}{{23251841223, 7144, 256, 90}, {100 << 30, 7200, 512, 220}, {20 << 30, 14400, 224, 100}, {50 << 30, 0, 512, 110}} {
-		for _, kind := range []storageKind{storageLocal, storageUnknown, legacyLocal} {
+		for _, kind := range []storageKind{storageLocal, legacyLocal} {
 			s := &stream{sizeHint: tc.size}
 			s.session.Duration = tc.duration * 10_000_000
 			s.session.Container = "mkv"

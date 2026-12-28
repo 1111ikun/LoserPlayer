@@ -289,7 +289,7 @@ private data class NodeGroup(val source:Json,val nodes:List<Json>)
                         RemoteAlertDialog(onDismissRequest={close()},title={Heading(if(id.isEmpty())"添加弹幕源" else "编辑弹幕源")},text={
                             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
                                 Field("名称，留空用域名",dmName){if(busy.isEmpty())dmName=it.take(24)}
-                                Field(if(id.isEmpty())"服务根地址，可含 /api/v2" else "新地址，留空保留原地址",danmu,secret=true){if(busy.isEmpty())danmu=it.take(2048)}
+                                Field(if(id.isEmpty())"服务根地址，可含 /api/v2" else "新地址，留空保留原地址",danmu,secret=true){if(busy.isEmpty())danmu=if(tv)it else it.take(2048)}
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                                     Text("弹弹play 签名",color=TextInk)
                                     SettingSwitch(dmSigned,"弹弹play 签名"){if(busy.isEmpty()){

@@ -12,8 +12,21 @@ import (
 	"time"
 )
 
+func TestCompatibleDetail(t *testing.T) {
+	detail := source{Id: "v", ItemId: "m", Container: "mp4", Size: 567, RunTimeTicks: 890, ETag: "A", DateModified: "old"}
+	if !compatibleDetail(detail, source{Id: "v", Container: "mp4"}) || !compatibleDetail(source{Id: "v"}, detail) {
+		t.Fatal("missing optional metadata")
+	}
+	for _, changed := range []source{{Id: "other"}, {Id: "v", ItemId: "x"}, {Id: "v", Container: "mkv"}, {Id: "v", Size: 456},
+		{Id: "v", ETag: "B"}, {Id: "v", DateModified: "new"}, {Id: "v", RunTimeTicks: 891}} {
+		if compatibleDetail(detail, changed) {
+			t.Fatalf("accepted a different version: %+v", changed)
+		}
+	}
+}
+
 func TestResumeWhileChecking(t *testing.T) {
-	for _, test := range []string{"partial", "denied", "changed", "cancel", "cold", "prefix", "new-version", "restart", "cold-restart", "restart-denied"} {
+	for _, test := range []string{"partial", "denied", "changed", "cancel", "sparse", "cold-sparse", "cold", "prefix", "new-version", "restart", "cold-restart", "restart-denied"} {
 		t.Run(test, func(t *testing.T) {
 			isolate(t)
 			prefs := defaults()
@@ -97,10 +110,39 @@ func TestResumeWhileChecking(t *testing.T) {
 				t.Cleanup(func() { s.close(); live.Delete(s.session.Key) })
 				return s
 			}
+			detail := source{Id: "v", Size: size, RunTimeTicks: 300000000, ETag: "detail-only"}
+			if strings.HasSuffix(test, "sparse") {
+				c.lastDetail.store("film", []source{detail})
+			}
 			first := play(0)
 			assertRead(t, first, 0, 256<<10)
 			assertRead(t, first, 12*mib, 256<<10)
+			if test == "cold-sparse" {
+				if err := first.saveHistory(command{Event: "Start"}); err != nil {
+					t.Fatal(err)
+				}
+				c = clientForPlay()
+				c.lastDetail.store("film", []source{detail})
+				changed := detail
+				changed.ETag = "changed"
+				q := command{ID: "film", Source: "v"}
+				key := videoKey(c, q, changed)
+				db, err := openHistory()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if c.storedVersion(db, q, changed, key) != key {
+					t.Fatal("used stale version for changed detail")
+				}
+			}
 			first.close()
+			if test == "cold-sparse" {
+				view, err := c.coverage(command{ID: "film", Text: `[{"Id":"v","Size":33554432,"RunTimeTicks":300000000,"ETag":"detail-only"}]`})
+				if err != nil || !strings.Contains(fmt.Sprint(view), "v 33554432") {
+					t.Fatalf("missing coverage: %v %v", view, err)
+				}
+			}
 			if test == "cold" || test == "prefix" || test == "cold-restart" {
 				c = clientForPlay()
 				if test == "cold" || test == "cold-restart" {

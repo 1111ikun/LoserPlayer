@@ -66,7 +66,7 @@ func legacyStorage(u *url.URL) storageKind {
 }
 func (k storageKind) legacy() bool { return k == legacyCloud || k == legacyLocal }
 func (k storageKind) adaptive() bool {
-	return k == storageUnknown || k == storageLocal || k == legacyLocal
+	return k == storageLocal || k == legacyLocal
 }
 
 type rangePolicy struct {
@@ -139,40 +139,41 @@ func (s *stream) smartWindow(run int) int64 {
 	return min(steady, step[min(run, len(step)-1)]*mib)
 }
 
-// Only completed adjacent responses grow the next window.
+// Wait for the first 206 to identify unmarked storage. Emby's "File" can
+// also be a remote mount, so only confirmed local nodes use the smart ramp.
 func (s *stream) rangeEnd(start, end int64, kind storageKind) int64 {
 	if s.episodeRead {
 		return end
 	}
 	var window int64
-	switch kind {
-	case storageLocal, storageUnknown, legacyLocal:
+	switch {
+	case s.size == 0 && (kind == storageUnknown || kind.adaptive()):
+		window = mib
+		if !s.resume && strings.EqualFold(s.session.Container, "mkv") {
+			window = 4 * mib
+			if s.largeHeader {
+				window = 8 * mib
+			}
+		}
+	case kind.adaptive():
+		// Only completed adjacent responses grow the next local window.
 		run := s.policy.run
 		if start != s.policy.next || kind != s.policy.kind {
 			run = 0
 		}
-		switch {
-		case s.size == 0:
+		if s.resume && start < 4*mib {
 			window = mib
-			if !s.resume && strings.EqualFold(s.session.Container, "mkv") {
-				window = 4 * mib
-				if s.largeHeader {
-					window = 8 * mib
-				}
-			}
-		case s.resume && start < 4*mib:
-			window = mib
-		default:
+		} else {
 			window = s.smartWindow(run)
 			if start < 2*mib {
 				window = min(window, 8*mib)
 			}
 		}
-	case storageFull:
+	case kind == storageFull:
 		window = 128 * mib
-	case storageCloud, legacyCloud:
-		// A missing or stale size hint must not turn the first GET into an
-		// unbounded cloud read. A small STRM file size is not a video size.
+	default:
+		// Both cloud and unmarked playback stay bounded after a seek.
+		// A small STRM file size is not a video size.
 		window = maxSmartRange
 		if s.size == 0 && s.sizeHint >= mib {
 			window = min(window, s.sizeHint)
@@ -192,8 +193,10 @@ func (s *stream) rangeEnd(start, end int64, kind storageKind) int64 {
 
 func (s *stream) rangeRequest(start, limit int64, kind storageKind) (string, int64, bool) {
 	end := s.rangeEnd(start, limit, kind)
-	// Keep the final index request explicit, even when it reaches EOF.
-	if end == 0 || (!s.episodeRead && !s.bounded && !kind.adaptive() && kind != storageFull && end == s.size && s.size > 4096 && s.size <= maxSmartRange) {
+	// Only known cloud routes use the open-ended EOF shortcut. Keep
+	// explicit bounds for generic Emby, including trailing MP4 indexes.
+	openEOF := kind == storageCloud || kind == legacyCloud
+	if end == 0 || (!s.episodeRead && !s.bounded && openEOF && end == s.size && s.size > 4096 && s.size <= maxSmartRange) {
 		return fmt.Sprintf("bytes=%d-", start), end, true
 	}
 	return fmt.Sprintf("bytes=%d-%d", start, end-1), end, false
@@ -211,7 +214,7 @@ func (s *stream) describeRange(kind storageKind) string {
 	case storageCloud, legacyCloud:
 		return "网盘节点 · 长分段"
 	default:
-		return "通用 Emby · 智能分段"
+		return "通用 Emby · 长分段"
 	}
 }
 

@@ -14,11 +14,12 @@ import (
 // no URL or session. Reads never extend its lifetime. A new PlaybackInfo is
 // still required on every play, before any upstream read, subtitle or report.
 type replayHint struct {
-	item     string
-	src      source
-	chapters []chapter
-	route    *networkPair
-	issued   time.Time
+	item      string
+	detailKey string
+	src       source
+	chapters  []chapter
+	route     *networkPair
+	issued    time.Time
 }
 type replayHints struct {
 	sync.Mutex
@@ -36,15 +37,22 @@ func (c *client) replayHint(q command) *replayHint {
 	if h.blocked[q.ID] {
 		return nil
 	}
-	// A fresh version from the current details screen takes precedence over
-	// an older play of the same source ID. This also handles cold restarts.
-	if src, ok := c.lastDetail.version(q.ID, q.Source); ok {
-		return &replayHint{item: q.ID, src: src, route: c.network.active.Load()}
+	// PlaybackInfo may omit fields present in detail (or vice versa). Reuse
+	// its exact version only while the corresponding detail is unchanged.
+	src, ok := c.lastDetail.version(q.ID, q.Source)
+	var detailKey string
+	if ok {
+		detailKey = videoKey(c, q, src)
 	}
+	route := c.network.active.Load()
 	for _, v := range h.entries {
-		if v.item == q.ID && v.src.Id == q.Source && time.Since(v.issued) < versionWindow && v.route == c.network.active.Load() {
+		if v.item == q.ID && v.src.Id == q.Source && time.Since(v.issued) < versionWindow && v.route == route &&
+			(!ok || detailKey == v.detailKey) {
 			return &v
 		}
+	}
+	if ok {
+		return &replayHint{item: q.ID, src: src, route: route, detailKey: detailKey}
 	}
 	return nil
 }
@@ -86,6 +94,7 @@ type playGrant struct {
 
 func (c *client) authorizePlay(ctx context.Context, q command, params map[string]any) (playGrant, error) {
 	route := c.network.active.Load()
+	detail, hasDetail := c.lastDetail.version(q.ID, q.Source)
 	var data info
 	if err := c.call(ctx, "/Items/"+url.PathEscape(q.ID)+"/PlaybackInfo", params, &data); err != nil {
 		return playGrant{}, err
@@ -103,9 +112,23 @@ func (c *client) authorizePlay(ctx context.Context, q command, params map[string
 		if err != nil {
 			return playGrant{}, err
 		}
-		return playGrant{replayHint{q.ID, src, data.Chapters, route, time.Now()}, data.PlaySessionId, target}, nil
+		hint := replayHint{item: q.ID, src: src, chapters: data.Chapters, route: route, issued: time.Now()}
+		if hasDetail && q.Source != "" && compatibleDetail(detail, src) {
+			hint.detailKey = videoKey(c, q, detail)
+		}
+		return playGrant{hint, data.PlaySessionId, target}, nil
 	}
 	return playGrant{}, errors.New("选中的版本不存在或不可播放")
+}
+
+// Missing metadata is common on compatible servers. Conflicting values
+// indicate a different revision, so never associate those two fingerprints.
+func compatibleDetail(a, b source) bool {
+	same := func(x, y string) bool { return x == "" || y == "" || x == y }
+	return a.Id == b.Id && same(a.ItemId, b.ItemId) && same(a.Container, b.Container) &&
+		same(a.ETag, b.ETag) && same(a.DateModified, b.DateModified) &&
+		(a.Size == 0 || b.Size == 0 || a.Size == b.Size) &&
+		(a.RunTimeTicks == 0 || b.RunTimeTicks == 0 || a.RunTimeTicks == b.RunTimeTicks)
 }
 
 // Only the immutable, committed part of a disk file can be read optimistically.

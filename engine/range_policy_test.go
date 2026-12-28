@@ -23,7 +23,7 @@ func TestPerPlaybackRangePolicies(t *testing.T) {
 		{"", "local", "", []string{"bytes=0-1048575", "bytes=1048576-9437183"}, "本地节点"},
 		{"", "cloud", "full", []string{"bytes=0-134217727"}, "网盘节点 · 128 MiB"},
 		{"", "cloud", "off", []string{"bytes=0-536870911"}, "网盘"},
-		{"", "", "", []string{"bytes=0-1048575", "bytes=1048576-9437183"}, "通用 Emby"},
+		{"", "", "", []string{"bytes=0-1048575", "bytes=1048576-537919487"}, "通用 Emby · 长分段"},
 	} {
 		t.Run(tc.route+tc.storage+tc.vfs, func(t *testing.T) {
 			var got []string
@@ -183,5 +183,114 @@ func TestCloudBackoffStopsRetry(t *testing.T) {
 	}
 	if n.Load() != 1 {
 		t.Fatal("repeated GET while on cooldown")
+	}
+}
+
+func TestUnknownHeaderThenLongRanges(t *testing.T) {
+	const size = 10 << 30
+	for _, tc := range []struct {
+		container     string
+		resume, large bool
+		first         int64
+	}{
+		{"mp4", false, false, mib},
+		{"mkv", false, false, 4 * mib},
+		{"MKV", false, true, 8 * mib},
+		{"mkv", true, true, mib},
+	} {
+		s := &stream{resume: tc.resume, largeHeader: tc.large, sizeHint: size}
+		s.session.Container = tc.container
+		if _, end, open := s.rangeRequest(0, 0, storageUnknown); open || end != tc.first {
+			t.Fatalf("startup %+v: end=%d open=%t", tc, end, open)
+		}
+		s.size = size
+		for _, start := range []int64{tc.first, tc.first + 512*mib, 3 << 30} {
+			if _, end, open := s.rangeRequest(start, size, storageUnknown); open || end-start != 512*mib {
+				t.Fatalf("body %+v: offset=%d end=%d open=%t", tc, start, end, open)
+			}
+		}
+		if end := s.rangeEnd(size-mib, size, storageUnknown); end != size {
+			t.Fatal("overran EOF", end)
+		}
+		if end := s.rangeEnd(3<<30, (3<<30)+mib, storageUnknown); end != (3<<30)+mib {
+			t.Fatal("overran cached gap", end)
+		}
+	}
+}
+
+// The first response can provide the first reliable storage classification.
+func TestStorageFromFirstResponse(t *testing.T) {
+	for _, tc := range []struct {
+		storage string
+		want    storageKind
+		window  int64
+	}{
+		{"local", storageLocal, 8 * mib},
+		{"cloud", storageCloud, 512 * mib},
+		{"", storageUnknown, 512 * mib},
+	} {
+		t.Run("header-"+tc.storage, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				want := "bytes=0-1048575"
+				if n == 1 {
+					w.Header().Set("X-MediaStation-Storage", tc.storage)
+				} else {
+					want = fmt.Sprintf("bytes=%d-%d", mib, mib+tc.window-1)
+				}
+				if n > 2 || r.Method != "GET" || r.Header.Get("Range") != want {
+					t.Errorf("unexpected request %d: %s %s, want %s", n, r.Method, r.Header.Get("Range"), want)
+				}
+				var a, b int64
+				readTestRange(r.Header.Get("Range"), &a, &b)
+				send(w, a, min(b, a+mib-1), 10<<30)
+			}))
+			defer srv.Close()
+			s := openTestStream(t, srv.URL)
+			defer s.close()
+			assertRead(t, s, 0, mib+1)
+			if s.policy.kind != tc.want || calls.Load() != 2 {
+				t.Fatal(s.snapshot())
+			}
+		})
+	}
+}
+
+func TestUnknownLongRangeCompatibility(t *testing.T) {
+	const size = 4 << 30
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		var a, b int64
+		readTestRange(r.Header.Get("Range"), &a, &b)
+		switch n {
+		case 1:
+			if a != 0 || b != mib-1 {
+				t.Error("unexpected header", a, b)
+			}
+		case 2:
+			if a != mib || b-a+1 != 512*mib {
+				t.Error("expected long range", a, b)
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		case 3, 4:
+			if b-a+1 != 32*mib || (n == 3 && a != mib) || (n == 4 && a != 2<<30) {
+				t.Error("fallback", a, b)
+			}
+		default:
+			t.Error("extra attempt", n)
+		}
+		send(w, a, min(b, a+mib-1), size)
+	}))
+	defer srv.Close()
+	s := openTestStream(t, srv.URL)
+	defer s.close()
+	assertRead(t, s, 0, mib+1)
+	assertRead(t, s, 2<<30, 4096)
+	if calls.Load() != 4 || !s.bounded || !strings.HasPrefix(s.snapshot().ReadPolicy, "兼容分段") {
+		t.Fatal(s.snapshot())
 	}
 }

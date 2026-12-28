@@ -281,7 +281,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         if(handoff!=null)loadTime=handoff.startedAt
         appScope.launch(Dispatchers.Main.immediate){
             try{
-                val it=handoff?.item?:Api.detail(id)
+                val it=handoff?.item?.await()?:Api.detail(id)
                 if(gen!=generation || closed || owner!=Api.login){
                     handoff?.let{job->Api.call("close","Key" to job.result.await().n("Key"))}
                     return@launch
@@ -303,7 +303,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     loading=false
                     return@launch
                 }
-                val version=if(src.isEmpty())it.preferredSource()?:json() else
+                val version=if(src.isEmpty())it.preferredSource(resume=direct && ticks>0)?:json() else
                     sources.firstOrNull{v->v.s("Id")==src}?:error("原版本已不可用，请返回详情选择其他版本")
                 source=version.s("Id")
                 val result=handoff?.result?.await()?:Api.authorize(applicationContext,owner,it,source,ticks,requestedAudio,requestedSub,consecutive)
@@ -433,7 +433,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         releaseBackend()
         if(key!=0L) {
             report("Stopped",done)
-            if(ready && !stats.b("Rejected"))Api.trackPosition(detail.s("Id"),if(done)0L else position*10000)
+            if(ready && !stats.b("Rejected"))Api.trackPosition(detail.s("Id"),if(done)0L else position*10000,source)
         }
         key=0
     }
@@ -653,7 +653,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         // The previous Activity can resume before our onStop callback.
         if(!closed){
             closed=true
-            if(ready && key>0)Api.trackPosition(detail.s("Id"),position*10000)
+            if(ready && key>0)Api.trackPosition(detail.s("Id"),position*10000,source)
             // Stop reads now. The surface and Stopped report can finish later.
             if(key>0)Native.cancel(key)
         }
@@ -1151,7 +1151,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     items(feed.rows,key={it.s("Id")}){ep->
                         val selected=ep.s("Id")==id
                         Text(listOf(ep.episodeCode(),ep.episodeTitle()).filter{it.isNotBlank()}.joinToString("    ")+if(selected)"    正在播放" else "",
-                            Modifier.fillMaxWidth().then(if(selected)Modifier.focusRequester(current) else Modifier).action(selected){
+                            Modifier.fillMaxWidth().then(if(selected)Modifier.focusRequester(current) else Modifier).action(selected && !tv){
                                 menu="";controls()
                                 if(!selected)playEpisode(ep)
                             }.padding(14.dp),color=if(selected)Lime else Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)

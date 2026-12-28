@@ -3,6 +3,7 @@ package dev.loser.player
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Paint
+import android.graphics.Bitmap
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.net.Uri
@@ -19,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -53,7 +55,8 @@ internal data class DanmuCue(val item:MeasuredDanmu,val lane:Int,val start:Doubl
 
 // Video time selects cues. Travel and lane occupancy use unpaused real time,
 // so a speed change (including temporary fast-forward) never moves a cue.
-internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val width:Float,lanes:Int){
+internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val width:Float,lanes:Int,
+                            private val smoothFrames:Boolean=false){
     private val free=DoubleArray(lanes)
     private val clear=DoubleArray(lanes)
     private val active=ArrayList<DanmuCue>()
@@ -64,6 +67,15 @@ internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val w
     private var lastPos=0L
     private var playing=false
     private var elapsed=0.0
+    private var frameStep=0.0
+    private fun travelStep(dt:Double):Double{
+        if(!smoothFrames || dt<=0)return dt
+        // Spread a missed TV vsync across subsequent frames. At a stable cadence
+        // the sum converges back to real elapsed time, independent of video fps.
+        if(dt>85){frameStep=0.0;return dt}
+        frameStep=if(frameStep==0.0)dt else frameStep+(dt-frameStep)*.2
+        return frameStep
+    }
 
     fun x(cue:DanmuCue):Float=if(cue.item.line.mode==1)
         (width*(1-(elapsed-cue.start)/travel)).toFloat() else (width-cue.item.width)/2f
@@ -81,6 +93,7 @@ internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val w
             free.fill(Double.NEGATIVE_INFINITY)
             clear.fill(Double.NEGATIVE_INFINITY)
             active.clear()
+            frameStep=0.0
             elapsed=0.0
             var lo=0
             var hi=lines.size
@@ -90,7 +103,8 @@ internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val w
                 if(lines[mid].line.at<earliest)lo=mid+1 else hi=mid
             }
             cursor=lo
-        }else if(running && playing)elapsed+=dt
+        }else if(running && playing)elapsed+=travelStep(dt)
+        else frameStep=0.0
         lastTime=now;lastPos=pos;playing=running
         for(i in active.lastIndex downTo 0)if(active[i].end<=elapsed)active.removeAt(i)
         while(cursor<lines.size && lines[cursor].line.at<=pos){
@@ -281,6 +295,57 @@ private class CueNodes(private val paint:Paint,private val alpha:Int,private val
     }
 }
 
+// Some TV renderers snap even translated text display lists to pixel boundaries.
+// Filter the finished outline, glyphs and emoji together at fractional x positions.
+// Keep only visible cues, with a fixed ceiling even on a 4K display.
+private class TvCueCache(private val paint:Paint,private val alpha:Int,private val colors:Boolean){
+    private val stamps=java.util.IdentityHashMap<DanmuCue,Bitmap>()
+    private val filter=Paint(Paint.FILTER_BITMAP_FLAG)
+    private val pad=kotlin.math.ceil(paint.strokeWidth+2f).toInt()
+    private val baseline=kotlin.math.ceil(-paint.fontMetrics.top).toInt()+pad
+    private val height=baseline+kotlin.math.ceil(paint.fontMetrics.bottom).toInt()+pad
+    private val limit=minOf(6L*1024*1024,Runtime.getRuntime().maxMemory()/24)
+    private var used=0L
+    private var first:DanmuCue?=null
+    private var last:DanmuCue?=null
+    private var count=0
+
+    private fun stamp(cue:DanmuCue):Bitmap?{
+        stamps[cue]?.let{return it}
+        val width=kotlin.math.ceil(cue.item.width).toInt()+2*pad
+        if(width !in 1..4096 || height !in 1..1024 || used+4L*width*height>limit)return null
+        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+        bitmap.density=Bitmap.DENSITY_NONE
+        paintCue(android.graphics.Canvas(bitmap),cue.item.line,paint,alpha,colors,pad.toFloat(),baseline.toFloat())
+        stamps[cue]=bitmap
+        used+=bitmap.allocationByteCount
+        return bitmap
+    }
+
+    fun draw(canvas:android.graphics.Canvas,active:List<DanmuCue>,timeline:DanmuTimeline,lineHeight:Float){
+        if(count!=active.size || first!==active.firstOrNull() || last!==active.lastOrNull()){
+            first=active.firstOrNull()
+            last=active.lastOrNull()
+            count=active.size
+            val entries=stamps.entries.iterator()
+            while(entries.hasNext()){
+                val entry=entries.next()
+                if(active.none{it===entry.key}){
+                    used-=entry.value.allocationByteCount
+                    entries.remove()
+                }
+            }
+        }
+        for(cue in active){
+            val x=timeline.x(cue)
+            val y=((cue.lane+1)*lineHeight).roundToInt().toFloat()
+            val bitmap=stamp(cue)
+            if(bitmap!=null)canvas.drawBitmap(bitmap,x-pad,y-baseline,filter)
+            else paintCue(canvas,cue.item.line,paint,alpha,colors,x,y)
+        }
+    }
+}
+
 @Composable internal fun BoxScope.DanmuLayer(dm:DanmuState,position:Long,running:Boolean,speed:Float,seek:Long){
     if(!dm.enabled || dm.lines.isEmpty())return
     val px=with(LocalDensity.current){dm.size.sp.toPx()}
@@ -292,6 +357,9 @@ private class CueNodes(private val paint:Paint,private val alpha:Int,private val
             strokeJoin=Paint.Join.ROUND
         }
     }
+    // The player samples every 260 ms. A missed poll on a slow TV must not
+    // put the frame loop to sleep before the next sample arrives.
+    val staleMs=if(tv)550L else 350L
     val sampledAt=remember(position,running,speed,seek){System.nanoTime()}
     val latest by rememberUpdatedState(sampledAt)
     val frameTime=remember{mutableLongStateOf(sampledAt)}
@@ -301,13 +369,14 @@ private class CueNodes(private val paint:Paint,private val alpha:Int,private val
         if(running)while(isActive){
             withFrameNanos{time->frameTime.longValue=time}
             val sample=latest
-            if(frameTime.longValue-sample>=350_000_000L){
+            if(frameTime.longValue-sample>=staleMs*1_000_000L){
                 snapshotFlow{latest}.first{it!=sample}
             }
         }
     }
     val alpha=dm.opacity*255/100
-    val nodes=remember(paint,alpha,dm.colors){if(Build.VERSION.SDK_INT>=29)CueNodes(paint,alpha,dm.colors) else null}
+    val tvCues=remember(paint,alpha,dm.colors){if(tv)TvCueCache(paint,alpha,dm.colors) else null}
+    val nodes=remember(paint,alpha,dm.colors){if(!tv && Build.VERSION.SDK_INT>=29)CueNodes(paint,alpha,dm.colors) else null}
     BoxWithConstraints(Modifier.matchParentSize()){
         val width=constraints.maxWidth.toFloat()
         val lineHeight=px*1.32f
@@ -326,16 +395,18 @@ private class CueNodes(private val paint:Paint,private val alpha:Int,private val
                 }
             }
         }
-        val timeline=remember(measured,width,lanes,dm.offset,seek){DanmuTimeline(measured,width,lanes)}
-        Canvas(Modifier.fillMaxSize()){
+        val timeline=remember(measured,width,lanes,dm.offset,seek){DanmuTimeline(measured,width,lanes,smoothFrames=tv)}
+        Canvas(Modifier.fillMaxSize().then(if(tv)Modifier.graphicsLayer() else Modifier)){
             val nanos=if(running)frameTime.longValue else sampledAt
-            val dt=if(running)((nanos-sampledAt)/1_000_000L).coerceIn(0L,350L) else 0L
+            val dt=if(running)((nanos-sampledAt)/1_000_000L).coerceIn(0L,staleMs) else 0L
             val pos=position-dm.offset+(dt*speed).toLong()
             val canvas=drawContext.canvas.nativeCanvas
             // A stalled player can repeat the same sample without reporting a
             // pause. Freeze the travel clock before the frame loop sleeps.
-            val active=timeline.frameNanos(pos,nanos,running && dt<350L,speed)
-            if(Build.VERSION.SDK_INT>=29 && canvas.isHardwareAccelerated && nodes!=null){
+            val active=timeline.frameNanos(pos,nanos,running && dt<staleMs,speed)
+            if(tvCues!=null){
+                tvCues.draw(canvas,active,timeline,lineHeight)
+            }else if(Build.VERSION.SDK_INT>=29 && canvas.isHardwareAccelerated && nodes!=null){
                 nodes.draw(canvas,active,timeline,lineHeight)
             }else for(cue in active){
                 paintCue(canvas,cue.item.line,paint,alpha,dm.colors,timeline.x(cue).roundToInt().toFloat(),

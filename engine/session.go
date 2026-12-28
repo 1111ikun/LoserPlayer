@@ -507,8 +507,21 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 			h = &replayHint{item: q.ID, src: src, route: c.network.active.Load()}
 		}
 	}
+	var key string
 	if h != nil && prefs.mode() != "memory" {
-		key := videoKey(c, q, h.src)
+		key = videoKey(c, q, h.src)
+		if h.issued.IsZero() && h.detailKey != "" && !preloaded {
+			db, _ := openHistory()
+			stored := c.storedVersion(db, q, h.src, key)
+			if db != nil {
+				db.Close()
+			}
+			if stored != key {
+				key = stored
+				// A tag from detail alone cannot verify the previous grant.
+				h.src.ETag, h.src.DateModified = "", ""
+			}
+		}
 		retireCancelled(key)
 		if st, e := os.Lstat(filepath.Join(dir, videoFolder, key+".lpvideo")); e == nil && st.Mode().IsRegular() {
 			d = prefs.openCache(dir, key)
@@ -537,9 +550,9 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	if preparing && !c.canPrepare(grant) {
 		return nil, context.Canceled
 	}
-	key := videoKey(c, q, src)
 	restore := time.Now()
 	if !cached {
+		key = videoKey(c, q, src)
 		retireCancelled(key)
 		if q.DiskNext {
 			preloaded = c.promoteEpisode(dir, q, src)
@@ -548,6 +561,9 @@ func (c *client) openPlayback(parent context.Context, q command, prefs settings,
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &stream{cacheKey: key, log: newPlayLog(c, q, src.Id), ctx: ctx, cancel: cancel, cache: d, prefs: prefs, bitrate: src.Bitrate, sizeHint: src.Size, c: c, start: time.Now(), original: grant.target, resume: q.Position > 0, stats: metrics{InfoMs: ms}}
+	if d.store != nil {
+		s.detailKey = grant.detailKey
+	}
 	s.preparing, s.constrained = preparing, q.Metered || q.Constrained
 	s.largeHeader = !s.constrained && c.largeHeaders.contains(key)
 	p := playback{mirrorID: q.MirrorID, AutoNext: prefs.AutoNext, Intro: prefs.Intro, Credits: prefs.Credits, dir: dir, Speed: prefs.Speed, Jump: prefs.Jump, Software: prefs.Software, Fullscreen: prefs.Fullscreen, Key: seq.Add(1), item: q.ID, source: src.Id, session: grant.session, Container: src.Container, Duration: src.RunTimeTicks, subs: map[int]track{}, mu: &sync.Mutex{}}

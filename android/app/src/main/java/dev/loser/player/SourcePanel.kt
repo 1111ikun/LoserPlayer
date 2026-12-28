@@ -85,8 +85,12 @@ internal fun Json.tracksOf(kind:String)=list("MediaStreams").filter{
     }
 }
 
-internal fun Json.preferredSource():Json? {
+internal fun Json.preferredSource(resume:Boolean=false):Json? {
     val sources=list("MediaSources")
+    if(resume){
+        val previous=s("ResumeSourceId")
+        if(previous.isNotBlank())sources.firstOrNull{it.s("Id")==previous}?.let{return it}
+    }
     val id=s("PreferredSourceId")
     return sources.firstOrNull{id.isNotEmpty() && it.s("Id")==id}?:sources.firstOrNull()
 }
@@ -94,12 +98,12 @@ internal fun Json.preferredSource():Json? {
 internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=item.progress(),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false,direct:Boolean=false){
     val id=item.s("Id")
     val known=if(quick)Api.recentDetail(id) else item
-    val source=src.ifEmpty{known?.preferredSource()?.s("Id").orEmpty()}
+    val source=src.ifEmpty{known?.preferredSource(resume=direct && ticks>0)?.s("Id").orEmpty()}
     val cmd=Intent(context,PlayerActivity::class.java).putExtra("id",id).putExtra("src",source)
         .putExtra("ticks",ticks).putExtra("direct",direct).putExtra("owner",Api.login).putExtra("label",item.display())
     audio?.let{cmd.putExtra("audio",it)}
     subtitle?.let{cmd.putExtra("subtitle",it)}
-    val ticket=if(known!=null)Api.beginLaunch(context,known,source,ticks,audio,subtitle)?:return else 0L
+    val ticket=if(known!=null || direct)Api.beginLaunch(context,known?:item,source,ticks,audio,subtitle,fetchDetail=known==null)?:return else 0L
     try{context.startActivity(cmd.putExtra("ticket",ticket))}
     catch(e:android.content.ActivityNotFoundException){
         Api.discardLaunch(ticket)

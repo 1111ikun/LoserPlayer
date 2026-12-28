@@ -35,7 +35,7 @@ Copy-Item "$bin/loser-player.exe" "$bin/LoserPlayer.exe"
 
 Linux 下先执行 `export GOFLAGS="-tags=no_tailscale,no_easytier,no_zerotier"`。交叉编译时同样使用 Windows GNU target，Rust 链接器设置 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc，Go 设置 GOOS=windows、GOARCH=amd64、CGO_ENABLED=1、CC=x86_64-w64-mingw32-gcc。编译输出只需 EXE、两个 DLL、controls.lua、fonts 以及说明文件和版权声明。
 
-在 PowerShell 运行 `python tools/package_windows.py "$bin" LoserPlayer-1.0.19-win-x64.zip` 生成本地 ZIP。输出文件名按当前版本调整。脚本会将两个字体合并一次，只打包更新器支持的文件，附上依赖许可。有 7-Zip 时自动使用高压缩率的标准 Deflate，也可通过 `--sevenzip` 指定 7z 可执行文件的绝对路径。否则使用 Python 自带的 ZIP 压缩。
+在 PowerShell 运行 `python tools/package_windows.py "$bin" LoserPlayer-1.0.20-win-x64.zip` 生成本地 ZIP。输出文件名按当前版本调整。脚本会将两个字体合并一次，只打包更新器支持的文件，附上依赖许可。有 7-Zip 时自动使用高压缩率的标准 Deflate，也可通过 `--sevenzip` 指定 7z 可执行文件的绝对路径。否则使用 Python 自带的 ZIP 压缩。
 
 ## 网络测试
 
@@ -110,7 +110,7 @@ Go 测试及 DLL 构建需开启 cgo，SQLite 由驱动直接编入 DLL。普通
 
     LP_TEST_RCLONE=1 go -C engine test -run '^TestRcloneSequence$' -count=5 -v
 
-包含真实 rclone HTTP 服务和本地模拟上游，VFS 选项为 --buffer-size 32M、--vfs-cache-mode off、--vfs-read-chunk-size 64M、--vfs-read-chunk-size-limit 1G、--dir-cache-time 10m。记录各次的 player GETs、upstream GETs、metadata requests 和 remote bytes。服务端有预读，remote bytes 会随调度而变。不能由该测试推断生产网盘的 API 计费次数。
+测试用同一份 128 MiB 合成视频对比本地智能分段、未知节点先取文件头再用长段、已标记网盘直接用长段，并单独检查下一集预缓存。测试使用真实 rclone HTTP 服务和本地模拟上游，VFS 选项为 --buffer-size 32M、--vfs-cache-mode off、--vfs-read-chunk-size 64M、--vfs-read-chunk-size-limit 1G、--dir-cache-time 10m。记录各次的 player GETs、upstream GETs、metadata requests 和 remote bytes。服务端有预读，remote bytes 会随调度而变。不能由该测试推断生产网盘的 API 计费次数。
 
 公网 Cloudflare 测试每轮可能消耗约 200 MB 样本流量。窗口测试可用短片和多个样例目录，依次检查选集、正常播完、末集退出、滚动位置恢复、播放中清理及统计更新。
 

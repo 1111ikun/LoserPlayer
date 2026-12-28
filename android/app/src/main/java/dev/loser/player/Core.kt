@@ -162,12 +162,13 @@ internal object Api {
     }
     var restoreAttempted=false
     var resumeRows:List<Json> = emptyList()
-    private val lastDetails=LruCache<String,Json>(8)
+    private data class DetailSnapshot(val item:Json,val fetched:Long)
+    private val lastDetails=LruCache<String,DetailSnapshot>(8)
 
     // Start exactly one fresh, authorized play request at the point of the
     // user action. Activity startup and screen rotation can run in parallel.
     // Ownership moves to the Activity once, never through saved instance state.
-    data class Launch(val ticket:Long,val account:Long,val item:Json,val startedAt:Long,val result:Deferred<Json>)
+    data class Launch(val ticket:Long,val account:Long,val id:String,val item:Deferred<Json>,val startedAt:Long,val result:Deferred<Json>)
     private var pending:Launch?=null
     private var nextTicket=0L
     fun metered(context:Context)=context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
@@ -183,14 +184,21 @@ internal object Api {
             "Constrained" to constrained,"AutoAdvance" to autoAdvance,
             "Chapters" to playbackChapters(item,version),"Metered" to limited,"FastResume" to context.preferences.getBoolean("instantResume",true))
     }
-    fun beginLaunch(context:Context,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?):Long?{
+    fun beginLaunch(context:Context,item:Json,src:String,ticks:Long,audio:Int?,sub:Int?,fetchDetail:Boolean=false):Long?{
         if(pending!=null || login==0L)return null
         val owner=login
         val ticket=++nextTicket
         val app=context.applicationContext
         val start=android.os.SystemClock.elapsedRealtime()
-        val result=appScope.async{authorize(app,owner,item,src,ticks,audio,sub)}
-        pending=Launch(ticket,owner,item,start,result)
+        val id=item.s("Id")
+        // A direct resume can overlap an uncached detail lookup with Activity creation.
+        val details=if(fetchDetail)appScope.async{detail(id,account=owner)} else CompletableDeferred(item)
+        val result=appScope.async{
+            val resolved=details.await()
+            val source=if(fetchDetail && ticks>0 && src.isEmpty())resolved.preferredSource(resume=true)?.s("Id").orEmpty() else src
+            authorize(app,owner,resolved,source,ticks,audio,sub)
+        }
+        pending=Launch(ticket,owner,id,details,start,result)
         appScope.launch(Dispatchers.Main.immediate){
             delay(15000)
             discardLaunch(ticket)
@@ -198,7 +206,7 @@ internal object Api {
         return ticket
     }
     fun consumeLaunch(id:String,ticket:Long):Launch?{
-        val job=pending?.takeIf{it.ticket==ticket && it.account==login && it.item.s("Id")==id}?:return null
+        val job=pending?.takeIf{it.ticket==ticket && it.account==login && it.id==id}?:return null
         pending=null
         return job
     }
@@ -267,18 +275,24 @@ internal object Api {
         if(lastPosition?.id==id)lastPosition=null
         lastDetails.remove("$login/$id")
     }
-    fun trackPosition(id:String,ticks:Long) {
+    fun trackPosition(id:String,ticks:Long,source:String) {
         lastPosition=Recent(login,id,ticks,android.os.SystemClock.elapsedRealtime())
+        val key="$login/$id"
+        val snapshot=lastDetails.get(key)?:return
+        if(source.isNotEmpty() && snapshot.item.s("ResumeSourceId")!=source && snapshot.item.list("MediaSources").size>1)
+            lastDetails.put(key,snapshot.copy(item=snapshot.item.copy().put("ResumeSourceId",source)))
     }
-    suspend fun detail(id:String,draft:Json?=null):Json {
-        val account=login
+    suspend fun detail(id:String,draft:Json?=null,account:Long=login):Json {
         val item=call("detail","LoginID" to account,"ID" to id,
             "Previous" to draft?.optJSONObject("Previous"),"Series" to draft?.s("Series"),
             "Audio" to draft?.opt("Audio"),"Subtitle" to draft?.opt("Subtitle"))
-        if(account==login && item.list("MediaSources").isNotEmpty())lastDetails.put("$account/$id",item)
+        if(account==login && item.list("MediaSources").isNotEmpty())lastDetails.put("$account/$id",DetailSnapshot(item,android.os.SystemClock.elapsedRealtime()))
         return withPosition(item)
     }
-    fun recentDetail(id:String)=lastDetails.get("$login/$id")
+    // Refresh before the engine's ten-minute version snapshot expires.
+    fun recentDetail(id:String)=lastDetails.get("$login/$id")?.takeIf{
+        android.os.SystemClock.elapsedRealtime()-it.fetched<9*60_000L
+    }?.item
 
     fun withPosition(value:Json):Json {
         if(value.n("LocalPositionTicks")>0L)return value

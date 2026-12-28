@@ -77,18 +77,29 @@ func (s *stream) buffer(q command) {
 	}
 }
 
-// diskMu protects the cancellation handle even while Do or Read is blocked.
-func (s *stream) wants(off int64, cancel context.CancelFunc) bool {
+// Check the budget and arm cancellation for a blocking Do or Read in one
+// critical section. A zero limit means the decoder no longer wants this fill.
+func (s *stream) fillLimit(off int64, cancel context.CancelFunc) int64 {
 	s.diskMu.Lock()
 	defer s.diskMu.Unlock()
+	if s.ctx.Err() != nil || off < s.cursor || off >= s.limit {
+		return 0
+	}
 	s.abortFill = cancel
-	return s.ctx.Err() == nil && off >= s.cursor && off < s.limit
+	return s.limit
+}
+
+// The decoder can take over the same response as soon as we release mu.
+// Clear the speculative handle before writing the cache or handing it back.
+func (s *stream) endFillIO() {
+	s.diskMu.Lock()
+	s.abortFill = nil
+	s.diskMu.Unlock()
 }
 
 func (s *stream) fill(off int64) {
 	defer func() {
 		s.diskMu.Lock()
-		s.abortFill = nil
 		s.filling = false
 		s.diskMu.Unlock()
 	}()
