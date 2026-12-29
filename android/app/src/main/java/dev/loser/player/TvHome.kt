@@ -247,28 +247,42 @@ private class TvSection(library:Json){
         latest.take(cards).forEach{launch{warm(it,false)}}
         libs.take(5).forEach{launch{warm(it,true)}}
     }
-    // Load only the window the remote is approaching. Each section has its
-    // own state, so arriving data cannot invalidate already visible shelves.
-    val requests=remember(sections){Semaphore(2)}
+    // A shelf needs metadata to take D-pad focus. Give small JSON responses a
+    // longer lead than images so a slow server can get ahead of the next key.
+    val requests=remember(sections){Semaphore(3)}
     val firstRow by rememberUpdatedState(first)
     LaunchedEffect(state,sections,cards,r.refresh){
         val requested=mutableSetOf<String>()
-        snapshotFlow{(state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0)-firstRow}.collect{last->
-            val through=(last+2).coerceAtMost(sections.lastIndex)
-            for(i in maxOf(0,through-4)..through){
+        val warmed=mutableSetOf<String>()
+        var slow by mutableStateOf(false)
+        fun lastShelf()=(state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:0)-firstRow
+        snapshotFlow{lastShelf() to slow}.collect{(last,behind)->
+            val through=minOf(sections.lastIndex,if(behind)maxOf(5,last+6) else maxOf(2,last+3))
+            val start=maxOf(0,last-2)
+            for(i in start..through){
                 val section=sections[i]
-                if(!requested.add(section.id))continue
-                launch{
+                if(requested.add(section.id))launch{
                     val items=requests.withPermit{
                         ensureActive()
-                        runCatching{Api.browse("shelf",section.id).list("Items")}.getOrElse{section.items.orEmpty()}
+                        val began=android.os.SystemClock.elapsedRealtime()
+                        runCatching{Api.browse("shelf",section.id).list("Items")}.onSuccess{
+                            if(android.os.SystemClock.elapsedRealtime()-began>650)slow=true
+                        }.getOrElse{section.items.orEmpty()}
                     }
                     ensureActive()
-                    // Delay structural remeasure until the D-pad scroll settles if we have a row.
                     if(section.items!=null && state.isScrollInProgress)
                         snapshotFlow{state.isScrollInProgress}.first{!it}
                     section.items=items
-                    items.take(cards).forEach{launch{warm(it,false)}}
+                }
+                // Only prepare the nearest artwork. Avoid a backlog of decodes
+                // for rows the user has already passed.
+                if(i>last+2 || !warmed.add(section.id))continue
+                launch{
+                    val items=snapshotFlow{section.items}.first{it!=null}.orEmpty()
+                    if(i<lastShelf()-2)return@launch
+                    items.take(cards).forEach{item->launch{
+                        if(i>=lastShelf()-2)warm(item,false)
+                    }}
                 }
             }
         }
