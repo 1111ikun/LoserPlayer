@@ -9,7 +9,10 @@ use windows::{
     Win32::{
         Foundation::{HMODULE, HWND, POINT},
         Graphics::{
-            Direct2D::{Common::D2D1_COLOR_F, *},
+            Direct2D::{
+                Common::{D2D1_COLOR_F, D2D_RECT_F},
+                *,
+            },
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
             DirectComposition::*,
@@ -18,7 +21,7 @@ use windows::{
         },
     },
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 #[derive(Default)]
 pub struct Overlay {
@@ -67,7 +70,9 @@ impl Overlay {
 struct Sprite {
     visual: IDCompositionVisual2,
     width: f32,
-    moving: bool,
+    origin: f32,
+    began: i64,
+    velocity: f32,
 }
 struct Scene {
     hwnd: isize,
@@ -108,9 +113,7 @@ impl Scene {
             let device: IDCompositionDesktopDevice = DCompositionCreateDevice2(&d2d)?;
             let target = device.CreateTargetForHwnd(HWND(hwnd as _), true)?;
             let root = device.CreateVisual()?;
-            root.SetBitmapInterpolationMode(
-                DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-            )?;
+            root.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             let fade = device.CreateEffectGroup()?;
             root.SetEffect(&fade)?;
             target.SetRoot(&root)?;
@@ -162,8 +165,15 @@ impl Scene {
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics)?;
             let width = metrics.width.ceil() + pad * 2.;
+            // Preserve the shape of thin stems at fractional screen positions.
+            // Only scrolling text needs extra samples along the motion axis.
+            let samples = if row["scroll"] == true && width <= 4096. {
+                2.
+            } else {
+                1.
+            };
             let surface = self.device.CreateSurface(
-                width as u32,
+                (width * samples) as u32,
                 (metrics.height.ceil() + pad * 2.) as u32,
                 DXGI_FORMAT_B8G8R8A8_UNORM,
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
@@ -195,8 +205,14 @@ impl Scene {
                     },
                     None,
                 )?;
-                let x = offset.x as f32 + pad;
-                let y = offset.y as f32 + pad;
+                dc.SetTransform(&Matrix3x2 {
+                    M11: samples,
+                    M22: 1.,
+                    M31: offset.x as f32,
+                    M32: offset.y as f32,
+                    ..Default::default()
+                });
+                let (x, y) = (pad, pad);
                 let border = (size * 0.045).round().clamp(1., 5.);
                 for (dx, dy) in [
                     (-1., 0.),
@@ -234,12 +250,26 @@ impl Scene {
             surface.EndDraw()?;
             draw?;
             let visual = self.device.CreateVisual()?;
-            visual.SetContent(&surface)?;
+            if samples > 1. {
+                // Keep the parent animation in physical screen pixels.
+                let ink = self.device.CreateVisual()?;
+                ink.SetContent(&surface)?;
+                ink.SetTransform2(&Matrix3x2 {
+                    M11: 1. / samples,
+                    M22: 1.,
+                    ..Default::default()
+                })?;
+                visual.AddVisual(&ink, true, None)?;
+            } else {
+                visual.SetContent(&surface)?;
+            }
             visual.SetOffsetY2((number(row, "y") - pad).round())?;
             Ok(Sprite {
                 visual,
                 width,
-                moving: false,
+                origin: 0.,
+                began: 0,
+                velocity: 0.,
             })
         }
     }
@@ -247,21 +277,38 @@ impl Scene {
         let width = number(frame, "width").clamp(1., 16384.);
         let size = number(frame, "size").round().clamp(8., 160.);
         let opacity = number(frame, "opacity").clamp(0., 1.);
-        let velocity = width / number(frame, "seconds").clamp(3., 30.);
+        // A screen takes 8–16 media seconds, from 4x down to 0.25x.
+        let speed = width / number(frame, "seconds").clamp(2., 64.);
         let running = frame["running"] == true;
         let mut previous = std::mem::take(&mut self.active);
         unsafe {
             // Apply opacity after fill and outline have been composited.
             // Overlapping outline strokes must not darken translucent text.
             self.fade.SetOpacity2(opacity)?;
+            let clip = number(frame, "clip");
+            if clip > 0. {
+                self.root.SetClip2(&D2D_RECT_F {
+                    left: 0.,
+                    top: 0.,
+                    right: clip,
+                    bottom: 16384.,
+                })?;
+            } else {
+                self.root.SetClip(None)?;
+            }
+            let timing = self
+                .device
+                .GetFrameStatistics()
+                .ok()
+                .filter(|s| s.currentTime > 0 && s.timeFrequency > 0);
             for row in rows.iter().take(64) {
                 let Some(id) = row["id"].as_u64() else {
                     continue;
                 };
                 let scroll = row["scroll"] == true;
-                let moving = running && scroll;
+                let velocity = if running && scroll { speed } else { 0. };
                 let mut sp = match previous.remove(&id) {
-                    Some(old) if old.moving == moving => {
+                    Some(old) if old.velocity == velocity => {
                         self.active.insert(id, old);
                         continue;
                     }
@@ -272,20 +319,31 @@ impl Scene {
                         new
                     }
                 };
-                let x = if scroll {
+                // A script message can sit in the mpv queue. At a pause or
+                // speed change continue from the compositor's current position,
+                // even if that message carries an older video timestamp.
+                let x = if let Some(t) = timing.as_ref().filter(|_| sp.began > 0 && scroll) {
+                    let age = (t.currentTime - sp.began).max(0) as f64 / t.timeFrequency as f64;
+                    (sp.origin - sp.velocity * age as f32).max(-sp.width)
+                } else if scroll {
                     number(row, "x")
                 } else {
-                    (width - sp.width) * 0.5
+                    ((width - sp.width) * 0.5).round()
                 };
-                if moving && x > -sp.width {
+                sp.origin = x;
+                sp.began = timing.as_ref().map_or(0, |t| t.currentTime);
+                if velocity > 0. && x > -sp.width {
                     let curve = self.device.CreateAnimation()?;
+                    if sp.began > 0 && curve.SetAbsoluteBeginTime(sp.began).is_err() {
+                        sp.began = 0;
+                    }
                     curve.AddCubic(0., x, -velocity, 0., 0.)?;
                     curve.End(((x + sp.width) / velocity) as f64, -sp.width)?;
                     sp.visual.SetOffsetX(&curve)?;
                 } else {
-                    sp.visual.SetOffsetX2(x.round())?;
+                    sp.visual.SetOffsetX2(x)?;
                 }
-                sp.moving = moving;
+                sp.velocity = velocity;
                 self.active.insert(id, sp);
             }
             for old in previous.values() {

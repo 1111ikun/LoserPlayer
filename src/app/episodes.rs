@@ -178,6 +178,7 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
     ui.set_season_idx(idx as i32);
     if ui.get_is_series() {
         ui.set_series_tracks(false);
+        ui.set_resume("".into());
         ui.set_editions(ModelRc::default());
         ui.set_episode_label("".into());
     }
@@ -256,20 +257,9 @@ fn load_page(ui: &WindowUI, idx: usize, offset: usize) {
                     offset + i + 1
                 }
             };
-            let action = if position(&rows[chosen]) > 0 {
-                "继续播放"
-            } else {
-                "播放"
-            };
             let show_choice = ui.get_is_series() || rows[chosen]["Id"] == focus;
             ui.set_suggested_episode(if show_choice { chosen as i32 } else { -1 });
-            let season_no = num(&rows[chosen], "ParentIndexNumber");
-            let short = if season_no > 0 {
-                format!("S{season_no} E{}", number(chosen))
-            } else {
-                format!("第 {} 集", number(chosen))
-            };
-            ui.set_episode_label(format!("{action}    {short}").into());
+            ui.set_episode_label(episode_label(&rows[chosen], number(chosen)).into());
             let cards: Vec<_> = rows
                 .iter()
                 .enumerate()
@@ -354,6 +344,7 @@ fn load_selected_source(ui: &WindowUI, chosen: usize) {
             };
             library::detail(&ui, &detail);
             watch_state(&ui, &detail);
+            update_card(&ui, chosen, &detail);
             ui.set_versions(strings(source_names(srcs)));
             let index = preferred_source(&detail).unwrap_or_default() as i32;
             ui.set_version_idx(index);
@@ -404,6 +395,20 @@ fn load_images(ui: &WindowUI, chosen: usize, cols: usize) {
         );
     }
 }
+fn episode_label(row: &Value, number: usize) -> String {
+    let action = if position(row) > 0 {
+        "继续播放"
+    } else {
+        "播放"
+    };
+    let season = num(row, "ParentIndexNumber");
+    if season > 0 {
+        format!("{action}    S{season} E{number}")
+    } else {
+        format!("{action}    第 {number} 集")
+    }
+}
+
 fn episode_info(it: &Value) -> String {
     let mut parts = Vec::new();
     if it["UserData"]["Played"] == true {
@@ -437,9 +442,17 @@ pub(super) fn refresh_progress(ui: &WindowUI) {
     }) else {
         return;
     };
+    update_card(ui, i, &row);
+}
+
+pub(super) fn update_card(ui: &WindowUI, i: usize, row: &Value) {
     let cards = ui.get_episode_cards();
     if let Some(mut existing) = cards.row_data(i) {
-        let updated = card(&row);
+        let updated = card(row);
+        if ui.get_is_series() && ui.get_suggested_episode() == i as i32 {
+            ui.set_episode_label(episode_label(row, existing.number as usize).into());
+            ui.set_resume(updated.elapsed.clone());
+        }
         existing.elapsed = updated.elapsed;
         existing.badge = if row["UserData"]["Played"] == true {
             "✓".into()
@@ -447,7 +460,7 @@ pub(super) fn refresh_progress(ui: &WindowUI) {
             "".into()
         };
         existing.fraction = updated.fraction;
-        existing.info = episode_info(&row).into();
+        existing.info = episode_info(row).into();
         cards.set_row_data(i, existing);
     }
 }
@@ -554,13 +567,13 @@ pub(super) fn init(ui: &WindowUI) {
                         (ui.get_version_idx(), ui.get_audio_idx(), ui.get_sub_idx());
                     remember_detail(&ui);
                     let resume = position(&episode) > 0;
-                    let local = num(&episode, "LocalPositionTicks");
+                    let local = local_position(&episode);
                     render_detail(&ui, episode, it, DetailMode::Open);
                     ui.set_version_idx(version);
                     set_tracks(&ui, version);
                     ui.set_audio_idx(audio);
                     ui.set_sub_idx(sub);
-                    if local <= 0 {
+                    if idx == -2 || local <= 0 {
                         launch(&ui, idx != -2 && resume)
                     }
                     return;

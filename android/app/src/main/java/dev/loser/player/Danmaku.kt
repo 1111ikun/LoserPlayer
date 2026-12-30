@@ -2,13 +2,7 @@ package dev.loser.player
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.graphics.Paint
-import android.graphics.Bitmap
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
 import android.net.Uri
-import android.os.Build
-import android.graphics.Typeface
 import kotlin.math.roundToInt
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,15 +14,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import java.io.File
 
 internal data class DanmuLine(val at:Int,val mode:Int,val color:Int,val text:String,val faceText:String=""){
@@ -49,79 +39,6 @@ internal fun commentFont(television:Boolean,tablet:Boolean)=when{
     television->DanmuFont(28,250)
     tablet->DanmuFont(20,200)
     else->DanmuFont(18,200)
-}
-internal data class MeasuredDanmu(val line:DanmuLine,val width:Float)
-internal data class DanmuCue(val item:MeasuredDanmu,val lane:Int,val start:Double,val end:Double)
-
-// Video time selects cues. Travel and lane occupancy use unpaused real time,
-// so a speed change (including temporary fast-forward) never moves a cue.
-internal class DanmuTimeline(private val lines:List<MeasuredDanmu>,private val width:Float,lanes:Int,
-                            private val smoothFrames:Boolean=false){
-    private val free=DoubleArray(lanes)
-    private val clear=DoubleArray(lanes)
-    private val active=ArrayList<DanmuCue>()
-    private val travel=8000.0
-    private val span=travel*(1+(lines.maxOfOrNull{it.width}?:0f)/width.coerceAtLeast(1f))
-    private var cursor=0
-    private var lastTime=-1L
-    private var lastPos=0L
-    private var playing=false
-    private var elapsed=0.0
-    private var frameStep=0.0
-    private fun travelStep(dt:Double):Double{
-        if(!smoothFrames || dt<=0)return dt
-        // Spread a missed TV vsync across subsequent frames. At a stable cadence
-        // the sum converges back to real elapsed time, independent of video fps.
-        if(dt>85){frameStep=0.0;return dt}
-        frameStep=if(frameStep==0.0)dt else frameStep+(dt-frameStep)*.2
-        return frameStep
-    }
-
-    fun x(cue:DanmuCue):Float=if(cue.item.line.mode==1)
-        (width*(1-(elapsed-cue.start)/travel)).toFloat() else (width-cue.item.width)/2f
-
-    fun frame(pos:Long,now:Long,running:Boolean,speed:Float)=frameNanos(pos,now*1_000_000L,running,speed)
-
-    fun frameNanos(pos:Long,now:Long,running:Boolean,speed:Float):List<DanmuCue>{
-        if(width<=0 || free.isEmpty() || lines.isEmpty())return emptyList()
-        val rate=speed.toDouble().coerceIn(.25,4.0)
-        val dt=(now-lastTime).coerceAtLeast(0)/1_000_000.0
-        // Sampled positions can lag an extrapolated frame when pause or speed changes.
-        // Explicit seeks already start a fresh timeline.
-        val advanced=if(running && playing)dt*rate else 0.0
-        if(lastTime<0 || (pos!=lastPos && kotlin.math.abs(pos-lastPos-advanced)>maxOf(1600.0,400*rate))){
-            free.fill(Double.NEGATIVE_INFINITY)
-            clear.fill(Double.NEGATIVE_INFINITY)
-            active.clear()
-            frameStep=0.0
-            elapsed=0.0
-            var lo=0
-            var hi=lines.size
-            val earliest=pos-span*rate
-            while(lo<hi){
-                val mid=(lo+hi)/2
-                if(lines[mid].line.at<earliest)lo=mid+1 else hi=mid
-            }
-            cursor=lo
-        }else if(running && playing)elapsed+=travelStep(dt)
-        else frameStep=0.0
-        lastTime=now;lastPos=pos;playing=running
-        for(i in active.lastIndex downTo 0)if(active[i].end<=elapsed)active.removeAt(i)
-        while(cursor<lines.size && lines[cursor].line.at<=pos){
-            val item=lines[cursor++]
-            val line=item.line
-            val start=elapsed-(pos-line.at)/rate
-            val scroll=line.mode==1
-            val lane=free.indices.let{if(line.mode==4)it.reversed() else it}.firstOrNull{
-                start>=if(scroll)free[it] else clear[it]
-            }?:continue
-            val end=start+if(scroll)travel*(1+item.width.toDouble()/width) else 4000.0
-            clear[lane]=end
-            free[lane]=if(scroll)end-travel+260 else end
-            if(end>elapsed)active.add(DanmuCue(item,lane,start,end))
-        }
-        return active
-    }
 }
 
 internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val id:String){
@@ -146,11 +63,12 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
     var colors by mutableStateOf(prefs.getBoolean("dmColors",true))
     var opacity by mutableIntStateOf(prefs.getInt("dmOpacity",85))
     var density by mutableIntStateOf(prefs.getInt("dmDensity",6))
+    var travel by mutableIntStateOf(prefs.getInt("dmTravel",8))
     var block by mutableStateOf(prefs.getString("dmBlock","").orEmpty())
     private var request:Job?=null
     fun save(){
         prefs.edit().putInt("dmArea",area).putInt("dmScale",scale).remove("dmSize").putBoolean("dmFaces",faces).putBoolean("dmColors",colors).putInt("dmOpacity",opacity)
-            .putInt("dmDensity",density).putString("dmBlock",block).apply()
+            .putInt("dmDensity",density).putInt("dmTravel",travel).putString("dmBlock",block).apply()
     }
     private suspend fun importDocument(ctx:Context,uri:Uri):Json=withContext(Dispatchers.IO){
         val file=File.createTempFile("lp-dm-",".tmp",ctx.cacheDir)
@@ -222,6 +140,7 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
                 "dmArea"->dm.area=store.getInt(key,50)
                 "dmOpacity"->dm.opacity=store.getInt(key,85)
                 "dmDensity"->dm.density=store.getInt(key,6)
+                "dmTravel"->dm.travel=store.getInt(key,8)
                 "dmBlock"->dm.block=store.getString(key,"").orEmpty()
             }
         }
@@ -249,173 +168,6 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
     return dm
 }
 
-// Android color emoji can ignore Paint.color. Tint their alpha mask along
-// with the other glyphs in monochrome mode, reusing the same filter.
-private val whiteMask by lazy { PorterDuffColorFilter(android.graphics.Color.WHITE,PorterDuff.Mode.SRC_IN) }
-
-private fun paintCue(canvas:android.graphics.Canvas,line:DanmuLine,paint:Paint,alpha:Int,colors:Boolean,x:Float,y:Float){
-    paint.style=Paint.Style.STROKE
-    paint.color=android.graphics.Color.BLACK
-    paint.alpha=alpha
-    canvas.drawText(line.text,x,y,paint)
-    paint.style=Paint.Style.FILL
-    paint.color=line.foreground(colors,alpha)
-    if(!colors)paint.colorFilter=whiteMask
-    canvas.drawText(line.text,x,y,paint)
-    if(!colors)paint.colorFilter=null
-}
-
-// Record fill and outline once per visible cue. The hardware renderer
-// translates the display list as one unit. No bitmap per library comment.
-@androidx.annotation.RequiresApi(29)
-private class CueNodes(private val paint:Paint,private val alpha:Int,private val colors:Boolean){
-    private val nodes=java.util.IdentityHashMap<DanmuCue,android.graphics.RenderNode>()
-    private val pad=kotlin.math.ceil(paint.strokeWidth+2f).toInt()
-    private val baseline=kotlin.math.ceil(-paint.fontMetrics.top).toInt()+pad
-    private val height=baseline+kotlin.math.ceil(paint.fontMetrics.bottom).toInt()+pad
-    fun draw(canvas:android.graphics.Canvas,active:List<DanmuCue>,timeline:DanmuTimeline,lineHeight:Float){
-        val old=nodes.entries.iterator()
-        while(old.hasNext()){
-            val entry=old.next()
-            if(active.none{it===entry.key})old.remove()
-        }
-        for(cue in active){
-            val node=nodes.getOrPut(cue){android.graphics.RenderNode("danmu")}
-            if(!node.hasDisplayList()){
-                val width=kotlin.math.ceil(cue.item.width).toInt()+2*pad
-                node.setPosition(0,0,width,height)
-                val layer=node.beginRecording()
-                try{paintCue(layer,cue.item.line,paint,alpha,colors,pad.toFloat(),baseline.toFloat())}
-                finally{node.endRecording()}
-            }
-            node.translationX=timeline.x(cue).roundToInt().toFloat()-pad
-            node.translationY=((cue.lane+1)*lineHeight).roundToInt().toFloat()-baseline
-            canvas.drawRenderNode(node)
-        }
-    }
-}
-
-// Some TV renderers snap even translated text display lists to pixel boundaries.
-// Filter the finished outline, glyphs and emoji together at fractional x positions.
-// Keep only visible cues, with a fixed ceiling even on a 4K display.
-private class TvCueCache(private val paint:Paint,private val alpha:Int,private val colors:Boolean){
-    private val stamps=java.util.IdentityHashMap<DanmuCue,Bitmap>()
-    private val filter=Paint(Paint.FILTER_BITMAP_FLAG)
-    private val pad=kotlin.math.ceil(paint.strokeWidth+2f).toInt()
-    private val baseline=kotlin.math.ceil(-paint.fontMetrics.top).toInt()+pad
-    private val height=baseline+kotlin.math.ceil(paint.fontMetrics.bottom).toInt()+pad
-    private val limit=minOf(6L*1024*1024,Runtime.getRuntime().maxMemory()/24)
-    private var used=0L
-    private var first:DanmuCue?=null
-    private var last:DanmuCue?=null
-    private var count=0
-
-    private fun stamp(cue:DanmuCue):Bitmap?{
-        stamps[cue]?.let{return it}
-        val width=kotlin.math.ceil(cue.item.width).toInt()+2*pad
-        if(width !in 1..4096 || height !in 1..1024 || used+4L*width*height>limit)return null
-        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
-        bitmap.density=Bitmap.DENSITY_NONE
-        paintCue(android.graphics.Canvas(bitmap),cue.item.line,paint,alpha,colors,pad.toFloat(),baseline.toFloat())
-        stamps[cue]=bitmap
-        used+=bitmap.allocationByteCount
-        return bitmap
-    }
-
-    fun draw(canvas:android.graphics.Canvas,active:List<DanmuCue>,timeline:DanmuTimeline,lineHeight:Float){
-        if(count!=active.size || first!==active.firstOrNull() || last!==active.lastOrNull()){
-            first=active.firstOrNull()
-            last=active.lastOrNull()
-            count=active.size
-            val entries=stamps.entries.iterator()
-            while(entries.hasNext()){
-                val entry=entries.next()
-                if(active.none{it===entry.key}){
-                    used-=entry.value.allocationByteCount
-                    entries.remove()
-                }
-            }
-        }
-        for(cue in active){
-            val x=timeline.x(cue)
-            val y=((cue.lane+1)*lineHeight).roundToInt().toFloat()
-            val bitmap=stamp(cue)
-            if(bitmap!=null)canvas.drawBitmap(bitmap,x-pad,y-baseline,filter)
-            else paintCue(canvas,cue.item.line,paint,alpha,colors,x,y)
-        }
-    }
-}
-
-@Composable internal fun BoxScope.DanmuLayer(dm:DanmuState,position:Long,running:Boolean,speed:Float,seek:Long){
-    if(!dm.enabled || dm.lines.isEmpty())return
-    val px=with(LocalDensity.current){dm.size.sp.toPx()}
-    val paint=remember(px){
-        Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply{
-            textSize=px
-            typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
-            strokeWidth=(px*.095f).coerceAtLeast(1f)
-            strokeJoin=Paint.Join.ROUND
-        }
-    }
-    // The player samples every 260 ms. A missed poll on a slow TV must not
-    // put the frame loop to sleep before the next sample arrives.
-    val staleMs=if(tv)550L else 350L
-    val sampledAt=remember(position,running,speed,seek){System.nanoTime()}
-    val latest by rememberUpdatedState(sampledAt)
-    val frameTime=remember{mutableLongStateOf(sampledAt)}
-    // Keep a single vsync loop across player position notifications. Use
-    // frame timestamps, not when the UI thread happens to handle the callback.
-    LaunchedEffect(running,seek){
-        if(running)while(isActive){
-            withFrameNanos{time->frameTime.longValue=time}
-            val sample=latest
-            if(frameTime.longValue-sample>=staleMs*1_000_000L){
-                snapshotFlow{latest}.first{it!=sample}
-            }
-        }
-    }
-    val alpha=dm.opacity*255/100
-    val tvCues=remember(paint,alpha,dm.colors){if(tv)TvCueCache(paint,alpha,dm.colors) else null}
-    val nodes=remember(paint,alpha,dm.colors){if(!tv && Build.VERSION.SDK_INT>=29)CueNodes(paint,alpha,dm.colors) else null}
-    BoxWithConstraints(Modifier.matchParentSize()){
-        val width=constraints.maxWidth.toFloat()
-        val lineHeight=px*1.32f
-        val lanes=minOf(dm.density,(constraints.maxHeight*dm.area/100f/lineHeight).toInt().coerceAtLeast(1))
-        var measured by remember(dm.lines,px,dm.block,dm.faces){mutableStateOf(emptyList<MeasuredDanmu>())}
-        LaunchedEffect(px,dm.lines,dm.block,dm.faces){
-            val convert=dm.faces
-            val words=dm.block.split('，',',',' ').filter{it.isNotBlank()}
-            val lines=dm.lines
-            val metric=Paint(paint)
-            measured=withContext(Dispatchers.Default){
-                lines.mapNotNull{line->
-                    val shown=line.displayed(convert)
-                    if(words.any{line.text.contains(it,true) || (line!==shown && shown.text.contains(it,true))}) null
-                    else MeasuredDanmu(shown,metric.measureText(shown.text))
-                }
-            }
-        }
-        val timeline=remember(measured,width,lanes,dm.offset,seek){DanmuTimeline(measured,width,lanes,smoothFrames=tv)}
-        Canvas(Modifier.fillMaxSize().then(if(tv)Modifier.graphicsLayer() else Modifier)){
-            val nanos=if(running)frameTime.longValue else sampledAt
-            val dt=if(running)((nanos-sampledAt)/1_000_000L).coerceIn(0L,staleMs) else 0L
-            val pos=position-dm.offset+(dt*speed).toLong()
-            val canvas=drawContext.canvas.nativeCanvas
-            // A stalled player can repeat the same sample without reporting a
-            // pause. Freeze the travel clock before the frame loop sleeps.
-            val active=timeline.frameNanos(pos,nanos,running && dt<staleMs,speed)
-            if(tvCues!=null){
-                tvCues.draw(canvas,active,timeline,lineHeight)
-            }else if(Build.VERSION.SDK_INT>=29 && canvas.isHardwareAccelerated && nodes!=null){
-                nodes.draw(canvas,active,timeline,lineHeight)
-            }else for(cue in active){
-                paintCue(canvas,cue.item.line,paint,alpha,dm.colors,timeline.x(cue).roundToInt().toFloat(),
-                    ((cue.lane+1)*lineHeight).roundToInt().toFloat())
-            }
-        }
-    }
-}
-
 @Composable internal fun DanmuChoices(label:String,values:List<Int>,current:Int,unit:String="",pick:(Int)->Unit){
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
         Text(label,Modifier.width(63.dp),color=Gray,fontSize=13.sp,maxLines=1)
@@ -439,6 +191,7 @@ private class TvCueCache(private val paint:Paint,private val alpha:Int,private v
         dm.save()
     }
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        DanmuChoices("滚过一屏",listOf(8,10,12,16),dm.travel,"秒"){dm.travel=it;dm.save()}
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Pill("−"){applyScale(dm.scale-5)}
             Field("文字大小 (%)",draft,modifier=Modifier.weight(1f),numeric=true){
@@ -533,7 +286,7 @@ private class TvCueCache(private val paint:Paint,private val alpha:Int,private v
                         item{DanmuChoices("不透明度",listOf(55,70,85,100),dm.opacity,"%"){dm.opacity=it;dm.save()}}
                         item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("底部留给字幕",Modifier.weight(1f),fontSize=13.sp,color=Gray)
-                            Pill("恢复默认"){dm.area=50;dm.density=6;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.save()}
+                            Pill("恢复默认"){dm.area=50;dm.density=6;dm.travel=8;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.save()}
                         }}
                     }
                     1->{

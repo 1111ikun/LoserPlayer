@@ -33,6 +33,12 @@ func (p *pageCache) reset() {
 	p.Unlock()
 }
 
+func (p *pageCache) applyHidden(it *item) {
+	p.Lock()
+	defer p.Unlock()
+	it.UserData.HideFromResume = it.UserData.HideFromResume || p.hidden[it.Id]
+}
+
 func (c *client) page(q command) (any, error) {
 	if q.Kind == "library" && q.Text == "" {
 		q.Text = optionsFor(c).Filters[digest(q.ID)]
@@ -48,14 +54,17 @@ func (c *client) page(q command) (any, error) {
 		c.pages.Unlock()
 	}
 	data, err := c.pages.get(k, func() (any, error) { return c.browse(q) })
-	if page, ok := data.(*itemPage); err == nil && ok && (q.Kind == "latest" || q.Kind == "shelf" || q.Kind == "home-art") {
+	page, ok := data.(*itemPage)
+	if err != nil || !ok {
+		return data, err
+	}
+	resume := q.Kind == "home-resume" || q.Kind == "resume"
+	page = c.pages.withResumeState(page, resume)
+	if q.Kind == "latest" || q.Kind == "shelf" || q.Kind == "home-art" {
 		return c.pages.withHearts(*page), nil
 	}
-	if page, ok := data.(*itemPage); err == nil && ok && (q.Kind == "home-resume" || q.Kind == "resume") {
+	if resume {
 		c.pages.Lock()
-		for _, it := range page.Items {
-			delete(c.pages.hidden, it.Id)
-		}
 		if q.Kind == "resume" && len(page.Items) > 0 {
 			c.pages.resumeLast, c.pages.resumeOffset = page.Items[0].Id, q.Offset
 			if q.Offset == 0 {
@@ -63,13 +72,37 @@ func (c *client) page(q command) (any, error) {
 			}
 		}
 		c.pages.Unlock()
-		copyPage := *page
-		copyPage.Items = append([]item(nil), page.Items...)
-		c.localPositions(copyPage.Items)
-		return &copyPage, nil
+		c.localPositions(page.Items)
 	}
-	return data, err
+	return page, nil
 }
+
+// A Resume request can have started before a successful hide, and some
+// servers return old positions without the flag. Overlay the current login's
+// writes on a copy, preserving both the shared snapshot and watch history.
+func (p *pageCache) withResumeState(page *itemPage, resume bool) *itemPage {
+	p.Lock()
+	defer p.Unlock()
+	if !resume && len(p.hidden) == 0 {
+		return page
+	}
+	out := *page
+	out.Items = make([]item, 0, len(page.Items))
+	for _, row := range page.Items {
+		if p.hidden[row.Id] {
+			row.UserData.HideFromResume = true
+		}
+		if resume && (row.UserData.HideFromResume || row.UserData.Played) {
+			if out.TotalRecordCount > 0 {
+				out.TotalRecordCount--
+			}
+			continue
+		}
+		out.Items = append(out.Items, row)
+	}
+	return &out
+}
+
 func (p *pageCache) get(k pageKey, fetch func() (any, error)) (any, error) {
 	p.Lock()
 	if r := p.rows[k]; r != nil && (r.expires.IsZero() || time.Now().Before(r.expires)) {

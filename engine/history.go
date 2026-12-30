@@ -415,7 +415,7 @@ func (c *client) localPositions(rows []item) {
 	defer stmt.Close()
 	for i := range rows {
 		it := &rows[i]
-		if it.Id == "" {
+		if it.Id == "" || it.UserData.HideFromResume {
 			continue
 		}
 		var ms int64

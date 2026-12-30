@@ -293,9 +293,12 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
             cmd("redraw")
         }
     }
+    fun playhead()=exo?.currentPosition?.coerceAtLeast(0)
+        ?:seconds("time-pos")?.let{(it*1000).toLong().coerceAtLeast(0)}?:pos
+
     fun tick(){
         exo?.let{p->
-            pos=p.currentPosition.coerceAtLeast(0)
+            pos=playhead()
             if(p.duration>0)total=p.duration
             ahead=p.totalBufferedDuration/1000.0
             buffering=p.playbackState==Player.STATE_BUFFERING
@@ -328,7 +331,7 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
         }
         if(flags and 2!=0){loaded=true;firstFrame=true}
         if(loaded){
-            seconds("time-pos")?.let{pos=(it*1000).toLong().coerceAtLeast(0)}
+            pos=playhead()
             seconds("duration")?.let{if(it>0) total=(it*1000).toLong()}
             ahead=seconds("demuxer-cache-duration")?:0.0
             val now=SystemClock.elapsedRealtime()
@@ -345,7 +348,7 @@ internal class Backend(private val ctx:Context,private val view:SurfaceView,priv
         }
     }
     fun pause(p:Boolean){if(pendingPlay!=null)pendingPlay=!p else exo?.playWhenReady=!p;cmd("set","pause",if(p)"yes" else "no")}
-    fun speed(rate:Float){exo?.setPlaybackSpeed(rate);cmd("set","speed",rate.toString())}
+    fun speed(rate:Float){exo?.setPlaybackSpeed(rate);cmd("set","speed",rate.toString());refreshText()}
     fun seek(ms:Long){
         pos=ms;buffering=true;ahead=0.0;forward=0;exo?.seekTo(ms)
         cmd("seek",(ms/1000.0).toString(),"absolute+exact")

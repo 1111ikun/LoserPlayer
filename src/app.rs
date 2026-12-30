@@ -64,10 +64,46 @@ fn position(item: &Value) -> i64 {
     let data = &item["UserData"];
     let length = num(item, "RunTimeTicks");
     let ticks = num(data, "PlaybackPositionTicks").max(0);
-    if data["Played"] == true || (length > 0 && ticks >= length) {
+    if data["HideFromResume"] == true || data["Played"] == true || (length > 0 && ticks >= length) {
         0
     } else {
         ticks
+    }
+}
+
+fn local_position(item: &Value) -> i64 {
+    if item["UserData"]["HideFromResume"] == true {
+        return 0;
+    }
+    num(item, "LocalPositionTicks")
+}
+
+fn remove_resume(row: &mut Value, id: &str, played: bool) {
+    if row["Id"] != id {
+        return;
+    }
+    row["LocalPositionTicks"] = json!(0);
+    if played {
+        row["UserData"]["PlaybackPositionTicks"] = json!(0);
+        row["UserData"]["Played"] = json!(true);
+    } else {
+        row["UserData"]["HideFromResume"] = json!(true);
+    }
+}
+
+// Preserve loaded artwork, banner hearts and quality flags when only
+// the playhead changes. Updating the source row alone leaves a stale CTA.
+fn refresh_cards(ui: &WindowUI, id: &str) {
+    let cards = ui.get_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut old) = cards.row_data(i).filter(|c| c.item_id == id) {
+            if let Some(c) = state(|s| s.rows.get(i).filter(|r| r["Id"] == id).map(card)) {
+                old.fraction = c.fraction;
+                old.elapsed = c.elapsed;
+                old.remaining = c.remaining;
+                cards.set_row_data(i, old);
+            }
+        }
     }
 }
 
@@ -1150,10 +1186,13 @@ fn select(ui: &WindowUI, index: usize, resume: bool, autoplay: bool) {
 }
 
 fn resume_position(detail: &Value, row: &Value) -> i64 {
+    if detail["UserData"]["HideFromResume"] == true || row["UserData"]["HideFromResume"] == true {
+        return 0;
+    }
     let length = num(detail, "RunTimeTicks");
     [
-        num(detail, "LocalPositionTicks"),
-        num(row, "LocalPositionTicks"),
+        local_position(detail),
+        local_position(row),
         position(detail),
         position(row),
     ]
@@ -1332,7 +1371,7 @@ fn render_detail(w: &WindowUI, mut detail: Value, it: Value, mode: DetailMode) {
     let preferred = preferred_source(&detail);
     let automatic = srcs.len() == 1 || preferred.is_some();
     let names = source_names(srcs);
-    let local = num(&detail, "LocalPositionTicks");
+    let local = local_position(&detail);
     w.set_local_resume(
         if local > 0 {
             time(local as f64 / 1e7)
@@ -1529,7 +1568,7 @@ fn store_progress(ui: &WindowUI, last: Option<&Sample>) {
     };
     // Publish the final position to the action and its backing item together.
     // A failed launch or empty time-pos during teardown must not erase progress.
-    let (at, duration, played) = state(|s| {
+    let (at, duration, played, id) = state(|s| {
         if let Some(stop) = RecentStop::new(&s.detail, sample) {
             stop.apply(&mut s.detail);
             stop.apply(&mut s.episodes.source);
@@ -1542,6 +1581,7 @@ fn store_progress(ui: &WindowUI, last: Option<&Sample>) {
             position(&s.detail),
             num(&s.detail, "RunTimeTicks"),
             s.detail["UserData"]["Played"] == true,
+            text(&s.detail, "Id"),
         )
     });
     ui.set_local_resume("".into());
@@ -1568,6 +1608,7 @@ fn store_progress(ui: &WindowUI, last: Option<&Sample>) {
             .into(),
         );
     }
+    refresh_cards(ui, &id);
     episodes::refresh_progress(ui);
     library::sync(ui, false);
     if ui.get_tab() == "latest" {
@@ -1642,7 +1683,7 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
         } else {
             String::new()
         };
-        json!({"op":"play","MirrorID":d["MirrorID"],"sources":d["MediaSources"],"versionMenu":edition_menu(d),"loginID":s.login,"series":series,"series_name":d["SeriesName"],"reverse":ui.get_episode_reverse(),"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{num(d,"LocalPositionTicks")}else if resume{position(d)}else{0},
+        json!({"op":"play","MirrorID":d["MirrorID"],"sources":d["MediaSources"],"versionMenu":edition_menu(d),"loginID":s.login,"series":series,"series_name":d["SeriesName"],"reverse":ui.get_episode_reverse(),"queue_ms":queue,"chapters":chapters_for_source(d, &d["MediaSources"][ui.get_version_idx().max(0) as usize]),"id":d["Id"],"source":id,"position":if local{local_position(d)}else if resume{position(d)}else{0},
             "title":ui.get_selection().to_string(),"audio":audio,"subtitle":sub,"duration":num(d,"RunTimeTicks")})
     });
     ui.set_playing(true);
@@ -1758,6 +1799,13 @@ fn launch_at(ui: &WindowUI, resume: bool, local: bool) {
             let version = &next["MediaSources"][preferred_source(&next).unwrap_or_default()];
             args = json!({"op":"play","sources":next["MediaSources"],"versionMenu":edition_menu(&next),"loginID":login,"series":next["SeriesId"],"series_name":next["SeriesName"],"chapters":chapters_for_source(&next, version),"id":next["Id"],"source":version["Id"],"title":title,"position":start,"duration":num(&next,"RunTimeTicks")});
             args["AutoAdvance"] = json!(last.as_ref().is_some_and(|s| s.completed));
+            if let Some(speed) = last
+                .as_ref()
+                .map(|s| s.speed)
+                .filter(|s| (0.25..=4.).contains(s))
+            {
+                args["keepSpeed"] = json!(speed);
+            }
             let prev = last.take();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 store_progress(&ui, prev.as_ref());
@@ -1863,60 +1911,67 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let op = if played { "mark-played" } else { "hide-resume" };
         ui.set_resume_menu(-1);
         dispatch(&ui, json!({"op":op,"id":id}), move |ui, _| {
-            let mut changed = false;
-            let card = state(|s| {
+            let (changed, episode, removed) = state(|s| {
                 if s.recent_stop.as_ref().is_some_and(|stop| stop.item == id) {
                     s.recent_stop = None;
                 }
-                let update = |d: &mut Value| {
-                    if d["Id"] == id {
-                        if played {
-                            d["UserData"]["PlaybackPositionTicks"] = json!(0);
-                            d["UserData"]["Played"] = json!(true);
-                            d["LocalPositionTicks"] = json!(0);
-                        } else {
-                            d["UserData"]["HideFromResume"] = json!(true);
-                        }
-                    }
-                };
-                update(&mut s.detail);
-                update(&mut s.episodes.source);
+                remove_resume(&mut s.detail, &id, played);
+                remove_resume(&mut s.episodes.source, &id, played);
+                for row in &mut s.rows {
+                    remove_resume(row, &id, played);
+                }
+                for parent in &mut s.parents {
+                    remove_resume(&mut parent.item, &id, played);
+                }
                 let target = if series {
                     &s.episodes.source
                 } else {
                     &s.detail
                 };
-                changed = i < 0 && target["Id"] == id;
-                let (j, r) = s
+                let changed = i < 0 && target["Id"] == id;
+                let episode = s
                     .episodes
                     .rows
                     .iter_mut()
                     .enumerate()
-                    .find(|(_, r)| r["Id"] == id)?;
-                update(r);
-                Some((j, card(r)))
-            });
-            if let Some((j, c)) = card {
-                let model = ui.get_episode_cards();
-                if let Some(mut old) = model.row_data(j) {
-                    old.fraction = c.fraction;
-                    old.elapsed = c.elapsed;
-                    old.info = c.info;
-                    if played {
-                        old.badge = "✓".into()
-                    }
-                    model.set_row_data(j, old);
+                    .find(|(_, r)| r["Id"] == id)
+                    .map(|(j, row)| {
+                        remove_resume(row, &id, played);
+                        (j, row.clone())
+                    });
+                let removed = s.continuing.iter().position(|r| r["Id"] == id);
+                if let Some(index) = removed {
+                    s.continuing.remove(index);
                 }
+                (changed, episode, removed)
+            });
+            if let Some(index) = removed {
+                let model = ui.get_continuing();
+                let mut cards: Vec<_> = model.iter().collect();
+                if index < cards.len() {
+                    cards.remove(index);
+                }
+                ui.set_continuing(Rc::new(VecModel::from(cards)).into());
+                ui.set_resume_index(-1);
+                ui.set_shelf_pos(
+                    ui.get_shelf_pos()
+                        .min((model.row_count() as i32 - 2).max(0)),
+                );
+            }
+            refresh_cards(ui, &id);
+            if let Some((j, row)) = episode {
+                episodes::update_card(ui, j, &row);
             }
             if changed {
                 ui.set_removable(false);
                 if played {
                     ui.set_watched(true);
-                    ui.set_local_resume("".into());
-                    ui.set_progress(0.);
-                    ui.set_resume("".into());
-                    ui.set_episode_label(ui.get_episode_label().replace("继续播放", "播放").into());
                 }
+                ui.set_local_resume("".into());
+                ui.set_progress(0.);
+                ui.set_resume("".into());
+                ui.set_has_run(false);
+                ui.set_timeline("".into());
                 ui.set_status(
                     if played {
                         "已标记为看过"
@@ -2033,6 +2088,31 @@ thread_local! {static CLOSING:std::cell::Cell<bool>=const {std::cell::Cell::new(
 #[cfg(test)]
 mod chapter_source_tests {
     use super::*;
+
+    #[test]
+    fn removed_resume_cannot_leak_from_a_card_local_progress_or_a_stale_detail() {
+        let mut row = json!({"Id":"a","LocalPositionTicks":123,"RunTimeTicks":500,"UserData":{"PlaybackPositionTicks":111,"IsFavorite":true}});
+        let stale = row.clone();
+        remove_resume(&mut row, "b", false);
+        assert_eq!(row, stale);
+        remove_resume(&mut row, "a", false);
+        assert_eq!(resume_position(&row, &stale), 0);
+        assert_eq!(resume_position(&stale, &row), 0);
+        assert_eq!(position(&row), 0);
+        assert_eq!(local_position(&row), 0);
+        assert_eq!(card(&row).fraction, 0.);
+        assert_eq!(row["UserData"]["IsFavorite"], true);
+        assert_ne!(row["UserData"]["Played"], true);
+        let mut sample = Sample::default();
+        sample.ready_ms = Some(1);
+        sample.pos = 6.;
+        sample.duration = 30.;
+        RecentStop::new(&row, &sample).unwrap().apply(&mut row);
+        assert_eq!(position(&row), 60_000_000);
+        remove_resume(&mut row, "a", true);
+        assert_eq!(position(&row), 0);
+        assert_eq!(row["UserData"]["Played"], true);
+    }
 
     #[test]
     fn stopped_playback_survives_stale_detail_for_the_same_item_only() {

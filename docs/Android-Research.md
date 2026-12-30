@@ -13,6 +13,7 @@
 | `Episodes.kt`、`SourcePanel.kt` | 选集、版本、音轨和字幕 |
 | `PlayerActivity.kt`、`MobileControls.kt`、`PlaybackGestures.kt` | 播放窗口、控制栏和手势 |
 | `Timeline.kt`、`Playback.kt`、`VideoRoute.kt` | 进度、播放内核和解码选择 |
+| `Danmaku.kt`、`DanmuTimeline.kt`、`DanmuLayer.kt` | 弹幕设置、排轨、倍速和绘制 |
 | `Network.kt`、`Settings.kt`、`Updates.kt` | 线路、偏好设置和应用内更新 |
 | `Core.kt`、`app/src/main/cpp/bridge.c` | Android 与原生引擎的接口 |
 
@@ -21,6 +22,16 @@
 Media3 的 `EngineSource` 与 libmpv 的自定义流回调都通过原生引擎读取数据。引擎按服务器和请求用途选择线路，负责播放授权、跳转、分段请求、缓存与流量统计。视频地址与页面同域时也可以指定不同线路。切换内核后，已校验的缓存区间可以继续复用。
 
 自动模式根据片源特征和系统解码支持选择路径。播放 HDR 或杜比视界时，硬件解码和屏幕输出能力需要分别判断。服务器提供的章节可在两个内核中使用。libmpv 还可以读取文件的内封章节和渲染 ASS 字幕效果。
+
+## 弹幕绘制
+
+参考哔哩哔哩 [DanmakuFlameMaster 的帧调度](https://github.com/bilibili/DanmakuFlameMaster/blob/master/DanmakuFlameMaster/src/main/java/master/flame/danmaku/controller/DrawHandler.java)和[绘制缓存](https://github.com/bilibili/DanmakuFlameMaster/blob/master/DanmakuFlameMaster/src/main/java/master/flame/danmaku/controller/CacheManagingDrawTask.java)，手机、平板和电视都提前测量文字、分配轨道，按可见时间范围在后台缓存文字、描边和表情。独立透明层使用 [Choreographer](https://developer.android.com/reference/android/view/Choreographer) 的帧时间更新小数坐标。无法使用独立硬件画布时改在 Compose 画布绘制。
+
+滚动参考 [DanmakuFlameMaster 的 R2LDanmaku](https://github.com/bilibili/DanmakuFlameMaster/blob/master/DanmakuFlameMaster/src/main/java/master/flame/danmaku/danmaku/model/R2LDanmaku.java) 和 [KikoPlay 的 RollLayout](https://github.com/KikoPlayProject/KikoPlay/blob/master/Play/Danmu/Layouts/rolllayout.cpp)。同一轨道采用相同像素速度，文字越长，尾部离开屏幕越晚。排轨和显示时长使用视频时间。每次刷新只对新增的时间应用当前倍速，定位后按目标时间重新查找弹幕。
+
+Android 13 及以上独立图层采用 [FrameData](https://developer.android.com/reference/android/view/Choreographer.FrameData) 的预计显示时刻，旧系统使用帧时间。漏掉一次刷新时，按两次刷新的时间计算位移，后续帧直接恢复匀速。重复的显示时间和偶发回退的视频时间戳不会让已显示的文字倒退。播放进度仅用于平缓校时，暂停和缓冲不累积位移。
+
+用 `DanmakuTest` 回归 24 至 144 Hz 下的移动距离、漏帧、变速、暂停和定位。实机检查时可分别采集视频和弹幕 Surface 的呈现间隔，避免将视频帧率当成弹幕帧率。录屏会引入额外合成和编码负载，应单独验证。
 
 ## 数据与更新
 

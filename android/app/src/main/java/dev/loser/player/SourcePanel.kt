@@ -95,15 +95,16 @@ internal fun Json.preferredSource(resume:Boolean=false):Json? {
     return sources.firstOrNull{id.isNotEmpty() && it.s("Id")==id}?:sources.firstOrNull()
 }
 
-internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=item.progress(),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false,direct:Boolean=false){
+internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=resumeTicks(item),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false,direct:Boolean=false){
     val id=item.s("Id")
-    val known=if(quick)Api.recentDetail(id) else item
-    val source=src.ifEmpty{known?.preferredSource(resume=direct && ticks>0)?.s("Id").orEmpty()}
+    val known=if(quick)Api.recentDetail(id)?.let(Api::withPosition) else item
+    val start=if(direct && (known?:item).obj("UserData").b("HideFromResume"))0L else ticks
+    val source=src.ifEmpty{known?.preferredSource(resume=direct && start>0)?.s("Id").orEmpty()}
     val cmd=Intent(context,PlayerActivity::class.java).putExtra("id",id).putExtra("src",source)
-        .putExtra("ticks",ticks).putExtra("direct",direct).putExtra("owner",Api.login).putExtra("label",item.display())
+        .putExtra("ticks",start).putExtra("direct",direct).putExtra("owner",Api.login).putExtra("label",item.display())
     audio?.let{cmd.putExtra("audio",it)}
     subtitle?.let{cmd.putExtra("subtitle",it)}
-    val ticket=if(known!=null || direct)Api.beginLaunch(context,known?:item,source,ticks,audio,subtitle,fetchDetail=known==null)?:return else 0L
+    val ticket=if(known!=null || direct)Api.beginLaunch(context,known?:item,source,start,audio,subtitle,fetchDetail=known==null)?:return else 0L
     try{context.startActivity(cmd.putExtra("ticket",ticket))}
     catch(e:android.content.ActivityNotFoundException){
         Api.discardLaunch(ticket)
@@ -247,15 +248,21 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
         fun play(from:Long)=startPlayback(context,item,sid,from,audio,subtitle)
         val initial=remember{FocusRequester()}
         var entered by rememberSaveable{mutableStateOf(false)}
-        LaunchedEffect(Unit){
-            if(tv && !entered && (allEpisodes!=null || resumeTicks(item)>0L)){
+        val hidden=item.obj("UserData").b("HideFromResume")
+        val played=item.obj("UserData").b("Played")
+        var previous by remember{mutableStateOf(hidden to played)}
+        LaunchedEffect(hidden,played){
+            val changed=previous!=(hidden to played)
+            previous=hidden to played
+            if(tv && (changed || !entered && (allEpisodes!=null || resumeTicks(item)>0L || hidden))){
                 entered=true
+                withFrameNanos{}
                 runCatching{initial.requestFocus()}
             }
         }
         val ep=if(item.s("Type")=="Episode")" · 第 "+item.n("IndexNumber")+" 集" else ""
         val resume=resumeTicks(item)
-        val local=item.n("LocalPositionTicks")
+        val local=localResumeTicks(item)
         val label=if(resume>0L)(if(local>0)"服务器  " else "续播  ")+duration(resume/10000) else "立即播放"+ep
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
             if(local>0L){

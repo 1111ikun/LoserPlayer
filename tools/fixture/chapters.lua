@@ -4,6 +4,7 @@ local noop=function() end
 local msg,keys,events={}, {}, {}
 local now,cur,dur,paused,drawn,embedded,x,y=10,0,1500,false,"",{},0,0
 local commands,refresh,observe={},nil,nil
+local observers={}
 local speed,waiting,seeking,ahead=1,false,false,0
 local layers,animation={},nil
 local function overlay()
@@ -37,7 +38,7 @@ local mp={
         elseif sec<1 then refresh=f end
     end,
     register_script_message=function(name,f)msg[name]=f end,register_event=function(k,f)events[k]=f end,
-    observe_property=function(k,t,f)if k=="chapter-list" then observe=f end end,
+    observe_property=function(k,t,f) observers[k]=f;if k=="chapter-list" then observe=f end end,
     commandv=function(...) commands[#commands+1]={...} end,
 }
 package.loaded["mp"]=mp
@@ -215,13 +216,14 @@ local function left()
     return assert(tonumber((layers[2].visible or ""):match("@([%d.%-]+),")),layers[2].visible)
 end
 local function second(rate)
-    local initial,t=left(),cur
+    local t=cur
     speed=rate
     for i=1,60 do
         now=now+1/60;cur=t+math.floor(i*24/60)*speed/24
         assert(animation.active and animation.interval<=1/60)
         animation.step()
-        assert(left()==math.floor(initial-i*125/60+.5) or math.abs(left()-(initial-i*125/60))<=.50001,"uneven pixel steps")
+        local expected=1000-(t+i*rate/60)*125
+        assert(math.abs(left()-expected)<=.001,"uneven pixel steps")
     end
 end
 second(1)
@@ -267,7 +269,7 @@ edge(3,18)
 start({},true,2);paused=true;edge(4,4)
 print("PASS: cached bar across a drained decoder queue, settled seek, real gap and episode reset")
 
--- Native layout is handed off only at cue/pause boundaries. The compositor
+-- Native layout is handed off only at cue, pause or speed changes. The compositor
 -- owns motion between samples, including while time-pos repeats.
 paused=false;waiting=false;seeking=false;speed=1
 start({},true,2)
@@ -291,16 +293,49 @@ for i=1,120 do
 end
 local still,count=frame_messages()
 assert(count==total and still==first)
-paused=true;at(cur)
+cur=.75;animation.step();cur=1;animation.step()
+assert(frame_messages()==first)
+msg["lp-danmu-active"]()
+keys.s();animation.step()
+local clipped=frame_messages()
+assert(clipped.clip>0 and clipped.rows[1].id==first.rows[1].id and layers[2].visible=="")
+keys.s();animation.step()
+assert(frame_messages().clip==0)
+paused=true;observers.pause("pause",true)
 local frozen=frame_messages()
 assert(not frozen.running and math.abs(frozen.rows[1].x-875)<.01)
-paused=false;at(cur)
+paused=false;observers.pause("pause",false)
 local resume=frame_messages()
 assert(resume.running and resume.rows[1].id==first.rows[1].id)
 msg["lp-danmu-active"]()
+local _,before_speed=frame_messages()
 speed=2
+observers.speed("speed",speed)
+local fast,sent=frame_messages()
+assert(sent==before_speed+1 and fast.seconds==4 and fast.rows[1].id==first.rows[1].id)
+assert(fast.rows[1].x==resume.rows[1].x)
 at(cur+.2)
-assert(frame_messages()==resume)
+assert(frame_messages()==fast)
+speed=4
+animation.step()
+assert(frame_messages().seconds==2 and math.abs(frame_messages().rows[1].x-850)<.01)
+speed=.25
+animation.step()
+assert(frame_messages().seconds==32 and math.abs(frame_messages().rows[1].x-850)<.01)
+at(cur+.025)
+speed=1
+animation.step()
+assert(math.abs(frame_messages().rows[1].x-846.875)<.01)
+-- Seeking back into a cue must reconstruct the same location regardless
+-- of the selected speed, including the slowest rate.
+for _,rate in ipairs({.25, 2, 4}) do
+    events.seek()
+    assert(frame_messages()=="{}")
+    speed=rate
+    at(6)
+    assert(math.abs(frame_messages().rows[1].x-250)<.01)
+    assert(frame_messages().seconds==8/rate)
+end
 events.seek()
 assert(frame_messages()=="{}")
 at(60)
@@ -329,3 +364,22 @@ assert(scale_event[2]=="lp-danmu-scale" and scale_event[3]=="170")
 click(791,188);at(0);check("165%",true)
 msg["lp-standby"]()
 print("PASS: native scene handoff, 120 repeated ticks, pause/resume, renderer fallback")
+
+-- The last row on the style menu changes travel time in media seconds.
+start({},true,2)
+msg["lp-options"]({native_danmu=true})
+msg["lp-danmu-data"]({Enabled=true,Lines={{At=0,Mode=1,Text="滚动速度"}}})
+at(0);click(604,42)
+for _=1,12 do keys.WHEEL_DOWN() end
+at(0);check("滚过一屏",true)
+for _,seconds in ipairs({10,12,16,8}) do
+    click(684,454);at(0)
+    assert(frame_messages().seconds==seconds)
+    speed=.25;observers.speed("speed",speed)
+    assert(frame_messages().seconds==4*seconds)
+    speed=2;observers.speed("speed",speed)
+    assert(frame_messages().seconds==seconds/2)
+    speed=1;observers.speed("speed",speed)
+end
+msg["lp-standby"]()
+print("PASS: selectable travel time, quarter speed and double speed")

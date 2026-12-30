@@ -532,10 +532,9 @@ mp.register_script_message("lp-preview-ready",function(s)
 end)
 mp.add_periodic_timer(2,remember_frame)
 
--- Cue timestamps use the media clock. Once admitted, every scrolling comment
--- moves on the same unpaused real-time clock, even during a speed change.
-local travel_ms=8000
-local dm={size=26,percent=100,area=50,lanes=6,opacity=85}
+-- All lane reservations and cue lifetimes are in media milliseconds. Scale
+-- only the next elapsed interval, so changing speed never moves a cue twice.
+local dm={size=26,percent=100,area=50,lanes=6,opacity=85,travel=8}
 local function comment_scale(n,save)
     dm.percent=clamp(floor(n+.5),50,170)
     dm.size=26*dm.percent/100
@@ -603,16 +602,16 @@ mp.register_script_message("lp-danmu-data",function(s)
     if menu=="弹幕" then offset=0
     elseif #dm.choices>0 then message("打开弹幕菜单选择对应的影片或集数") end
 end)
-local function reset_lanes(pos,now,speed)
+local function reset_lanes(pos,now)
     local p={lanes=max(1,min(dm.lanes,floor(H*dm.area/100/(dm.size*1.35)))),
         w=W,h=H,scale=scale,offset=dm.offset,blocked={},active={},free={},clear={},
-        clock=0,now=now,pos=pos,advanced=now,hz=num("display-fps",60)}
+        clock=pos,now=now,pos=pos,advanced=now,hz=num("display-fps",60),travel=dm.travel*1000}
     for word in ((opts.danmu_style or {}).Words or ""):gsub("，",","):gmatch("[^,%s]+") do
         p.blocked[#p.blocked+1]=word
     end
     -- Reconstruct only the recent lanes after a seek. Text is capped at
     -- 70 characters; older rows cannot still be visible.
-    local earliest=pos-speed*travel_ms*(1+78*dm.size/W)
+    local earliest=pos-p.travel*(1+78*dm.size/W)
     local lo,hi=1,#dm.lines+1
     while lo<hi do
         local mid=floor((lo+hi)/2)
@@ -654,9 +653,9 @@ local function admit(p,line,born)
             for c in text:gmatch("[^\128-\191]") do
                 width=width+(c:byte()<128 and .75 or 1.1)*dm.size
             end
-            local finish=born+(scroll and travel_ms*(1+width/W) or 4000)
+            local finish=born+(scroll and p.travel*(1+width/W) or 4000)
             p.clear[i]=finish
-            p.free[i]=scroll and finish-travel_ms+260 or finish
+            p.free[i]=scroll and finish-p.travel+260 or finish
             if finish>p.clock then
                 local alpha=floor(255*(100-dm.opacity)/100)
                 local color=dm.white and 16777215 or line.Color or 16777215
@@ -672,34 +671,46 @@ local function admit(p,line,born)
         end
     end
 end
+local function panel_width()
+    return menu=="版本" and min(620,W-64) or (menu=="章节" or menu=="选集" or menu=="信息" or menu=="线路" or menu=="弹幕") and 420 or 338
+end
 local function draw_comments()
     if starting or standby or pip or not dm.enabled or #dm.lines==0 or not W then
         clear_comments()
         return
     end
-    local pos=num("time-pos",0)*1000-dm.offset
+    -- mpv can briefly have no time-pos when seeking. Never reconstruct
+    -- a scene at zero, or rewind already visible rows to a late decoder PTS.
+    local pts=mp.get_property_number("time-pos")
+    if not pts and not dm.plan then return end
+    local pos=pts and pts*1000-dm.offset or dm.plan.pos
     local now=mp.get_time()*1000
-    local speed=max(.1,num("speed",1))
+    local speed=clamp(num("speed",1),.25,4)
     local running=not mp.get_property_bool("pause",false) and not mp.get_property_bool("paused-for-cache",false)
         and not mp.get_property_bool("seeking",false)
     local p=dm.plan
-    if not p or p.w~=W or p.h~=H or p.scale~=scale or p.offset~=dm.offset or pos<p.pos-100
-        or math.abs(pos-p.pos-(now-p.now)*speed)>max(450,300*speed) and pos~=p.pos then
-        p=reset_lanes(pos,now,speed)
+    if not p or p.w~=W or p.h~=H or p.scale~=scale or p.offset~=dm.offset
+        or pos>p.pos+max(1000,(now-p.now)*max(speed,p.speed or speed)+750) or pos<p.pos-1600 then
+        p=reset_lanes(pos,now)
     end
     if pos~=p.pos or not running or not p.running then p.advanced=now end
     -- Do not keep floating across a stalled decoder that hasn't reported
     -- paused-for-cache. Low frame rates can repeat a timestamp for many ticks.
-    if running and p.running and now-p.advanced<max(300,100/speed) then
-        p.clock=p.clock+max(0,now-p.now)
+    if running and p.moving_now and now-p.advanced<max(300,100/speed) then
+        local delta=max(0,now-p.now)*speed
+        local drift=pos-(p.clock+delta)
+        if math.abs(drift)>120 then delta=delta+clamp(drift*.01,-delta*.02,delta*.02) end
+        p.clock=p.clock+delta
     end
     local moving_now=running and now-p.advanced<max(300,100/speed)
-    local changed=p.moving_now~=moving_now or p.serial~=dm.serial
+    local clip=menu and (W-panel_width()-24)*scale or 0
+    local changed=p.moving_now~=moving_now or p.speed~=speed or p.clip~=clip
+    p.clip=clip
     p.moving_now=moving_now
-    p.running,p.pos,p.now=running,pos,now
-    while p.next<=#dm.lines and dm.lines[p.next].At<=pos do
+    p.running,p.pos,p.now,p.speed=running,pos,now,speed
+    while p.next<=#dm.lines and dm.lines[p.next].At<=p.clock do
         local line=dm.lines[p.next]
-        admit(p,line,p.clock-(pos-line.At)/speed)
+        admit(p,line,line.At)
         p.next=p.next+1
     end
     local keep,moving=0,false
@@ -715,13 +726,14 @@ local function draw_comments()
     for i=#p.active,keep+1,-1 do p.active[i]=nil end
     local width,height=floor(W*scale+.5),floor(H*scale+.5)
     local function left(row)
-        return row.scroll and width*(1-(p.clock-row.born)/travel_ms) or width/2
+        return row.scroll and width*(1-(p.clock-row.born)/p.travel) or width/2
     end
-    -- Only submit changed rows or a new running state. DirectComposition
+    -- Submit on cue, speed or playback state changes. DirectComposition
     -- interpolates each retained glyph surface on the monitor's own clock.
-    -- Use the normal ASS z-order while the user is interacting with a menu.
-    local native=dm.native and not menu and keep>0
-    -- Native motion needs only cue and pause updates. On the ASS path
+    -- Clip the panel instead of tearing down the compositor, changing
+    -- fonts and restarting every active animation when a menu opens.
+    local native=dm.native and keep>0
+    -- Native motion needs no per-frame commands. On the ASS path
     -- pace redraws to the display instead of assuming a 60 Hz monitor.
     animation.timeout=native and 1/40 or 1/max(60,min(144,p.hz))
     if not native then hide_native() end
@@ -733,8 +745,8 @@ local function draw_comments()
                 rows[#rows+1]={id=row.id,text=row.raw,color=row.color,x=left(row),
                     y=row.y,scroll=row.scroll}
             end
-            local data=utils.format_json({width=width,size=dm.size*scale,
-                opacity=dm.opacity/100,monochrome=dm.white,seconds=travel_ms/1000,running=moving_now,rows=rows})
+            local data=utils.format_json({width=width,clip=clip,size=dm.size*scale,
+                opacity=dm.opacity/100,monochrome=dm.white,seconds=dm.travel/speed,running=moving_now,rows=rows})
             if data then
                 mp.commandv("script-message","lp-danmu-frame",data)
                 dm.visible=true
@@ -744,12 +756,11 @@ local function draw_comments()
             end
         end
     else
-        -- Rasterize once at the output's physical scale. The same glyph
-        -- stays on the same pixel grid throughout its travel.
+        -- libass can place a whole run at subpixel precision.
         local layer=assdraw.ass_new()
         for _,row in ipairs(p.active) do
             layer:new_event(); layer:an(row.scroll and 7 or 8)
-            layer:pos(floor(left(row)+.5),row.y)
+            layer:pos(left(row),row.y)
             layer:append(row.text)
         end
         if comments.data~=layer.text or comments.res_x~=width or comments.res_y~=height then
@@ -765,6 +776,16 @@ end
 -- animation ticks, leaving paused, empty and fixed-only scenes idle.
 animation=mp.add_periodic_timer(1/60,draw_comments,true)
 mp.register_event("seek",clear_comments)
+-- A suspended timer cannot see a resume until the next UI poll. Process
+-- these transitions on mpv's notification, also for keyboard controls.
+local function transport_changed(name)
+    if standby or starting then return end
+    draw_comments()
+    if name~="paused-for-cache" then mp.commandv("script-message","lp-transport") end
+end
+mp.observe_property("pause","bool",transport_changed)
+mp.observe_property("paused-for-cache","bool",transport_changed)
+mp.observe_property("speed","number",transport_changed)
 local function dm_menu(add)
     if opts.danmu_disabled then add("请先到设置 → 弹幕开启总开关");return end
     add(dm.enabled and "关闭弹幕" or "开启弹幕",dm.enabled,function() dm_load(dm.enabled and 0 or 1) end)
@@ -805,6 +826,7 @@ local function dm_menu(add)
     cycle("area","显示区域",{25,50,75},"%")
     cycle("lanes","密度",{3,6,10}," 行")
     cycle("opacity","不透明度",{55,70,85,100},"%")
+    cycle("travel","滚过一屏",{8,10,12,16}," 秒")
 end
 
 local function panel()
@@ -943,7 +965,7 @@ local function panel()
     local total=chapter_count or menu=="线路" and #(opts.lanes or {}) or (menu=="选集" and #playlist.rows>0) and #playlist.rows or #rows
     local count=min(total,max(2,floor((H-188-foot)/38)))
     offset=clamp(offset,0,total-count)
-    local pw=menu=="版本" and min(620,W-64) or (menu=="章节" or menu=="选集" or menu=="信息" or menu=="线路" or menu=="弹幕") and 420 or 338
+    local pw=panel_width()
     local ph=58+count*38+foot
     local x,y=W-pw-24,sy-24-ph
     box(x,y,pw,ph,bg,16,10)

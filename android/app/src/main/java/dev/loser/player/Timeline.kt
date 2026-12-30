@@ -109,12 +109,24 @@ internal fun timeline(server:List<Chapter>,file:List<Chapter>,d:Long,head:Long,t
     val intro=si?:fi?:if(head in 1 until credits.start)Window(0,head,false) else null
     return Timeline(points,intro,credits)
 }
+internal fun Json.afterWatch(mark:Boolean)=copy().also{row->
+    val data=row.obj("UserData")
+    row.put("LocalPositionTicks",0L)
+    if(mark)data.put("Played",true).put("PlaybackPositionTicks",0L)
+    else data.put("HideFromResume",true)
+    row.put("UserData",data)
+}
+
+internal fun localResumeTicks(item:Json):Long{
+    if(item.obj("UserData").b("HideFromResume"))return 0L
+    val length=item.n("RunTimeTicks")
+    return item.n("LocalPositionTicks").takeIf{it>0 && (length<=0 || it<length)}?:0L
+}
+
 // The home play button starts directly. Both versions of the position
 // remain available from the explicit detail action.
 internal fun homeResumeTicks(item:Json):Long{
-    val local=item.n("LocalPositionTicks")
-    val length=item.n("RunTimeTicks")
-    return if(local>0 && (length<=0 || local<length))local else resumeTicks(item)
+    return localResumeTicks(item).takeIf{it>0}?:resumeTicks(item)
 }
 
 internal fun resumeTicks(item:Json):Long{

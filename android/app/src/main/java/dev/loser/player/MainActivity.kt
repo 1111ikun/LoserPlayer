@@ -743,7 +743,7 @@ class MainActivity:ComponentActivity(){
                 Api.call(if(mark)"mark-played" else "hide-resume","LoginID" to owner,"ID" to id)
                 if(Api.login==owner){
                     Api.resumeRows=Api.resumeRows.filterNot{it.s("Id")==id}
-                    if(mark)Api.forgetPosition(id)
+                    Api.forgetPosition(id)
                     r.refresh++
                     close()
                 }
@@ -754,12 +754,17 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
-    RemoteAlertDialog(onDismissRequest={if(!busy)close()},title={Heading(item.display())},text={
+    RemoteAlertDialog(initialFocus=false,onDismissRequest={if(!busy)close()},title={Heading(item.display())},text={
+        val view=remember{FocusRequester()}
+        if(tv)LaunchedEffect(view){
+            withFrameNanos{}
+            runCatching{view.requestFocus()}
+        }
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-            Pill("查看详情"){if(!busy){if(tv)r.returnToResume=id;close();r.open(item)}}
+            Pill("查看详情",modifier=Modifier.focusRequester(view)){if(!busy){if(tv)r.returnToResume=id;close();r.open(item)}}
             Pill("从继续观看移除"){update(false)}
             Pill("标记已看"){update(true)}
-            Hint("移除仅隐藏这条续播记录，标记已看会更新观看状态。")
+            Hint("移除后再播放会从头开始，观看历史仍会保留。")
             if(busy)LinearProgressIndicator()
             Notice(problem)
         }
@@ -784,7 +789,7 @@ private class HomeFeed(val scroll:LazyListState){
     var sections by feed.sections
     val homePrefs=sections.obj("Home")
     val libs=remember(sections){sections.list("Items")}
-    var resume by remember {mutableStateOf(Api.resumeRows)}
+    val resume=Api.resumeRows
     val primary=resume.firstOrNull()?.s("Id")
     LaunchedEffect(primary){
         if(!primary.isNullOrEmpty() && Api.recentDetail(primary)==null){
@@ -806,17 +811,14 @@ private class HomeFeed(val scroll:LazyListState){
             }.take(8).map(Api::withPosition)
             if(owner==Api.login){
                 Api.resumeRows=result
-                resume=result
             }
         }catch(e:Exception){
             if(e is CancellationException)throw e
             if(owner==Api.login){
-                resume=Api.resumeRows
                 if(e.explain().contains("登录") || e.explain().contains("401") || e.explain().contains("403")){
                     Api.resumeRows=emptyList()
-                    resume=emptyList()
                 }
-                resumeError=if(resume.isEmpty())"继续观看加载失败" else "继续观看更新失败，显示上次记录"
+                resumeError=if(Api.resumeRows.isEmpty())"继续观看加载失败" else "继续观看更新失败，显示上次记录"
             }
         }
     }
@@ -1048,13 +1050,6 @@ private class HomeFeed(val scroll:LazyListState){
         }
     }
 }
-private fun Json.afterWatch(mark:Boolean)=copy().also{row->
-    val data=row.obj("UserData")
-    if(mark){data.put("Played",true).put("PlaybackPositionTicks",0);row.put("LocalPositionTicks",0)}
-    else data.put("HideFromResume",true)
-    row.put("UserData",data)
-}
-
 @Composable private fun Detail(r:Router,p:Page){
     var d by remember{mutableStateOf<Json?>(null)}
     var err by remember{mutableStateOf("")}
@@ -1127,7 +1122,7 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
     val season=seasons.firstOrNull{it.s("Id")==seasonId}
     val selected=if(isSeries) p.chosen?.s("Id")?:selectedId.ifBlank {
         val rows=feed?.rows.orEmpty()
-        (rows.firstOrNull{it.progress()>0 && !it.obj("UserData").b("Played")}
+        (rows.firstOrNull{resumeTicks(it)>0}
             ?:rows.firstOrNull{!it.obj("UserData").b("Played")}?:rows.firstOrNull())?.s("Id").orEmpty()
     } else p.id
     val draft=remember(p.id,Api.login){json()}
@@ -1182,12 +1177,15 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
             try{
                 Api.call(if(undo)"mark-unplayed" else if(mark)"mark-played" else "hide-resume","ID" to target,"LoginID" to owner)
                 if(Api.login==owner){
+                    // A change to the row used for automatic selection must not
+                    // switch the detail action to a different episode.
+                    if(isSeries && selected==target && selectedId.isBlank())selectedId=target
                     updated[target]=mark
                     Api.resumeRows=Api.resumeRows.filterNot{it.s("Id")==target}
-                    if(mark)Api.forgetPosition(target)
+                    Api.forgetPosition(target)
                     feed?.rows=feed.rows.map{row->if(row.s("Id")==target)row.afterWatch(mark) else row}
                     watchNote=if(undo)"已标记为未看" else if(mark)"已标记为看过" else "已移出继续观看"
-                    if(undo){Api.forgetPosition(target);r.refresh++}
+                    if(undo)r.refresh++
                     if(seriesKey.isNotEmpty())r.track("list")
                 }
             }catch(e:CancellationException){throw e}
@@ -1253,7 +1251,7 @@ private fun Json.afterWatch(mark:Boolean)=copy().also{row->
                         if(playable.obj("UserData").b("Played"))Pill("✓ 已看 · 标为未看"){watch(false,true)}
                         else Pill("标记已看"){watch(true)}
                         if(!playable.obj("UserData").b("HideFromResume") && (Api.resumeRows.any{it.s("Id")==selected} ||
-                            (!playable.obj("UserData").b("Played") && playable.progress()>0)))Pill("移除继续播放"){watch(false)}
+                            homeResumeTicks(playable)>0))Pill("移除继续播放"){watch(false)}
                     }
                 }){if(tv || layout!=PadLayout.Compact)FavoriteButton()}
                 if(seriesKey.isNotBlank() && !seriesKey.startsWith("lp~"))Strip{

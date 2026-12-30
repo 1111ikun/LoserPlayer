@@ -79,6 +79,9 @@ func variant(i item, s source, name string) libraryOption {
 		tr = mergeTracks(tr, i.MediaStreams)
 	}
 	opt := libraryOption{ID: i.Id, Source: s.Id, Name: name, Label: s.Name, Rate: max(0, s.Bitrate), Size: s.Size, Quality: q, Codec: strings.ToUpper(v.Codec), Range: strings.ToUpper(v.Range), Container: strings.ToUpper(s.Container), Position: i.UserData.PlaybackPositionTicks}
+	if i.UserData.HideFromResume || i.UserData.Played {
+		opt.Position = 0
+	}
 	opt.Audio, opt.Mandarin = languageSummary(tr, "audio")
 	opt.Sub, opt.Chinese = languageSummary(tr, "subtitle")
 	if hasDolbyVision(tr) {
@@ -260,6 +263,7 @@ func (j *exploreJob) fetch(ctx context.Context, c *client, g *exploreGroup) erro
 	}
 	seen := map[[2]string]bool{}
 	for _, it := range rows {
+		c.pages.applyHidden(&it)
 		for _, src := range it.MediaSources[:min(64, len(it.MediaSources))] {
 			key := [2]string{it.Id, src.Id}
 			if src.Id == "" || seen[key] {

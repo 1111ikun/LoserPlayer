@@ -214,6 +214,7 @@ pub enum Signal {
     #[cfg(windows)]
     DanmuFrame(serde_json::Value),
     ControlsReady,
+    TransportChanged,
     Ready,
     Seek,
     End(i32, i32),
@@ -468,6 +469,9 @@ impl Player {
                     }
                     if arg(0) == b"lp-ready" {
                         return Signal::ControlsReady;
+                    }
+                    if arg(0) == b"lp-transport" {
+                        return Signal::TransportChanged;
                     }
                     if parts.len() == 2
                         && matches!(

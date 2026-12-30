@@ -471,9 +471,7 @@ func (c *client) detail(id string) (any, error) {
 			src.MediaStreams = mergeTracks(src.MediaStreams, nil)
 		}
 	}
-	c.pages.Lock()
-	it.UserData.HideFromResume = it.UserData.HideFromResume || c.pages.hidden[id]
-	c.pages.Unlock()
+	c.pages.applyHidden(&it)
 	c.pages.applyFavorite(&it)
 	it.PreferredSourceId, it.ResumeSourceId = "", ""
 	if it.Type == "Episode" && len(it.MediaSources) > 1 {

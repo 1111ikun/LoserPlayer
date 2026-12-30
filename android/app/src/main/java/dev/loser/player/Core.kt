@@ -60,7 +60,7 @@ internal fun JSONObject.list(key:String)=optJSONArray(key).objects()
 internal fun JSONArray?.objects():List<Json> = if(this==null) emptyList() else (0 until length()).mapNotNull {optJSONObject(it)}
 internal fun JSONArray?.strings():List<String> = if(this==null) emptyList() else (0 until length()).map {optString(it)}
 internal fun JSONObject.copy()=JSONObject(toString())
-internal fun JSONObject.progress()=obj("UserData").n("PlaybackPositionTicks")
+internal fun JSONObject.progress()=obj("UserData").let{if(it.b("HideFromResume"))0L else it.n("PlaybackPositionTicks")}
 internal fun JSONObject.display():String {
     val title=s("Name")
     return if(s("Type")=="Episode") listOf(s("SeriesName"),episodeCode(),episodeTitle()).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty{title} else title
@@ -161,7 +161,7 @@ internal object Api {
         override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
     }
     var restoreAttempted=false
-    var resumeRows:List<Json> = emptyList()
+    var resumeRows by mutableStateOf(emptyList<Json>())
     private data class DetailSnapshot(val item:Json,val fetched:Long)
     private val lastDetails=LruCache<String,DetailSnapshot>(8)
 
@@ -195,8 +195,9 @@ internal object Api {
         val details=if(fetchDetail)appScope.async{detail(id,account=owner)} else CompletableDeferred(item)
         val result=appScope.async{
             val resolved=details.await()
-            val source=if(fetchDetail && ticks>0 && src.isEmpty())resolved.preferredSource(resume=true)?.s("Id").orEmpty() else src
-            authorize(app,owner,resolved,source,ticks,audio,sub)
+            val position=if(fetchDetail && resolved.obj("UserData").b("HideFromResume"))0L else ticks
+            val source=if(fetchDetail && position>0 && src.isEmpty())resolved.preferredSource(resume=true)?.s("Id").orEmpty() else src
+            authorize(app,owner,resolved,source,position,audio,sub)
         }
         pending=Launch(ticket,owner,id,details,start,result)
         appScope.launch(Dispatchers.Main.immediate){
@@ -269,14 +270,14 @@ internal object Api {
         if(account!=login || id.isBlank() || problem.contains("context canceled"))return
         syncWarning=if(problem.contains("统计") || problem.contains("已存本机"))problem else "上次观看进度未同步，请检查网络。"
     }
-    private data class Recent(val account:Long,val id:String,val ticks:Long,val time:Long)
+    private data class Recent(val account:Long,val id:String,val ticks:Long,val time:Long,val completed:Boolean)
     @Volatile private var lastPosition:Recent?=null
     fun forgetPosition(id:String) {
         if(lastPosition?.id==id)lastPosition=null
         lastDetails.remove("$login/$id")
     }
-    fun trackPosition(id:String,ticks:Long,source:String) {
-        lastPosition=Recent(login,id,ticks,android.os.SystemClock.elapsedRealtime())
+    fun trackPosition(id:String,ticks:Long,source:String,completed:Boolean=false) {
+        lastPosition=Recent(login,id,ticks,android.os.SystemClock.elapsedRealtime(),completed)
         val key="$login/$id"
         val snapshot=lastDetails.get(key)?:return
         if(source.isNotEmpty() && snapshot.item.s("ResumeSourceId")!=source && snapshot.item.list("MediaSources").size>1)
@@ -299,8 +300,10 @@ internal object Api {
         val id=value.s("Id")
         // The server may still be processing Stopped when the detail page resumes.
         lastPosition?.takeIf{it.account==login && it.id==id && android.os.SystemClock.elapsedRealtime()-it.time<30000}?.let{
-            if(value.progress()!=it.ticks)return value.copy().also{copy->
-                copy.put("UserData",copy.obj("UserData").put("PlaybackPositionTicks",it.ticks))
+            if(value.progress()!=it.ticks || value.obj("UserData").b("HideFromResume") ||
+                value.obj("UserData").b("Played")!=it.completed)return value.copy().also{copy->
+                copy.put("UserData",copy.obj("UserData").put("PlaybackPositionTicks",it.ticks)
+                    .put("HideFromResume",false).put("Played",it.completed))
             }
         }
         return value

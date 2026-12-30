@@ -83,6 +83,13 @@ component Tile inherits Rectangle {
     in property<bool> active;
     in property<bool> actions;
     callback more();
+    callback dismiss();
+    private property<bool> menu-open: options.is-open;
+    changed menu-open => { if !self.menu-open && self.actions { root.dismiss(); } }
+    changed actions => {
+        if self.actions { options.show(); }
+        else if self.menu-open { options.close(); }
+    }
     callback play-now();
     callback change(bool);
     in property<bool> landscape;
@@ -131,13 +138,16 @@ component Tile inherits Rectangle {
     if root.quick && root.card.fraction>0: TouchArea {
         x:0;y:artbox.height - 43px;width:42px;height:43px;mouse-cursor:pointer;
         clicked=>{root.play-now();}
+        pointer-event(e)=>{if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {root.more();}}
     }
     quick-hit:=TouchArea {x:parent.width - 72px;y:9px;width:62px;height:30px;mouse-cursor:pointer;
-        enabled:root.quick;clicked=>{root.play-now();}}
-    if root.actions: Rectangle{
-        x:parent.width - self.width - 6px;y:5px;width:min(180px,parent.width - 12px);height:124px;
-        border-radius:14px;background:#191c21fa;border-width:1px;border-color:#ffffff24;
-        drop-shadow-blur:12px;drop-shadow-color:#00000055;drop-shadow-offset-y:4px;
+        enabled:root.quick;clicked=>{root.play-now();}
+        pointer-event(e)=>{if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {root.more();}}
+    }
+    options:=PopupWindow{
+        x:max(6px,root.width - 186px);y:5px;width:min(180px,root.width - 12px);height:124px;
+        close-policy:close-on-click-outside;
+        Rectangle{border-radius:14px;background:#191c21fa;border-width:1px;border-color:#ffffff24;}
         for title[i] in ["查看详情","移除继续播放","标记已看"]: Rectangle{
             x:6px;y:6px+i*38px;height:36px;width:parent.width - 12px;border-radius:9px;
             background:pick.has-hover ? #ffffff16 : transparent;
@@ -642,6 +652,7 @@ export component WindowUI inherits Window {
                         active:root.resume-index==i;actions:root.resume-menu==i;
                         hit=>{keys.focus();root.resume-index=i;root.resume-menu=-1;root.select-card(i,true);}
                         more=>{keys.focus();root.resume-index=i;root.resume-menu=root.resume-menu==i ? -1 : i;}
+                        dismiss=>{if root.resume-menu==i {root.resume-menu=-1;}}
                         change(played)=>{root.resume-menu=-1;root.change-resume(i,played);}
                         play-now=>{keys.focus();root.resume-index=i;root.resume-menu=-1;root.resume-now(i);}
                     }
@@ -768,7 +779,7 @@ export component WindowUI inherits Window {
                                 label:root.is-series ? (root.episode-loading?"加载剧集…":root.episode-label==""?"暂无可播放剧集":root.episode-label) : root.resume==""?"立即播放":(root.local-resume==""?"继续播放  ":"服务器  ")+root.resume;
                                 tapped=>{if root.is-series{root.open-episode(-1,true);}else{root.play(root.resume!="");}}
                             }
-                            if !root.playing && (root.is-series || root.resume!=""):Action{height:46px;width:root.width<1120px?86px:94px;on-art:true;label:"从头播放";enabled:!root.busy && (!root.is-series || root.series-tracks);tapped=>{if root.is-series {root.open-episode(-2,true);}else{root.play(false);}}}
+                            if !root.playing && root.resume!="":Action{height:46px;width:root.width<1120px?86px:94px;on-art:true;label:"从头播放";enabled:!root.busy && (!root.is-series || root.series-tracks);tapped=>{if root.is-series {root.open-episode(-2,true);}else{root.play(false);}}}
                             if !root.playing && (!root.is-series || root.series-tracks): Action{height:46px;width:root.width<1120px?88px:100px;on-art:true;enabled:!root.busy;label:root.watched?"标为未看":"标记已看";tapped=>{if root.watched{LibraryUI.act("unwatch",0);}else{root.change-resume(-1,true);}}}
                             if !root.playing && root.removable && (!root.is-series || root.series-tracks): Action{height:46px;width:root.width<1120px?112px:122px;on-art:true;enabled:!root.busy;label:"移除继续播放";tapped=>{root.change-resume(-1,false);}}
                             if root.playing: Action{height:46px;on-art:true;width:94px;label:"后退 "+root.jump-seconds+" 秒";tapped=>{root.control("rew");}}

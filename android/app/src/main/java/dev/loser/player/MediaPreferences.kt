@@ -30,20 +30,24 @@ import androidx.compose.ui.unit.*
             Field("屏蔽词，用逗号分隔",dm.block){dm.block=it.take(180);dm.save()}
         }
     },confirmButton={Lead("完成"){style=false}},dismissButton={Pill("恢复默认"){
-        dm.area=50;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.density=6;dm.block="";dm.save()
+        dm.area=50;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.density=6;dm.travel=8;dm.block="";dm.save()
     }})
     Column(Modifier.fillMaxWidth().clip(Shape).background(Tile)){
         BoxWithConstraints(Modifier.fillMaxWidth().height(156.dp)){
             val wide=maxWidth>490.dp
             Image(painterResource(R.drawable.orbit),null,Modifier.matchParentSize(),contentScale=ContentScale.Crop,alignment=Alignment.TopEnd)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,if(wide)Color(0x60111920) else Tile))))
-            val phase=if(preview)rememberInfiniteTransition(label="弹幕").animateFloat(0f,1f,infiniteRepeatable(tween(6500,easing=LinearEasing)),label="滚动").value else 0f
+            val phase=if(preview)rememberInfiniteTransition(label="弹幕").animateFloat(0f,1.55f,
+                infiniteRepeatable(tween(dm.travel*1550,easing=LinearEasing)),label="滚动") else null
+            val width=constraints.maxWidth
             val words=dm.block.split('，',',',' ').filter{it.isNotBlank()}
             listOf("这个镜头绝了","星辰大海，出发！","这里的配乐太好听了").forEachIndexed{i,t->
                 if(words.none{t.contains(it,true)} && (i==0 || dm.size<=(if(wide)30f else 20f) || (i==1 && dm.size<=(if(wide)44f else 30f)))){
                     val start=(if(wide)listOf(.49f,.72f,.45f) else listOf(.04f,.19f,.06f))[i]
-                    val x=if(preview)((start+.55f-phase*1.55f+1.55f)%1.55f-.55f)else start
-                    Text(t,Modifier.offset(maxWidth*x,(8+i*(dm.size*1.3f).toInt()).dp),maxLines=1,
+                    Text(t,Modifier.offset(y=(8+i*(dm.size*1.3f).toInt()).dp).graphicsLayer{
+                        val x=if(phase!=null)(start+2.1f-phase.value)%1.55f-.55f else start
+                        translationX=width*x
+                    },maxLines=1,softWrap=false,overflow=TextOverflow.Visible,
                         fontSize=dm.size.sp,fontWeight=FontWeight.Bold,color=(if(i==1 && dm.colors)Neon else Color.White).copy(dm.opacity/100f),
                         style=androidx.compose.ui.text.TextStyle(shadow=Shadow(Color.Black,blurRadius=6f)))
                 }

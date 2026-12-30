@@ -551,30 +551,42 @@ pub fn run(
                     sample.danmu_scale = None;
                     p.command(&["script-message", "lp-danmu-style", &danmu_style.to_string()])
                 }
-                Control::Toggle => p.command(&["cycle", "pause"]),
+                Control::Toggle => {
+                    last_update = None;
+                    p.command(&["cycle", "pause"])
+                }
                 Control::Jump(delta) => p.command(&["seek", &delta.to_string(), "relative+exact"]),
-                Control::Audio(idx) => {
+                Control::Audio(idx) => files.pick(p, &meta, key, false, idx).map(|()| {
                     sample.picked_audio = idx >= 0;
                     audio = (idx >= 0).then_some(idx as i64);
                     event = "AudioTrackChange";
-                    files.pick(p, &meta, key, false, idx)
-                }
+                }),
                 Control::Subtitle(idx) => {
-                    sample.picked_sub = idx >= -1;
-                    sub = if idx < -1 { auto } else { Some(idx as i64) };
-                    event = "SubtitleTrackChange";
-                    files.pick(p, &meta, key, true, sub.unwrap_or(-2) as i32)
+                    let requested = if idx < -1 { auto } else { Some(idx as i64) };
+                    files
+                        .pick(p, &meta, key, true, requested.unwrap_or(-2) as i32)
+                        .map(|()| {
+                            sample.picked_sub = idx >= -1;
+                            sub = requested;
+                            event = "SubtitleTrackChange";
+                        })
                 }
             };
             if let Err(err) = result {
-                sample.notice = err
+                sample.notice = err;
+                refresh = true;
+                last_update = None;
+                let _ = p.command(&["script-message", "lp-notice", &sample.notice]);
             }
         }
         if sample.ready_ms.is_some() {
             if let Err(e) = files.receive(p, sub) {
                 sample.notice = format!("外挂字幕加载失败：{e}");
                 let _ = p.command(&["script-message", "lp-notice", &sample.notice]);
+                let _ = p.command(&["set", "sid", "no"]);
+                sample.picked_sub = false;
                 sub = Some(-1);
+                last_update = None;
                 refresh = true;
             }
         }
@@ -657,6 +669,9 @@ pub fn run(
                 refresh = true;
                 list_update = list_ready;
             }
+            Signal::TransportChanged if sample.ready_ms.is_some() => {
+                last_update = None;
+            }
             Signal::Episode(n)
                 if sample.ready_ms.is_some()
                     && n > 0
@@ -664,6 +679,10 @@ pub fn run(
                     && Some(n - 1) != current =>
             {
                 selected = Some(n - 1);
+                if !seeking {
+                    sample.pos = playhead(p, sample.pos, false);
+                }
+                sample.speed = p.property("speed").parse().unwrap_or(speed);
                 break;
             }
             Signal::Loaded => {
@@ -866,6 +885,7 @@ pub fn run(
             sample.stat["ReadyMs"] = json!(sample.ready_ms);
             sample.stat["Remaining"] = json!(remaining);
             if ready {
+                sample.speed = p.property("speed").parse().unwrap_or(speed);
                 sample.sub_delay = p.property("sub-delay").parse().unwrap_or(sample.sub_delay);
                 sample.audio_delay = p
                     .property("audio-delay")

@@ -14,6 +14,23 @@ class TimelineTest {
         assertEquals(0L,homeResumeTicks(row))
     }
 
+    @Test fun hidingResumeSuppressesLocalAndServerStartsWithoutMarkingWatched(){
+        val row=json("LocalPositionTicks" to 80L,"RunTimeTicks" to 100L,"UserData" to json("PlaybackPositionTicks" to 50L,"IsFavorite" to true))
+        val hidden=row.afterWatch(false)
+        assertEquals(0L,homeResumeTicks(hidden))
+        assertEquals(0L,resumeTicks(hidden))
+        assertEquals(0L,hidden.progress())
+        assertFalse(hidden.obj("UserData").b("Played"))
+        assertTrue(hidden.obj("UserData").b("IsFavorite"))
+        assertEquals(80L,homeResumeTicks(row))
+        assertEquals(50L,resumeTicks(row))
+        assertTrue(row.afterWatch(true).obj("UserData").b("Played"))
+        // An old server snapshot and pending local stop can arrive together.
+        hidden.put("LocalPositionTicks",80L)
+        assertEquals(0L,localResumeTicks(hidden))
+        assertEquals(0L,homeResumeTicks(hidden))
+    }
+
     private val d=1500000L
     private val head=Chapter(117000,"","IntroStart")
     private val stop=Chapter(207000,"正片","IntroEnd")

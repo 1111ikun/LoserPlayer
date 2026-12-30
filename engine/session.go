@@ -792,7 +792,9 @@ func (s *stream) report(q command) error {
 			}
 		}
 	}
-	if err == nil && (q.Event == "Start" || q.Event == "Stopped") {
+	// Stopped is sent asynchronously and may finish after the user removes
+	// the item. Only a new playback should restore the resume action.
+	if err == nil && q.Event == "Start" {
 		s.c.pages.Lock()
 		delete(s.c.pages.hidden, p.item)
 		s.c.pages.Unlock()

@@ -31,9 +31,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.*
 import androidx.media3.ui.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 
 class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val seekPoll=Channel<Unit>(Channel.CONFLATED)
     private lateinit var view:SurfaceView
     private lateinit var aspect:AspectRatioFrameLayout
     private lateinit var caption:SubtitleView
@@ -54,6 +56,16 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private var episodes by mutableStateOf(emptyList<Json>())
     private var next by mutableIntStateOf(-1)
     private var position by mutableLongStateOf(0)
+    private var danmuSample by mutableStateOf(DanmuSample(0,0))
+    private var seekGeneration by mutableLongStateOf(0)
+    private fun samplePosition(at:Long,force:Boolean=false){
+        position=at
+        if(force || at!=danmuSample.position)danmuSample=DanmuSample(at,System.nanoTime())
+    }
+    private fun capturePosition(){
+        val b=backend?:return
+        if(b.loaded && !loading && now()-jumpedAt>=700)samplePosition(b.playhead(),true)
+    }
     private var length by mutableLongStateOf(0)
     private var stats by mutableStateOf(json())
     private var rate by mutableLongStateOf(0)
@@ -92,8 +104,8 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private val created=SystemClock.elapsedRealtime()
     private var lastWrite:Job?=null
     private var pendingStats:Job?=null
-    private var audio:Int?=null
-    private var sub:Int?=null
+    private var audio by mutableStateOf<Int?>(null)
+    private var sub by mutableStateOf<Int?>(null)
     private var pickedAudio=false
     private var pickedSub=false
     private val sidecars=mutableMapOf<Int,String>()
@@ -170,22 +182,26 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         val layer=FrameLayout(this).apply{addView(aspect,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));addView(caption,FrameLayout.LayoutParams(-1,-1))}
         setContent {Theme{ RemoteFocusHost(this@PlayerActivity){ Screen(layer) } }}
         val extras=savedInstanceState?:intent.extras
+        restoreSpeed=savedInstanceState?.getFloat("speed")?.takeIf{it in .25f..4f}
         fun choice(name:String)=extras?.takeIf{it.containsKey(name)}?.getInt(name)
         load(savedInstanceState?.getString("item")?:intent.getStringExtra("id").orEmpty(),
             savedInstanceState?.getString("src")?:intent.getStringExtra("src").orEmpty(),savedInstanceState?.getLong("pos")?:intent.getLongExtra("ticks",0),requestedAudio=choice("audio"),requestedSub=choice("subtitle"),
             label=savedInstanceState?.getString("label")?:intent.getStringExtra("label").orEmpty(),ticket=if(savedInstanceState==null)intent.getLongExtra("ticket",0L) else 0L,
-            direct=intent.getBooleanExtra("direct",false))
+            keepPaused=savedInstanceState?.getBoolean("paused")==true,direct=savedInstanceState==null && intent.getBooleanExtra("direct",false))
         scope.launch {
             while(isActive){
-                delay(if(!ready && !closed && now()-loadTime<3000L)32L else 260L)
+                val fast=!ready && now()-loadTime<3000L || loading && now()-jumpedAt<700
+                if(withTimeoutOrNull(if(fast)32L else 260L){seekPoll.receive()}!=null)delay(24)
                 try{tick()}catch(e:Exception){if(e !is CancellationException)fail(e.explain())}
             }
         }
     }
     override fun onSaveInstanceState(outState:Bundle){
         if(targetId.isNotBlank()){
+            capturePosition()
             outState.putString("label",targetLabel)
             outState.putString("item",targetId);outState.putLong("pos",position*10000)
+            outState.putBoolean("paused",paused);outState.putFloat("speed",speed)
             outState.putString("src",source)
             audio?.let{outState.putInt("audio",it)}
             sub?.let{outState.putInt("subtitle",it)}
@@ -204,11 +220,14 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private var restoreSpeed:Float?=null
     private var failureNext=false
     private var failureTicks=0L
+    private val effectiveSpeed get()=if(boosting)preferences.getFloat("holdSpeed",2f).coerceIn(.25f,4f) else speed
     private fun hold(active:Boolean){
         val enable=active && !paused && ready && !locked && !loading
         if(enable==boosting)return
+        capturePosition()
         boosting=enable
-        backend?.speed(if(enable)preferences.getFloat("holdSpeed",2f) else speed)
+        backend?.speed(effectiveSpeed)
+        publishState()
     }
     private fun retry(mpv:Boolean?=requestedKernel){
         restoreSpeed=if(ready)speed else restoreSpeed
@@ -228,6 +247,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         val old=source
         val oldAudio=audio
         val oldSub=sub
+        capturePosition()
         val at=position*10000
         val wasSpeed=speed
         val running=key>0
@@ -269,7 +289,9 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         media=json();serverChapters=emptyList();detail=json();stats=json();episodes=emptyList();next=-1
         watched=0;lastReport=0;lastStats=0;rate=0;lastTraffic=0;lastTick=now();jumpedAt=0
         askedQuota=false;fromResume=ticks>0;skipped=false;skipIntro="";skipTail="";tailDone=false;undoTime=0;tailStart=-1
-        position=ticks/10000;length=0;timeline=Timeline(emptyList(),null,null)
+        samplePosition(ticks/10000,true);seekGeneration++;length=0;timeline=Timeline(emptyList(),null,null)
+        keepScreenAwake()
+        publishState()
         swapped=false;lastWrite=null;pickedSub=requestedSub!=null;pickedAudio=requestedAudio!=null
         sidecars.clear();subRequest++
         audio=requestedAudio;sub=requestedSub;fileChapters=emptyList();rollback=null;forceBase=false;forceSoft=false;blockedCodec=""
@@ -287,6 +309,10 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     return@launch
                 }
                 detail=it
+                if(direct && it.obj("UserData").b("HideFromResume")){
+                    fromResume=false
+                    samplePosition(0,true)
+                }
                 targetLabel=it.display()
                 val series=if(it.s("Type")=="Episode")it.s("SeriesId") else ""
                 if(series.isNotEmpty())scope.launch{
@@ -295,7 +321,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                         delay(800)
                         if(gen==generation)rows=runCatching{episodeNeighbors(it)}.getOrDefault(emptyList())
                     }
-                    if(gen==generation){episodes=rows;next=nextIndex(rows,id)}
+                    if(gen==generation){episodes=rows;next=nextIndex(rows,id);publishState()}
                 }
                 val sources=it.list("MediaSources")
                 if(!direct && handoff==null && src.isEmpty() && sources.size>1 && !consecutive && it.s("PreferredSourceId").isBlank()){
@@ -303,7 +329,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                     loading=false
                     return@launch
                 }
-                val version=if(src.isEmpty())it.preferredSource(resume=direct && ticks>0)?:json() else
+                val version=if(src.isEmpty())it.preferredSource(resume=direct && fromResume)?:json() else
                     sources.firstOrNull{v->v.s("Id")==src}?:error("原版本已不可用，请返回详情选择其他版本")
                 source=version.s("Id")
                 val result=handoff?.result?.await()?:Api.authorize(applicationContext,owner,it,source,ticks,requestedAudio,requestedSub,consecutive)
@@ -354,6 +380,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private fun kernel(mpv:Boolean)=if(mpv)"mpv" else "Exo"
     private fun swap(){
         if(!Native.hasMpv() || key==0L){say("本设备只有系统内核");return}
+        capturePosition()
         swapped=true;rollback=activeMpv
         forceBase=false;diagnosis=""
         switchTo(!activeMpv)
@@ -368,7 +395,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         activeMpv=mpv
         measuredEnd=0;bufferEnd=position;lastStats=0
         videoDecoder="";audioDecoder="";videoMode="";dropped=0
-        loading=true;menu="";error="";controls()
+        loading=true;menu="";error="";controls();publishState()
         say(diagnosis.ifEmpty{"正在切换到 "+kernel(mpv)})
         view=SurfaceView(this).also{it.isFocusable=false;it.holder.addCallback(this)}
         aspect.setAspectRatio(0f)
@@ -400,7 +427,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         }
     }
     private fun releaseBackend(){
-        hold(false)
+        boosting=false
         val old=backend?:return
         backend=null
         pendingStats?.cancel();pendingStats=null
@@ -433,7 +460,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         releaseBackend()
         if(key!=0L) {
             report("Stopped",done)
-            if(ready && !stats.b("Rejected"))Api.trackPosition(detail.s("Id"),if(done)0L else position*10000,source)
+            if(ready && !stats.b("Rejected"))Api.trackPosition(detail.s("Id"),if(done)0L else position*10000,source,done)
         }
         key=0
     }
@@ -442,6 +469,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         note="";locked=false;error=text;menu="";loading=false;controls()
         if(ready)failureTicks=position*10000
         stopStream(false)
+        publishState()
     }
     private fun finishPlayback(){
         position=length
@@ -477,7 +505,9 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         }
         val checking=media.b("LocalStart") && (stats.length()==0 || stats.b("Checking"))
         if(b.ended && !checking){finishPlayback();return}
-        loading=b.buffering || !b.loaded
+        val wasLoading=loading
+        val settled=now-jumpedAt>700 || kotlin.math.abs(position-b.pos)<1200
+        loading=b.buffering || !b.loaded || !settled
         if(ready && loading && !paused && now-jumpedAt>1000 && !checking){
             if(stalledAt==0L)stalledAt=now
             offer=!dismissed && now-stalledAt>=5500
@@ -486,7 +516,9 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         if(b.loaded){
             versionFallback=null
             if(restoringVersion){say("新版本无法播放，已回到原版本");restoringVersion=false}
-            if(now-jumpedAt>700 || kotlin.math.abs(position-b.pos)<1200)position=b.pos
+            if(settled)
+                samplePosition(b.pos,wasLoading!=loading || !ready)
+            if(ready && wasLoading!=loading)publishState()
             if(!before){
                 if(rollback!=null){say("已切换到 "+kernel(activeMpv));rollback=null}
                 else if(diagnosis.isNotEmpty()){diagnosis=diagnosis.substringBefore("，")+"，当前使用 "+kernel(activeMpv);say(diagnosis)}
@@ -577,7 +609,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         skipped=true;undoPos=position
         if(auto || i.explicit)undoTime=now()+6000
         skipIntro=""
-        seek(if(auto || i.explicit)i.end else minOf(position+i.end,length-1))
+        seek(if(auto || i.explicit)i.end else minOf(position+i.end,length-1),keepUndo=true)
     }
     private fun doTail(auto:Boolean=false){
         val c=timeline.credits?:return
@@ -585,20 +617,30 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         if(!auto && media.b("AutoCredits"))return
         if(c.end>=length)finishPlayback() else seek(c.end)
     }
-    private fun seek(ms:Long){
+    private fun seek(ms:Long,keepUndo:Boolean=false){
         if(length<=0)return
+        endPreview(false)
+        if(!keepUndo)undoTime=0
+        skipIntro="";skipTail="";restartUntil=0
+        if(ms<=0 && !keepUndo){fromResume=false;skipped=false;tailDone=false}
         // Keep the last absolute endpoint until we have a settled sample.
         // Never project the previous queue forward from a new position.
         if(bufferEnd>position)measuredEnd=bufferEnd
-        position=ms.coerceIn(0,(length-1).coerceAtLeast(0));jumpedAt=now();tailStart=-1;lastStats=0
+        samplePosition(ms.coerceIn(0,(length-1).coerceAtLeast(0)),true)
+        seekGeneration++;jumpedAt=now();tailStart=-1;lastStats=0
         bufferEnd=maxOf(position,measuredEnd)
         backend?.seek(position)
+        // Freeze at the requested position while the decoder is seeking.
+        // Poll promptly instead of advancing the overlay for another 260 ms.
+        loading=true
+        seekPoll.trySend(Unit)
         if(ready && now()-lastReport>650)report("Seek")
         controls();publishState()
     }
     private fun jump(sign:Int)=seek(position+sign*media.n("Jump").coerceAtLeast(1)*1000)
     private fun playEpisode(ep:Json,consecutive:Boolean=false){
         val item=Api.withPosition(ep)
+        restoreSpeed=speed
         load(item.s("Id"),ticks=resumeTicks(item),consecutive=consecutive,label=item.display())
     }
     private fun advance(){episodes.getOrNull(next)?.let{playEpisode(it)}}
@@ -606,13 +648,25 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         if(!::session.isInitialized)return
         val actions=PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_SEEK_TO or
             PlaybackState.ACTION_STOP or PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND or (if(next>=0)PlaybackState.ACTION_SKIP_TO_NEXT else 0L)
-        session.setPlaybackState(PlaybackState.Builder().setActions(actions).setState(if(paused)PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING,position,speed).build())
+        val state=when{
+            error.isNotEmpty()->PlaybackState.STATE_ERROR
+            paused->PlaybackState.STATE_PAUSED
+            !ready || loading->PlaybackState.STATE_BUFFERING
+            else->PlaybackState.STATE_PLAYING
+        }
+        session.setPlaybackState(PlaybackState.Builder().setActions(actions)
+            .setState(state,position,if(state==PlaybackState.STATE_PLAYING)effectiveSpeed else 0f).build())
+    }
+    private fun keepScreenAwake(){
+        if(paused)window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
     private fun pause(p:Boolean){
+        if(p==paused){controls();return}
+        capturePosition()
         if(p)hold(false)
         if(!p && paused)focus()
         paused=p;lastStats=0;backend?.pause(p);controls();publishState()
-        if(p)window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        keepScreenAwake()
         if(ready)report(if(p)"Pause" else "Unpause")
     }
     private fun external(t:Json){
@@ -652,6 +706,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     override fun finish(){
         // The previous Activity can resume before our onStop callback.
         if(!closed){
+            capturePosition()
             closed=true
             if(ready && key>0)Api.trackPosition(detail.s("Id"),position*10000,source)
             // Stop reads now. The surface and Stopped report can finish later.
@@ -765,7 +820,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     @Composable private fun Screen(layer:View) {
         BackHandler(menu.isNotBlank()){menu="";controls()}
         val danmu=rememberDanmu(detail.s("Id"),ready,media.optBoolean("DanmuDefault",true))
-        var sliding by remember{mutableStateOf<Float?>(null)}
+        var sliding by remember(detail,menu,shown){mutableStateOf<Float?>(null)}
         val initial=remember{FocusRequester()}
         val inputs=androidx.compose.ui.platform.LocalInputModeManager.current
         Box(Modifier.fillMaxSize().background(Color.Black)){
@@ -773,7 +828,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             if(stats.b("Rejected") || error.contains("403") || error.contains("登录"))Box(Modifier.matchParentSize().background(Color.Black))
             if(mini)return@Box
             if(ready && !choosingVersion && error.isEmpty() && !stats.b("Rejected")){
-                DanmuLayer(danmu,position,!paused && !loading,if(boosting)preferences.getFloat("holdSpeed",2f) else speed,jumpedAt)
+                DanmuLayer(danmu,danmuSample,!paused && !loading,effectiveSpeed,seekGeneration)
             }
             if(choosingVersion){
                 fun cancel(){if(key>0 || error.isNotEmpty()){choosingVersion=false;controls()}else finish()}
@@ -816,11 +871,11 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 }){
                 if(menu.isNotBlank()){menu="";controls()}else if(shown)shown=false else controls()
             }
-            if(boosting)Text("临时 "+preferences.getFloat("holdSpeed",2f)+"×",Modifier.align(Alignment.TopCenter)
+            if(boosting)Text("临时 "+effectiveSpeed+"×",Modifier.align(Alignment.TopCenter)
                 .padding(top=65.dp).background(Panel,Shape).padding(10.dp),color=Lime)
             if(seekPreview>=0)Text(duration(seekPreview)+" / "+duration(length)+"   ·   返回取消",
                 Modifier.align(Alignment.Center).background(Panel,Shape).padding(18.dp),color=Lime)
-            if(loading && error.isEmpty() && menu.isEmpty())Column(Modifier.align(Alignment.Center).background(Bg.copy(alpha=.80f),Shape)
+            if(loading && (!ready || now()-jumpedAt>150) && error.isEmpty() && menu.isEmpty())Column(Modifier.align(Alignment.Center).background(Bg.copy(alpha=.80f),Shape)
                 .padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
                 CircularProgressIndicator(Modifier.size(28.dp),strokeWidth=3.dp)
                 val stage=when{
@@ -866,7 +921,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                 val kind=videoDecoder.substringBefore(" · ").takeIf{it=="硬解" || it=="软解"}.orEmpty()
                 MobileControls(detail.display(),videoFormat(media.obj("Video")),kernel(activeMpv)+if(kind.isEmpty())"" else "  $kind",Native.hasMpv(),
                     detail.s("Type")=="Episode",detail.list("MediaSources").size>1,Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE),
-                    paused,loading,media.n("Jump").coerceAtLeast(1),speed,rate,position,length,bufferEnd,timeline.points,danmu,::controls,::seek){action->
+                    paused,loading,media.n("Jump").coerceAtLeast(1),effectiveSpeed,rate,position,length,bufferEnd,timeline.points,danmu,::controls,::seek){action->
                     controls()
                     when(action){
                         "返回"->finish()
@@ -1067,7 +1122,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                         }
                     }
                     "倍速"->items(listOf(.5f,.75f,1f,1.25f,1.5f,1.75f,2f,2.5f,3f)){f->
-                        entry("$f 倍",speed==f){backend?.speed(f);speed=f;publishState();done()}
+                        entry("$f 倍",speed==f){capturePosition();boosting=false;speed=f;backend?.speed(f);publishState();done()}
                     }
                     "字幕样式"->{
                         item{entry("返回字幕列表"){menu="字幕"}}
