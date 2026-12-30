@@ -103,7 +103,7 @@ internal suspend fun episodeNeighbors(item:Json):List<Json>{
 
 internal fun episodeAnchor(requested:Json?,resume:List<Json>,series:String):Json? =
     requested?.takeIf{it.s("SeriesId")==series && it.s("Id").isNotBlank()}
-        ?:resume.firstOrNull{it.s("SeriesId")==series && it.progress()>0 && !it.obj("UserData").b("Played")}
+        ?:resume.firstOrNull{it.s("SeriesId")==series && homeResumeTicks(it)>0}
 
 internal fun episodeSeason(seasons:List<Json>,anchor:Json?):String {
     val number=anchor?.optInt("ParentIndexNumber",-1)
@@ -266,7 +266,8 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
     Pill(if(feed.reverse)"↓ 倒序" else "↑ 正序",feed.reverse){feed.reset(!feed.reverse)}
 }
 
-@Composable private fun EpisodeCard(ep:Json,selected:Boolean,modifier:Modifier,choose:()->Unit){
+@Composable private fun EpisodeCard(row:Json,selected:Boolean,modifier:Modifier,choose:()->Unit){
+    val ep=rememberPlayback(row)
     // On TV the highlight belongs to the remote focus, even before confirming.
     val highlight=selected && !tv
     Column(modifier.action(highlight,Shape,if(highlight)Panel else Color.Transparent,choose).padding(4.dp)){
@@ -281,7 +282,8 @@ internal fun EpisodeFeed.initialIndex()=rows.indexOfFirst{it.s("Id")==initialId}
             val d=ep.n("RunTimeTicks")
             if(d>0)Text(duration(d/10000),Modifier.align(Alignment.BottomEnd).padding(9.dp),color=Color.White,fontSize=11.sp)
             if(ep.obj("UserData").b("Played"))Text("已看",Modifier.align(Alignment.TopEnd).padding(7.dp).background(Bg.copy(.72f),Shape).padding(4.dp),fontSize=11.sp)
-            if(ep.progress()>0 && d>0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/d).coerceIn(.01f,1f)).height(3.dp).background(Neon))
+            val at=homeResumeTicks(ep)
+            if(at>0 && d>0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((at.toFloat()/d).coerceIn(.01f,1f)).height(3.dp).background(Neon))
         }
         val title=if(maskEpisode(ep))"" else ep.episodeTitle()
         if(title.isNotBlank())Text(title,Modifier.padding(5.dp),fontSize=13.sp, maxLines=1,overflow=TextOverflow.Ellipsis,color=if(selected)Lime else Gray)
@@ -324,14 +326,16 @@ internal class EpisodeScrollBoundary(private val state:ScrollableState):NestedSc
                 LazyColumn(Modifier.fillMaxWidth().then(viewport),
                     state=state,contentPadding=PaddingValues(horizontal=Inset),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     if(feed.before>0)item{EarlierEpisodes(feed)}
-                    items(feed.rows,key={it.s("Id")}){ep->
+                    items(feed.rows,key={it.s("Id")}){row->
+                        val ep=rememberPlayback(row)
                         val on=ep.s("Id")==selected
                         Row(Modifier.fillMaxWidth().action(on,color=Color.Transparent){select(ep)}.padding(6.dp),
                             horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.fillMaxWidth(.42f).aspectRatio(16/9f).clip(Shape).then(if(on)Modifier.border(2.dp,Lime,Shape) else Modifier)){
                                 if(maskEpisode(ep))HiddenEpisode() else Poster(ep,true,modifier=Modifier.matchParentSize())
                                 val ticks=ep.n("RunTimeTicks")
-                                if(ticks>0 && ep.progress()>0)Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((ep.progress().toFloat()/ticks).coerceIn(0f,1f)).height(3.dp).background(Neon))
+                                val at=homeResumeTicks(ep)
+                                if(ticks>0 && at>0)Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((at.toFloat()/ticks).coerceIn(0f,1f)).height(3.dp).background(Neon))
                             }
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
                                 Text("第 "+ep.n("IndexNumber")+" 集",color=if(on)Lime else TextInk,fontSize=15.sp,fontWeight=FontWeight.Bold)

@@ -1,4 +1,4 @@
-Loser Player Android 1.0.20
+Loser Player Android 1.0.21
 
 Settings imagery adapted from NASA AS11-40-5903 and S84-27017 (crop, tone and gradients).
 https://images.nasa.gov/details/as11-40-5903

@@ -181,7 +181,7 @@ internal fun pickerSelection(rated:List<Json>,manual:List<Json>,choice:String,id
                 val src=v.s("Source")
                 if(actual.s("Id")!=v.s("ID")||actual.list("MediaSources").none{it.s("Id")==src})error("版本已变化，请重新选择")
                 if(sync&&v.s("MirrorID").isNotBlank())actual.put("MirrorID",v.s("MirrorID"))
-                startPlayback(context,actual,src,if(resume)resumeTicks(actual)else 0L)
+                startPlayback(context,actual,src,if(resume)homeResumeTicks(actual)else 0L)
                 close()
             }catch(e:CancellationException){throw e}
             catch(e:Exception){error=e.explain()}
@@ -276,8 +276,9 @@ internal fun pickerSelection(rated:List<Json>,manual:List<Json>,choice:String,id
                                 opt?.let{Text(it.rateDisplay(),fontSize=13.sp,color=Gray)}
                             }
                             if(busy)CircularProgressIndicator() else if(opt!=null){
-                                if(opt.n("Position")>0)Pill("从头"){play(opt,false)}
-                                Lead(if(opt.n("Position")>0)"继续播放" else "立即播放"){play(opt,true)}
+                                val at=if(opt.s("ID")==id)homeResumeTicks(rememberPlayback(item)) else opt.n("Position")
+                                if(at>0)Pill("从头"){play(opt,false)}
+                                Lead(playLabel(at)){play(opt,true)}
                             }
                         }
                     }

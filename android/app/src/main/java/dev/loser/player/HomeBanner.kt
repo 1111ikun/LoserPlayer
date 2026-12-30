@@ -306,7 +306,7 @@ private val glass=Color(0x55000000)
         finally{checking=false}
     }
     val canPlay=slide.s("Type") in listOf("Movie","Video","Episode")
-    val playItem=if(canPlay)Api.withPosition(slide) else slide
+    val playItem=if(canPlay)rememberPlayback(slide) else slide
     val label=if(!canPlay)"查看详情" else if(homeResumeTicks(playItem)>0)"继续播放" else "立即播放"
     fun play(){if(!canPlay)r.open(slide) else startPlayback(context,playItem,ticks=homeResumeTicks(playItem),quick=true,direct=true)}
     val tint=remember(id){coverTone(id)}

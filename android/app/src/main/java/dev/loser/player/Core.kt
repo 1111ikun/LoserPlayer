@@ -223,7 +223,7 @@ internal object Api {
     }
     fun clearSession(){
         pending?.let{discardLaunch(it.ticket)}
-        lastPosition=null
+        playback.clear()
         syncWarning=""
         resumeRows=emptyList()
         lastDetails.evictAll()
@@ -270,44 +270,31 @@ internal object Api {
         if(account!=login || id.isBlank() || problem.contains("context canceled"))return
         syncWarning=if(problem.contains("统计") || problem.contains("已存本机"))problem else "上次观看进度未同步，请检查网络。"
     }
-    private data class Recent(val account:Long,val id:String,val ticks:Long,val time:Long,val completed:Boolean)
-    @Volatile private var lastPosition:Recent?=null
+    val playback=ResumeState{android.os.SystemClock.elapsedRealtime()}
     fun forgetPosition(id:String) {
-        if(lastPosition?.id==id)lastPosition=null
+        playback.forget(login,id)
         lastDetails.remove("$login/$id")
     }
-    fun trackPosition(id:String,ticks:Long,source:String,completed:Boolean=false) {
-        lastPosition=Recent(login,id,ticks,android.os.SystemClock.elapsedRealtime(),completed)
-        val key="$login/$id"
-        val snapshot=lastDetails.get(key)?:return
-        if(source.isNotEmpty() && snapshot.item.s("ResumeSourceId")!=source && snapshot.item.list("MediaSources").size>1)
-            lastDetails.put(key,snapshot.copy(item=snapshot.item.copy().put("ResumeSourceId",source)))
+    fun trackPosition(owner:Long,item:Json,ticks:Long,length:Long,source:String,completed:Boolean) {
+        if(owner==0L || owner!=login)return
+        // The item passed to the player may already include a local stop.
+        val server=lastDetails.get("$owner/${item.s("Id")}")?.item?:item
+        playback.record(owner,item,ticks,length,source,completed,server.progress())
+        resumeRows=playback.resume(owner,resumeRows).take(8)
     }
     suspend fun detail(id:String,draft:Json?=null,account:Long=login):Json {
         val item=call("detail","LoginID" to account,"ID" to id,
             "Previous" to draft?.optJSONObject("Previous"),"Series" to draft?.s("Series"),
             "Audio" to draft?.opt("Audio"),"Subtitle" to draft?.opt("Subtitle"))
         if(account==login && item.list("MediaSources").isNotEmpty())lastDetails.put("$account/$id",DetailSnapshot(item,android.os.SystemClock.elapsedRealtime()))
-        return withPosition(item)
+        return playback.apply(account,item)
     }
     // Refresh before the engine's ten-minute version snapshot expires.
     fun recentDetail(id:String)=lastDetails.get("$login/$id")?.takeIf{
         android.os.SystemClock.elapsedRealtime()-it.fetched<9*60_000L
     }?.item
 
-    fun withPosition(value:Json):Json {
-        if(value.n("LocalPositionTicks")>0L)return value
-        val id=value.s("Id")
-        // The server may still be processing Stopped when the detail page resumes.
-        lastPosition?.takeIf{it.account==login && it.id==id && android.os.SystemClock.elapsedRealtime()-it.time<30000}?.let{
-            if(value.progress()!=it.ticks || value.obj("UserData").b("HideFromResume") ||
-                value.obj("UserData").b("Played")!=it.completed)return value.copy().also{copy->
-                copy.put("UserData",copy.obj("UserData").put("PlaybackPositionTicks",it.ticks)
-                    .put("HideFromResume",false).put("Played",it.completed))
-            }
-        }
-        return value
-    }
+    fun withPosition(value:Json)=playback.apply(login,value)
     data class ArtRequest(val loginId:Long,val id:String,val kind:String,val tag:String,val offset:Int,
         val alternative:Triple<String,String,String>?,val card:Boolean=false){
         val cacheKey="$loginId/$id/$tag/$kind/$offset/$card/$alternative"

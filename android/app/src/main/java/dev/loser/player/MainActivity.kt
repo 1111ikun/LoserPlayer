@@ -624,7 +624,8 @@ class MainActivity:ComponentActivity(){
         Icon(if(item.s("Type")=="Person")Icons.Default.Person else Icons.Default.PlayArrow,null,Modifier.size(30.dp),tint=Gray.copy(alpha=.45f))
     }
 }
-@Composable private fun CardItem(r:Router,item:Json,wide:Boolean=false,modifier:Modifier=Modifier,history:Boolean=false,section:String="",order:Int=0){
+@Composable private fun CardItem(r:Router,row:Json,wide:Boolean=false,modifier:Modifier=Modifier,history:Boolean=false,section:String="",order:Int=0){
+    val item=rememberPlayback(row)
     val context=LocalContext.current
     val resume=history && when(item.s("Type")){"Episode","Movie","Video"->true;else->false}
     val id=item.s("Id")
@@ -673,8 +674,9 @@ class MainActivity:ComponentActivity(){
                 }
             }
             val d=item.n("RunTimeTicks")
-            if(item.progress()>0 && d>0)Box(Modifier.align(Alignment.BottomStart).padding(horizontal=7.dp,vertical=5.dp).height(3.dp).fillMaxWidth().background(Color.White.copy(.32f),CircleShape)){
-                Box(Modifier.fillMaxWidth((item.progress().toFloat()/d).coerceIn(0f,1f)).fillMaxHeight().background(Neon,CircleShape))
+            val progress=homeResumeTicks(item)
+            if(progress>0 && d>0)Box(Modifier.align(Alignment.BottomStart).padding(horizontal=7.dp,vertical=5.dp).height(3.dp).fillMaxWidth().background(Color.White.copy(.32f),CircleShape)){
+                Box(Modifier.fillMaxWidth((progress.toFloat()/d).coerceIn(0f,1f)).fillMaxHeight().background(Neon,CircleShape))
             }
             if(!wide && item.obj("UserData").b("IsFavorite"))Icon(Icons.Default.Favorite,null,
                 Modifier.align(Alignment.TopStart).padding(7.dp).background(Color.Black.copy(.5f),CircleShape).padding(5.dp).size(16.dp),tint=Color.White)
@@ -805,12 +807,9 @@ private class HomeFeed(val scroll:LazyListState){
         val owner=Api.login
         resumeError=""
         try{
-            val result=Api.browse("home-resume",refresh=true).list("Items").filterNot{
-                val data=it.obj("UserData")
-                data.b("Played") || data.b("HideFromResume")
-            }.take(8).map(Api::withPosition)
+            val result=Api.browse("home-resume",refresh=true).list("Items")
             if(owner==Api.login){
-                Api.resumeRows=result
+                Api.resumeRows=Api.playback.resume(owner,result).take(8)
             }
         }catch(e:Exception){
             if(e is CancellationException)throw e
@@ -975,7 +974,7 @@ private class HomeFeed(val scroll:LazyListState){
             val res=Api.browse(p.kind,p.id,p.series,if(p.kind=="library")filter else p.browseText(term),offset,refresh=p.kind=="resume")
             val rows=res.list("Items")
             val total=res.n("TotalRecordCount")
-            data=rows
+            data=if(p.kind=="resume")Api.playback.resume(r.login,rows,firstPage=offset==0)else rows
             end=rows.isEmpty() || (total>0 && offset+rows.size>=total) || (total==0L && rows.size<batch) || p.kind=="views"
         }catch(e:CancellationException){throw e}
         catch(e:Exception){error=e.explain()}
@@ -1067,6 +1066,21 @@ private class HomeFeed(val scroll:LazyListState){
     var full by remember{mutableStateOf(false)}
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
+    // The player can advance without navigating the series screen. Only
+    // follow stops made while this detail was open, never an older selection.
+    val last=Api.playback.latest(r.login)
+    var seen by rememberSaveable(p.nonce){mutableLongStateOf(last?.at?:-1L)}
+    LaunchedEffect(last){
+        if(last==null || last.at<=seen)return@LaunchedEffect
+        seen=last.at
+        if(!isSeries || last.ticks<=0 || last.item.s("SeriesId")!=p.id || last.id.startsWith("lp~"))return@LaunchedEffect
+        if(last.id==(p.chosen?.s("Id")?:selectedId))return@LaunchedEffect
+        r.chooseEpisode(last.item)
+        selectedId=last.id
+        anchor=last.item
+        savedAnchor=last.item.toString()
+        seasonId=last.item.s("SeasonId").ifBlank{episodeSeason(seasons,last.item)}
+    }
     LaunchedEffect(p.id,r.refresh){
         err=""
         launch{
@@ -1079,7 +1093,7 @@ private class HomeFeed(val scroll:LazyListState){
             // Start the independent requests together on first entry. Returning
             // to a selected season or opening a specific episode needs no resume fetch.
             suspend fun resumeRows():List<Json> = try{
-                Api.browse("resume",refresh=true).list("Items")
+                Api.playback.resume(r.login,Api.browse("resume",refresh=true).list("Items"))
             }catch(e:CancellationException){throw e}
             catch(_:Exception){Api.resumeRows}
             val resume=if(p.anchor==null && seasonId.isEmpty())async{resumeRows()} else null
@@ -1116,25 +1130,25 @@ private class HomeFeed(val scroll:LazyListState){
     })
     // Show the tapped card immediately. Only resolved details can enable
     // playback and favorite actions or supply a version and track list.
-    val item=remember(d,r.refresh){d?.let{Api.withPosition(it)}?:p.preview}
+    val item=d?.let{rememberPlayback(it)}?:p.preview
     if(item==null || (d==null && err.isNotBlank())){Column(Modifier.padding(Inset)){if(err.isNotBlank()){Notice(err);Pill("重试"){r.refresh++}}else CircularProgressIndicator()};return}
     val feed=if(isSeries && seasonsReady)rememberFeed(p.id,seasonId,anchor=anchor) else null
     val season=seasons.firstOrNull{it.s("Id")==seasonId}
     val selected=if(isSeries) p.chosen?.s("Id")?:selectedId.ifBlank {
         val rows=feed?.rows.orEmpty()
-        (rows.firstOrNull{resumeTicks(it)>0}
+        (rows.firstOrNull{homeResumeTicks(it)>0}
             ?:rows.firstOrNull{!it.obj("UserData").b("Played")}?:rows.firstOrNull())?.s("Id").orEmpty()
     } else p.id
     val draft=remember(p.id,Api.login){json()}
     val selectedEpisode by produceState<Json?>(null,selected,r.refresh){
-        value=value?.takeIf{it.s("Id")==selected}?.let{Api.withPosition(it)}
+        value=value?.takeIf{it.s("Id")==selected}
         if(isSeries && selected.isNotBlank()){
             try{value=Api.detail(selected,draft)}
             catch(e:CancellationException){throw e}
             catch(e:Exception){err=e.explain()}
         }
     }
-    val raw=if(d==null)null else if(isSeries)selectedEpisode?.takeIf{it.s("Id")==selected} else item
+    val raw=if(d==null)null else if(isSeries)selectedEpisode?.takeIf{it.s("Id")==selected}?.let{rememberPlayback(it)} else item
     val updated=remember(p.id,Api.login,r.refresh){mutableStateMapOf<String,Boolean>()}
     val playable=remember(raw,updated[selected]){updated[selected]?.let{raw?.afterWatch(it)}?:raw}
     val seriesKey=if(isSeries)p.id else item.s("SeriesId")
@@ -1262,7 +1276,7 @@ private class HomeFeed(val scroll:LazyListState){
                     Pill("批量已看"){if(pendingWatch.isBlank()){through=false;batchStart=playable}}
                 }
                 if(!tv && TVRemote.link!=null && !playable.s("Id").startsWith("lp~"))Strip{
-                    Pill("电视播放"){TVRemote.send("play",playable.s("Id"),resumeTicks(playable),playable.s("SeriesName").ifBlank{playable.s("Name")});r.go(Page("remote","电视遥控"))}
+                    Pill("电视播放"){TVRemote.send("play",playable.s("Id"),homeResumeTicks(playable),playable.s("SeriesName").ifBlank{playable.s("Name")});r.go(Page("remote","电视遥控"))}
                 }
                 Hint(watchNote)
             }else {
@@ -1360,8 +1374,9 @@ private class HomeFeed(val scroll:LazyListState){
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
             Text(listOf(playable.episodeCode(),clarity.ifBlank{src.s("Name")}).filter{it.isNotBlank()}.joinToString(" · ").ifBlank{"版本与字幕"}+"  ↑",
                 Modifier.weight(1f).clickable{scope.launch{listState.animateScrollToItem(1)}}.padding(vertical=12.dp),maxLines=1,overflow=TextOverflow.Ellipsis)
-            Lead(if(resumeTicks(playable)>0)"继续播放" else "立即播放"){
-                startPlayback(context,playable,src.s("Id"),resumeTicks(playable),versions.audio,versions.subtitle)
+            val at=homeResumeTicks(playable)
+            Lead(playLabel(at)){
+                startPlayback(context,playable,src.s("Id"),at,versions.audio,versions.subtitle)
             }
         }
     }

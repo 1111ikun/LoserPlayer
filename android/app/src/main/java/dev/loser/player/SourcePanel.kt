@@ -95,7 +95,7 @@ internal fun Json.preferredSource(resume:Boolean=false):Json? {
     return sources.firstOrNull{id.isNotEmpty() && it.s("Id")==id}?:sources.firstOrNull()
 }
 
-internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=resumeTicks(item),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false,direct:Boolean=false){
+internal fun startPlayback(context:Context,item:Json,src:String="",ticks:Long=homeResumeTicks(item),audio:Int?=null,subtitle:Int?=null,quick:Boolean=false,direct:Boolean=false){
     val id=item.s("Id")
     val known=if(quick)Api.recentDetail(id)?.let(Api::withPosition) else item
     val start=if(direct && (known?:item).obj("UserData").b("HideFromResume"))0L else ticks
@@ -193,7 +193,8 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
     var picked by rememberSaveable(id,account){mutableStateOf("")}
     val enriched=remember(item,account){mutableStateMapOf<String,Json>()}
     val sources=item?.list("MediaSources").orEmpty().map{enriched[it.s("Id")]?:it}
-    val src=preferredEdition(sources,picked,item?.s("PreferredSourceId").orEmpty())
+    val previous=item?.takeIf{homeResumeTicks(it)>0}?.s("ResumeSourceId").orEmpty()
+    val src=preferredEdition(sources,picked.ifBlank{previous},item?.s("PreferredSourceId").orEmpty())
     val sid=src?.s("Id").orEmpty()
     val draft=item?.optJSONObject("Draft")?.takeIf{it.s("Source")==sid}
     val audio=rememberSaveable(id,sid,account){mutableStateOf((draft?.opt("Audio") as? Number)?.toInt())}
@@ -254,23 +255,21 @@ internal fun preferredEdition(sources:List<Json>,picked:String,preferred:String)
         LaunchedEffect(hidden,played){
             val changed=previous!=(hidden to played)
             previous=hidden to played
-            if(tv && (changed || !entered && (allEpisodes!=null || resumeTicks(item)>0L || hidden))){
+            if(tv && (changed || !entered)){
                 entered=true
                 withFrameNanos{}
                 runCatching{initial.requestFocus()}
             }
         }
         val ep=if(item.s("Type")=="Episode")" · 第 "+item.n("IndexNumber")+" 集" else ""
-        val resume=resumeTicks(item)
+        val server=resumeTicks(item)
         val local=localResumeTicks(item)
-        val label=if(resume>0L)(if(local>0)"服务器  " else "续播  ")+duration(resume/10000) else "立即播放"+ep
+        val resume=homeResumeTicks(item)
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-            if(local>0L){
-                Hint("本机进度尚未同步，选择这次从哪里继续")
-                Pill("本机  "+duration(local/10000)){play(local)}
-            }
+            if(local>0L)Hint("继续播放使用本机进度，尚未同步到服务器")
             Strip{
-                Lead(label,Modifier.focusRequester(initial)){play(resume)}
+                Lead(playLabel(resume,ep),Modifier.focusRequester(initial)){play(resume)}
+                if(local>0 && server>0 && server!=local)Pill("服务器  "+duration(server/10000)){play(server)}
                 watch()
                 if(allEpisodes!=null)Pill(if(tv)"全部剧集" else "选集",click=allEpisodes)
                 if(resume>0L)Pill("从头播放"){play(0)}

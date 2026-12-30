@@ -83,7 +83,7 @@ private fun Router.openSeries(card:Json,jump:Long?=null){
 }
 internal fun matchesFollow(row:Json,filter:Int)=when(filter){
     1->row.n("New")>0
-    2->!row.b("Caught")&&(row.n("Watched")>0||row.episode().progress()>0)
+    2->!row.b("Caught")&&(row.n("Watched")>0||homeResumeTicks(row.episode())>0)
     3->row.b("Caught")&&!row.b("Ended")
     4->row.b("Ended")
     else->true
@@ -287,14 +287,15 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
 }
 @Composable private fun FollowHero(r:Router,x:Json,air:Json){
     val ctx=LocalContext.current
-    val ep=x.episode()
+    val ep=rememberPlayback(x.episode())
+    val at=homeResumeTicks(ep)
     val show=x.show()
     val focus=remember{FocusRequester()}
     var entered by rememberSaveable{mutableStateOf(false)}
     LaunchedEffect(Unit){if(tv&&!entered){withFrameNanos{};entered=runCatching{focus.requestFocus()}.getOrDefault(false)}}
     BoxWithConstraints(Modifier.fillMaxWidth()){
         val wide=maxWidth>=760.dp
-        val part=ep.progress()>0
+        val part=at>0
         val num=ep.n("IndexNumber")
         Box(Modifier.fillMaxWidth().height(if(tv)260.dp else if(wide)326.dp else 320.dp)){
             Backdrop(show,!wide,Modifier.matchParentSize())
@@ -303,11 +304,11 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
                 horizontalAlignment=if(wide)Alignment.Start else Alignment.CenterHorizontally){
                 TitleArt(show,center=!wide,large=wide)
                 AirBadge(air,Modifier.padding(top=7.dp),expanded=true)
-                Text("第 ${ep.n("ParentIndexNumber")} 季 第 $num 集    ·    "+if(part)"已看 "+duration(ep.progress()/10000)
+                Text("第 ${ep.n("ParentIndexNumber")} 季 第 $num 集    ·    "+if(part)"已看 "+duration(at/10000)
                     else if(ep.n("RunTimeTicks")>0)duration(ep.n("RunTimeTicks")/10000)else "待看",Modifier.padding(vertical=8.dp),color=Color.White,fontSize=14.sp)
                 Row(horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically){
                     Lead((if(part)"续播" else "播放")+"第 $num 集",Modifier.focusRequester(focus)){
-                        startPlayback(ctx,ep,ticks=ep.progress(),quick=true)
+                        startPlayback(ctx,ep,ticks=at,quick=true)
                     }
                     Pill("详情选集"){r.openSeries(x)}
                 }
@@ -333,7 +334,8 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
 @Composable private fun FollowingTile(r:Router,x:Json,home:Boolean,modifier:Modifier=Modifier,air:Json?=null){
     val ctx=LocalContext.current
     val show=x.show()
-    val ep=x.episode()
+    val ep=rememberPlayback(x.episode())
+    val at=homeResumeTicks(ep)
     var more by remember(show.s("Id")){mutableStateOf(false)}
     if(more)FollowDialog(r,x){more=false}
     val state=when{
@@ -344,7 +346,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
     }
     Column(modifier){
         Box(Modifier.fillMaxWidth().aspectRatio(16/9f).action(color=Color.Transparent){
-            if(home){r.rememberCard("following",show.s("Id"),0);startPlayback(ctx,ep,ticks=ep.progress(),quick=true)}else r.openSeries(x)
+            if(home){r.rememberCard("following",show.s("Id"),0);startPlayback(ctx,ep,ticks=at,quick=true)}else r.openSeries(x)
         }){
             Poster(show,true,modifier=Modifier.matchParentSize())
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color(0xbc000000)))))
@@ -366,7 +368,7 @@ internal fun nextBroadcast(rows:List<Json>,today:String)=rows.firstOrNull{
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f).padding(top=7.dp)){
                 Text(show.s("Name"),fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=15.sp)
-                Text(when{ x.b("Caught")->"已看完 ${x.n("Total")} 集";else->(if(ep.progress()>0)"续播 " else "下集 ")+ep.episodeCode()},color=Gray,fontSize=12.sp,maxLines=1)
+                Text(when{ x.b("Caught")->"已看完 ${x.n("Total")} 集";else->(if(at>0)"续播 " else "下集 ")+ep.episodeCode()},color=Gray,fontSize=12.sp,maxLines=1)
             }
             Box(Modifier.size(36.dp).action(color=Color.Transparent){more=true},contentAlignment=Alignment.Center){
                 Icon(Icons.Default.MoreVert,"管理追剧",tint=Gray,modifier=Modifier.size(19.dp))

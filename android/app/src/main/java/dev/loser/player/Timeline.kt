@@ -123,11 +123,14 @@ internal fun localResumeTicks(item:Json):Long{
     return item.n("LocalPositionTicks").takeIf{it>0 && (length<=0 || it<length)}?:0L
 }
 
-// The home play button starts directly. Both versions of the position
-// remain available from the explicit detail action.
+// All primary actions start at the same position. Detail also offers the
+// server position when a report is still pending.
 internal fun homeResumeTicks(item:Json):Long{
     return localResumeTicks(item).takeIf{it>0}?:resumeTicks(item)
 }
+
+internal fun playLabel(ticks:Long,suffix:String="")=
+    if(ticks>0)"继续播放  "+duration(ticks/10000) else "立即播放"+suffix
 
 internal fun resumeTicks(item:Json):Long{
     val ticks=item.progress()

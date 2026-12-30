@@ -49,6 +49,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
         controls()
     }
     private var key=0L
+    private var recordedStop=false
     private var generation=0
     private var media by mutableStateOf(json())
     private var serverChapters=emptyList<Chapter>()
@@ -279,6 +280,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
                      requestedAudio:Int?=null,requestedSub:Int?=null,tryMpv:Boolean?=null,ticket:Long=0L,label:String="",keepPaused:Boolean=false,direct:Boolean=false){
         versionFallback=null;restoringVersion=false
         stopStream(false)
+        recordedStop=false
         targetId=id;source=src;targetLabel=label;requestedKernel=tryMpv
         failureNext=consecutive;failureTicks=ticks
         decoderError=false;choosingVersion=false;boosting=false;restartUntil=0;locked=false
@@ -453,15 +455,21 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             finally{ if(event=="Stopped") runCatching{Api.call("close","Key" to k)} }
         }
     }
+    // Capture once, before either the Activity or the decoder releases its
+    // surface. A later onStop must not overwrite a seek or a completed play.
+    private fun recordStop(completed:Boolean){
+        if(recordedStop || !ready || key<=0 || stats.b("Rejected"))return
+        if(!completed)capturePosition()
+        recordedStop=true
+        Api.trackPosition(intent.getLongExtra("owner",0L),detail,position*10000,length*10000,source,completed)
+    }
     private fun stopStream(done:Boolean){
+        recordStop(done)
         endPreview(false);stalledAt=0;offer=false;dismissed=false;navigating=false
         pendingStats?.cancel();pendingStats=null
         if(key!=0L)Native.cancel(key)
         releaseBackend()
-        if(key!=0L) {
-            report("Stopped",done)
-            if(ready && !stats.b("Rejected"))Api.trackPosition(detail.s("Id"),if(done)0L else position*10000,source,done)
-        }
+        if(key!=0L)report("Stopped",done)
         key=0
     }
     private fun fail(text:String){
@@ -641,7 +649,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     private fun playEpisode(ep:Json,consecutive:Boolean=false){
         val item=Api.withPosition(ep)
         restoreSpeed=speed
-        load(item.s("Id"),ticks=resumeTicks(item),consecutive=consecutive,label=item.display())
+        load(item.s("Id"),ticks=homeResumeTicks(item),consecutive=consecutive,label=item.display())
     }
     private fun advance(){episodes.getOrNull(next)?.let{playEpisode(it)}}
     private fun publishState(){
@@ -701,14 +709,18 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
             "search"->say("请先停止播放再搜索")
         }
     }
-    override fun onPause(){SavedRemote.playerVisible=false;if(TVRemote.player===this)TVRemote.player=null;super.onPause()}
+    override fun onPause(){
+        if(isFinishing)recordStop(false)
+        SavedRemote.playerVisible=false
+        if(TVRemote.player===this)TVRemote.player=null
+        super.onPause()
+    }
     override fun onResume(){super.onResume();SavedRemote.playerVisible=true;if(tv)TVRemote.player=this;inForeground=true;hideBars();if(::view.isInitialized)startBackend()}
     override fun finish(){
         // The previous Activity can resume before our onStop callback.
         if(!closed){
-            capturePosition()
+            recordStop(false)
             closed=true
-            if(ready && key>0)Api.trackPosition(detail.s("Id"),position*10000,source)
             // Stop reads now. The surface and Stopped report can finish later.
             if(key>0)Native.cancel(key)
         }
@@ -818,6 +830,7 @@ class PlayerActivity:ComponentActivity(),SurfaceHolder.Callback {
     }
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen(layer:View) {
+        BackHandler(menu.isBlank() && !choosingVersion && !locked && seekPreview<0){finish()}
         BackHandler(menu.isNotBlank()){menu="";controls()}
         val danmu=rememberDanmu(detail.s("Id"),ready,media.optBoolean("DanmuDefault",true))
         var sliding by remember(detail,menu,shown){mutableStateOf<Float?>(null)}
