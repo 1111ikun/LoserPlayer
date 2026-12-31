@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #[cfg(windows)]
 mod danmu;
+#[cfg(any(windows, test))]
+mod danmu_motion;
 #[cfg(windows)]
 mod frame;
 mod installer;

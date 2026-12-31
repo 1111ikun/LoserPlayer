@@ -35,7 +35,7 @@ Copy-Item "$bin/loser-player.exe" "$bin/LoserPlayer.exe"
 
 Linux 下先执行 `export GOFLAGS="-tags=no_tailscale,no_easytier,no_zerotier"`。交叉编译时同样使用 Windows GNU target，Rust 链接器设置 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc，Go 设置 GOOS=windows、GOARCH=amd64、CGO_ENABLED=1、CC=x86_64-w64-mingw32-gcc。编译输出只需 EXE、两个 DLL、controls.lua、fonts 以及说明文件和版权声明。
 
-在 PowerShell 运行 `python tools/package_windows.py "$bin" LoserPlayer-1.0.21-win-x64.zip` 生成本地 ZIP。输出文件名按当前版本调整。脚本会将两个字体合并一次，只打包更新器支持的文件，附上依赖许可。有 7-Zip 时自动使用高压缩率的标准 Deflate，也可通过 `--sevenzip` 指定 7z 可执行文件的绝对路径。否则使用 Python 自带的 ZIP 压缩。
+在 PowerShell 运行 `python tools/package_windows.py "$bin" LoserPlayer-1.0.22-win-x64.zip` 生成本地 ZIP。输出文件名按当前版本调整。脚本会将两个字体合并一次，只打包更新器支持的文件，附上依赖许可。有 7-Zip 时自动使用高压缩率的标准 Deflate，也可通过 `--sevenzip` 指定 7z 可执行文件的绝对路径。否则使用 Python 自带的 ZIP 压缩。
 
 ## 网络测试
 

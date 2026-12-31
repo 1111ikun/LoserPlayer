@@ -40,6 +40,33 @@ func TestDanmuLocalDocumentNeedsNoNetwork(t *testing.T) {
 	}
 }
 
+func TestDanmuTimingAcrossFormats(t *testing.T) {
+	// The same stream can arrive in different orders and contain duplicates.
+	// Preserve sub-second entry times, including a burst in one video frame.
+	xml := `<i><d p="2.003,1,25,16777215">后</d>
+		<d p="0.240,1,25,16777215">先</d>
+		<d p="0.237,1,25,16777215">先</d>
+		<d p="0.253,1,25,255">中</d></i>`
+	data := `{"comments":[{"p":"0.237,1,16777215,u","m":"先"},
+		{"p":"0.253,1,255,u","m":"中"},{"p":"2.003,1,16777215,u","m":"后"}]}`
+	want := []danmuLine{
+		{At: 237, Mode: 1, Color: 0xffffff, Text: "先"},
+		{At: 253, Mode: 1, Color: 255, Text: "中"},
+		{At: 2003, Mode: 1, Color: 0xffffff, Text: "后"},
+	}
+	for name, input := range map[string]string{"xml": xml, "json": data} {
+		lines, err := parseDanmu([]byte(input))
+		if err != nil || len(lines) != len(want) {
+			t.Fatalf("%s: %v %v", name, lines, err)
+		}
+		for i := range want {
+			if lines[i] != want[i] {
+				t.Errorf("%s[%d]: got %v, want %v", name, i, lines[i], want[i])
+			}
+		}
+	}
+}
+
 func TestDanmuParse(t *testing.T) {
 	xml := `<i>
       <d p="5,4,25,123,user">末尾</d>

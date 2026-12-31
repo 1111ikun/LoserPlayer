@@ -62,6 +62,40 @@ class DanmakuTest {
         forEachCue(at,through){add(it)}
     }
 
+    @Test fun automaticTravelUsesViewportPixelsAndCurrentRefreshRate(){
+        val cases=listOf(
+            Triple(600,60f,8),Triple(720,60f,10),Triple(900,60f,12),Triple(1408,60f,16),
+            Triple(1920,59.94f,16),Triple(1920,100f,16),Triple(1920,120f,12),
+            Triple(1920,144f,12),Triple(1920,165f,10),Triple(1920,240f,8),
+            Triple(2400,120f,16),Triple(2560,144f,16),Triple(3840,60f,16))
+        for((width,hz,expected) in cases){
+            assertEquals(expected,danmuTravelSeconds(0,width,hz))
+            for(fixed in listOf(8,10,12,16))assertEquals(fixed,danmuTravelSeconds(fixed,width,hz))
+        }
+        for(invalid in listOf(0f,Float.NaN,Float.POSITIVE_INFINITY,-1f,1001f))
+            assertEquals(10,danmuTravelSeconds(0,720,invalid))
+    }
+
+    @Test fun monitorChangePreservesScrollProgressStampsAndLaneReservations(){
+        val lines=listOf(line(0,1),line(0,4),line(1759,1),line(1760,1),line(4000,5))
+            .map{MeasuredDanmu(it,100f)}
+        val old=DanmuTimeline(lines,800f,2,8)
+        val slow=DanmuTimeline(lines,800f,2,16,old,350.0,150.0)
+        val first=old.rows(0.0).first()
+        val after=slow.rows(500.0).first()
+        assertSame(first.item,after.item)
+        assertEquals(first.lane,after.lane)
+        for(t in listOf(350.0,499.0,500.0))assertEquals(old.x(first,t),slow.x(after,t),.001f)
+        assertEquals(725f,slow.x(after,1000.0),.001f)
+        assertEquals(listOf(0,0,1760),slow.rows(1760.0).map{it.start})
+        assertEquals(listOf(0,1760,4000),slow.rows(4000.0).map{it.start})
+        val fast=DanmuTimeline(lines,800f,2,8,slow,2000.0)
+        assertEquals(675f,fast.x(fast.rows(2000.0).first(),2000.0),.001f)
+        assertEquals(575f,fast.x(fast.rows(3000.0).first(),3000.0),.001f)
+        val cancelled=DanmuTimeline(lines,800f,2,8,slow,400.0)
+        assertEquals(700f,cancelled.x(cancelled.rows(1000.0).first(),1000.0),.001f)
+    }
+
     @Test fun fixedRowsReserveTheirLaneAndReleaseOnTime(){
         val plan=timeline(line(0,5),line(0,4),line(0,1),line(3999,5),line(4000,5),lanes=3)
         val rows=plan.rows(0.0)
@@ -104,6 +138,34 @@ class DanmakuTest {
         assertEquals(326f,plan.x(replay.last(),6000.0),.01f)
     }
 
+    @Test fun cacheCoversOutgoingAndUpcomingCuesAtEveryPlaybackRate(){
+        val burst=List(100){i->line(237+i/5*1320,1)}
+        val plan=timeline(*burst.toTypedArray(),lanes=5)
+        for(rate in listOf(.25f,1f,2f,4f)){
+            val sample=10000.0
+            val pending=buildList{plan.forEachPending(sample,rate){add(it)}}
+            assertEquals(pending.size,pending.toSet().size)
+            for(ms in -260..550 step 10){
+                val active=plan.rows(sample+ms*rate)
+                assertTrue(active.isNotEmpty())
+                assertTrue(pending.containsAll(active))
+            }
+            assertFalse(pending.containsAll(plan.rows(16000.0)))
+        }
+    }
+
+    @Test fun rendererHandoffKeepsThePausedPositionAndDoesNotReplayAVsync(){
+        val clock=DanmuClock(DanmuSample(1000,0))
+        val rounded=DanmuSample(1042,50_000_000)
+        assertEquals(1050.0,clock.frame(50_000_000,rounded,1f),.001)
+        assertEquals(1050.0,clock.frame(50_000_000,rounded,1f),.001)
+        clock.stop()
+        assertEquals(1050.0,clock.position,.001)
+        assertEquals(1050.0,clock.frame(500_000_000,rounded,1f,false),.001)
+        assertEquals(1050.0,clock.frame(600_000_000,rounded,2f),.001)
+        assertEquals(1090.0,clock.frame(620_000_000,rounded,2f),.001)
+    }
+
     @Test fun holdAndReleaseChangeTheNextStepWithoutRescalingTheLastPoll(){
         val plan=timeline(line(0,1),line(1260,1))
         val cue=plan.rows(0.0).single()
@@ -128,8 +190,9 @@ class DanmakuTest {
     }
 
     @Test fun phonePadAndTvUseFractionalPositionsAtEveryRefreshRate(){
-        for(width in listOf(720f,1280f,1920f,2560f,3840f))for(hz in listOf(24,25,30,50,60,90,120,144)){
-            val plan=timeline(line(0,1),width=width)
+        for(width in listOf(720f,1280f,1920f,2560f,3840f))for(hz in listOf(24,25,30,50,60,90,100,120,144,165,240)){
+            val seconds=danmuTravelSeconds(0,width.toInt(),hz.toFloat())
+            val plan=DanmuTimeline(listOf(MeasuredDanmu(line(0,1),100f)),width,1,seconds)
             val cue=plan.rows(0.0).single()
             // The player polls at about 260 ms. Its reported position is quantized
             // to a 24 fps source, independent of the display refresh or the rate.
@@ -144,10 +207,10 @@ class DanmakuTest {
                 if(ns-sample.nanos>=260_000_000L)sample=DanmuSample((media/42).toLong()*42,ns)
                 val time=clock.frame(ns,sample,rate)
                 val next=plan.x(cue,time)
-                assertEquals(width*rate/(8*hz),x-next,.001f)
+                assertEquals(width*rate/(seconds*hz),x-next,.001f)
                 x=next
             }
-            assertEquals(width*(1-7.25f/8),x,.01f)
+            assertEquals(width*(1-7.25f/seconds),x,.01f)
         }
     }
 

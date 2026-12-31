@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.*
             Field("屏蔽词，用逗号分隔",dm.block){dm.block=it.take(180);dm.save()}
         }
     },confirmButton={Lead("完成"){style=false}},dismissButton={Pill("恢复默认"){
-        dm.area=50;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.density=6;dm.travel=8;dm.block="";dm.save()
+        dm.block="";dm.resetStyle()
     }})
     Column(Modifier.fillMaxWidth().clip(Shape).background(Tile)){
         BoxWithConstraints(Modifier.fillMaxWidth().height(156.dp)){
@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.*
             Image(painterResource(R.drawable.orbit),null,Modifier.matchParentSize(),contentScale=ContentScale.Crop,alignment=Alignment.TopEnd)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,if(wide)Color(0x60111920) else Tile))))
             val phase=if(preview)rememberInfiniteTransition(label="弹幕").animateFloat(0f,1.55f,
-                infiniteRepeatable(tween(dm.travel*1550,easing=LinearEasing)),label="滚动") else null
+                infiniteRepeatable(tween(dm.travelSeconds()*1550,easing=LinearEasing)),label="滚动") else null
             val width=constraints.maxWidth
             val words=dm.block.split('，',',',' ').filter{it.isNotBlank()}
             listOf("这个镜头绝了","星辰大海，出发！","这里的配乐太好听了").forEachIndexed{i,t->

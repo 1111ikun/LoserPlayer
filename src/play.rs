@@ -453,8 +453,6 @@ pub fn run(
     let (dm_tx, dm_rx) = channel();
     #[cfg(windows)]
     let mut layer = crate::danmu::Overlay::default();
-    #[cfg(windows)]
-    let mut layer_ready = false;
     let mut dm_revision = 0u64;
     let mut dm_ids = Vec::<String>::new();
     let mut dm_sources = Vec::<String>::new();
@@ -512,6 +510,8 @@ pub fn run(
             ]);
         }
         preview.poll(p, &meta);
+        #[cfg(windows)]
+        layer.poll(p);
         for (revision, ids, sources, payload) in dm_rx.try_iter() {
             if revision == dm_revision {
                 dm_ids = ids;
@@ -608,12 +608,7 @@ pub fn run(
             Signal::Preview(i) => preview.load(&args, &meta, i),
             #[cfg(windows)]
             Signal::DanmuFrame(frame) if !headless => {
-                if !layer.present(p, &frame) {
-                    let _ = p.command(&["script-message", "lp-danmu-fallback"]);
-                } else if !layer_ready && frame["rows"].is_array() {
-                    layer_ready = true;
-                    let _ = p.command(&["script-message", "lp-danmu-active"]);
-                }
+                layer.submit(p, frame);
             }
             Signal::Danmu(i) if !headless => {
                 let (kind, source) = match i {
@@ -985,6 +980,9 @@ pub fn run(
             sample.danmu_scale = None;
         }
     }
+    // Retire the compositor before stopping or reusing the mpv window.
+    #[cfg(windows)]
+    drop(layer);
     sample.stat = request(json!({"op":"finish","key":key})).unwrap_or_default();
     if let Some(text) = sample.stat["Problem"].as_str().filter(|s| !s.is_empty()) {
         failure = Some(text.to_string())

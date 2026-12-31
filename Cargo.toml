@@ -1,6 +1,6 @@
 [package]
 name = "loser-player"
-version = "1.0.21"
+version = "1.0.22"
 edition = "2021"
 publish = false
 
@@ -14,7 +14,7 @@ image = { version="0.25", default-features=false, features=["jpeg","png","webp"]
 raw-window-handle = "0.6"
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
-    "Win32_Foundation", "Win32_Graphics_Direct2D_Common",
+    "Win32_Foundation", "Win32_System_Com", "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
     "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi_Common",

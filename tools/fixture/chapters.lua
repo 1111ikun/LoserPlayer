@@ -6,6 +6,7 @@ local now,cur,dur,paused,drawn,embedded,x,y=10,0,1500,false,"",{},0,0
 local commands,refresh,observe={},nil,nil
 local observers={}
 local speed,waiting,seeking,ahead=1,false,false,0
+local viewport_w,viewport_h,display_hz=1000,600,120
 local layers,animation={},nil
 local function overlay()
     local layer={data="",update=function(s)s.visible=s.data end,remove=function(s)s.visible="" end}
@@ -22,8 +23,9 @@ local function draw()
 end
 local mp={
     create_osd_overlay=overlay, get_time=function() return now end,
-    get_osd_size=function()return 1000,600 end,get_mouse_pos=function()return x,y end,
+    get_osd_size=function()return viewport_w,viewport_h end,get_mouse_pos=function()return x,y end,
     get_property_number=function(k,d) if k=="duration" then return dur elseif k=="time-pos" then return cur
+        elseif k=="display-fps" then return display_hz
         elseif k=="speed" then return speed elseif k=="demuxer-cache-duration" then return ahead end return d end,
     get_property_bool=function(k,d)if k=="pause" then return paused elseif k=="paused-for-cache" then return waiting elseif k=="seeking" then return seeking end return d end,
     get_property_native=function(k,d) if k=="chapter-list" then return embedded end return d end,
@@ -365,14 +367,63 @@ click(791,188);at(0);check("165%",true)
 msg["lp-standby"]()
 print("PASS: native scene handoff, 120 repeated ticks, pause/resume, renderer fallback")
 
+-- The duration follows the output size and monitor, never the source FPS.
+-- Windows can report e.g. 59.94 Hz, and some backends return no rate.
+for _,example in ipairs({
+    {600,480,60,8},{720,480,60,10},{900,600,60,12},{1408,704,60,16},
+    {1920,1080,59.94,16},{1920,1080,0,16},{1920,1080,90,16},
+    {1920,1080,100,16},{1920,1080,120,12},{1920,1080,144,12},
+    {1920,1080,165,10},{1920,1080,240,8},{2560,1440,144,16},{3840,2160,60,16}
+}) do
+    viewport_w,viewport_h,display_hz=example[1],example[2],example[3]
+    start({native_danmu=true},true,2)
+    msg["lp-danmu-data"]({Enabled=true,Lines={{At=0,Mode=1,Text="匀速"}}})
+    at(0)
+    local frame=frame_messages()
+    assert(frame.width==viewport_w and frame.seconds==example[4])
+    speed=2;observers.speed("speed",speed)
+    assert(frame_messages().seconds==example[4]/2)
+    speed=1
+    msg["lp-standby"]()
+end
+-- Move between equal-sized screens during a pause, with both a pending
+-- fixed line and a prewarmed scroller. Only their future velocity changes.
+viewport_w,viewport_h,display_hz=1920,1080,100
+start({native_danmu=true},true,2)
+msg["lp-danmu-data"]({Enabled=true,Lines={
+    {At=0,Mode=1,Text="当前"},{At=4400,Mode=1,Text="预热"},{At=4450,Mode=5,Text="固定"}}})
+at(4)
+local prior=frame_messages()
+assert(prior.seconds==16 and prior.rows[1].x==1440 and #prior.rows==2)
+paused=true;observers.pause("pause",true)
+display_hz=240;observers["display-fps"]("display-fps",display_hz)
+at(4);assert(frame_messages().seconds==16)
+now=now+.7;at(4)
+local nextFrame=frame_messages()
+assert(nextFrame.seconds==8 and #nextFrame.rows==1)
+assert(nextFrame.rows[1].id==prior.rows[1].id and nextFrame.rows[1].x==1440)
+paused=false;observers.pause("pause",false)
+assert(#frame_messages().rows==2 and math.abs(frame_messages().rows[2].x-2016)<.001)
+for i=1,5 do at(4+i*.1) end
+local resumed=frame_messages()
+assert(#resumed.rows==3 and resumed.rows[3].text=="固定")
+assert(math.abs(resumed.rows[1].x-1320)<.001)
+display_hz=100;observers["display-fps"]("display-fps",display_hz)
+for i=6,12 do at(4+i*.1) end
+assert(frame_messages().seconds==16 and frame_messages().rows[1].id==prior.rows[1].id)
+assert(frame_messages().rows[1].x<resumed.rows[1].x)
+msg["lp-standby"]()
+viewport_w,viewport_h,display_hz=1000,600,120
+print("PASS: adaptive travel, live monitor changes, paused and moving rows, fixed and prewarmed cues")
+
 -- The last row on the style menu changes travel time in media seconds.
 start({},true,2)
 msg["lp-options"]({native_danmu=true})
 msg["lp-danmu-data"]({Enabled=true,Lines={{At=0,Mode=1,Text="滚动速度"}}})
 at(0);click(604,42)
 for _=1,12 do keys.WHEEL_DOWN() end
-at(0);check("滚过一屏",true)
-for _,seconds in ipairs({10,12,16,8}) do
+at(0);check("滚过一屏　自动 · 8 秒",true)
+for _,seconds in ipairs({8,10,12,16,8}) do
     click(684,454);at(0)
     assert(frame_messages().seconds==seconds)
     speed=.25;observers.speed("speed",speed)
@@ -381,5 +432,72 @@ for _,seconds in ipairs({10,12,16,8}) do
     assert(frame_messages().seconds==seconds/2)
     speed=1;observers.speed("speed",speed)
 end
+check("滚过一屏　自动 · 8 秒",true)
+click(684,454);at(0);check("滚过一屏　8 秒",true)
 msg["lp-standby"]()
 print("PASS: selectable travel time, quarter speed and double speed")
+viewport_w,viewport_h=1920,1080
+start({native_danmu=true},true,2)
+msg["lp-danmu-data"]({Enabled=true,Lines={{At=0,Mode=1,Text="手动速度"}}})
+at(0)
+assert(frame_messages().seconds==8)
+msg["lp-standby"]()
+viewport_w,viewport_h=1000,600
+
+-- Only scrolling rows may enter the native scene early. Fixed rows reserve
+-- their lane in timestamp order and must not appear until actually due.
+for _,rate in ipairs({.25,1,2,4}) do
+    speed=rate
+    start({native_danmu=true},true,2)
+    local due=400*rate
+    msg["lp-danmu-data"]({Enabled=true,Lines={
+        {At=due,Mode=1,Text="向左"},
+        {At=due,Mode=5,Text="固定"},
+        {At=600*rate,Mode=1,Text="下一条"}}})
+    at(0)
+    local ahead=frame_messages()
+    assert(ahead.at==now and #ahead.rows==1)
+    assert(math.abs(ahead.rows[1].x-1000-50*rate)<.01)
+    local id=ahead.rows[1].id
+    now=now+.2;cur=.2*rate;animation.step()
+    local pending=frame_messages()
+    assert(#pending.rows==2 and pending.rows[1].id==id)
+    assert(pending.rows[2].text=="下一条" and pending.rows[2].x>1000)
+    now=now+.21;cur=.41*rate;animation.step()
+    local arrived=frame_messages()
+    assert(#arrived.rows==3 and arrived.rows[1].id==id and arrived.rows[1].x<1000)
+    assert(arrived.rows[2].text=="固定")
+    msg["lp-danmu-fallback"]()
+    animation.step()
+    assert(layers[2].visible:find("向左",1,true))
+    assert(layers[2].visible:find("固定",1,true))
+    assert(not layers[2].visible:find("下一条",1,true))
+    events.seek()
+    assert(layers[2].visible=="")
+end
+print("PASS: half-second native lookahead, fixed timestamps and fallback visibility at all speeds")
+
+speed=1
+start({native_danmu=true,danmu_style={Area=75,Scale=100,Opacity=85,Density=10,Words=""}},true,2)
+local many={}
+for i=1,216 do
+    many[i]={At=math.floor((i-1)*1000/18),Mode=1,Text="字"..i}
+end
+msg["lp-danmu-data"]({Enabled=true,Lines=many})
+at(0)
+local maxrows,early,seen=0,0,{}
+for i=1,400 do
+    now=now+.025;cur=math.floor(i*24/40)/24
+    animation.step()
+    local scene=frame_messages()
+    maxrows=math.max(maxrows,#scene.rows)
+    for _,row in ipairs(scene.rows) do
+        if not seen[row.id] and row.x>1000 then early=early+1 end
+        seen[row.id]=true
+    end
+end
+assert(maxrows>64 and early>100)
+events.seek()
+assert(frame_messages()=="{}")
+msg["lp-standby"]()
+print("PASS: dense native scrolling, preloading beyond 64 concurrent comments and seek clear")

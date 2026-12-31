@@ -534,7 +534,7 @@ mp.add_periodic_timer(2,remember_frame)
 
 -- All lane reservations and cue lifetimes are in media milliseconds. Scale
 -- only the next elapsed interval, so changing speed never moves a cue twice.
-local dm={size=26,percent=100,area=50,lanes=6,opacity=85,travel=8}
+local dm={size=26,percent=100,area=50,lanes=6,opacity=85}
 local function comment_scale(n,save)
     dm.percent=clamp(floor(n+.5),50,170)
     dm.size=26*dm.percent/100
@@ -602,10 +602,29 @@ mp.register_script_message("lp-danmu-data",function(s)
     if menu=="弹幕" then offset=0
     elseif #dm.choices>0 then message("打开弹幕菜单选择对应的影片或集数") end
 end)
+-- Use the output hosting the window, including a move between monitors
+-- of equal size. Ignore momentary mode changes while the switch settles.
+local function display_rate()
+    local hz=num("display-fps",0)
+    if hz and hz>=20 and hz<=1000 then return hz end
+end
+mp.observe_property("display-fps","number",function()
+    if dm.plan then dm.plan.readRateAt=mp.get_time()*1000+600 end
+end)
+-- Same presets as Android. Target 1.2 output pixels per refresh at 1x.
+local function travel_seconds(hz)
+    if dm.manualTravel then return dm.manualTravel end
+    local seconds=floor(W*scale+.5)/(1.2*hz)
+    if seconds<9 then return 8 end
+    if seconds<11 then return 10 end
+    if seconds<14 then return 12 end
+    return 16
+end
 local function reset_lanes(pos,now)
+    local hz=display_rate()
     local p={lanes=max(1,min(dm.lanes,floor(H*dm.area/100/(dm.size*1.35)))),
         w=W,h=H,scale=scale,offset=dm.offset,blocked={},active={},free={},clear={},
-        clock=pos,now=now,pos=pos,advanced=now,hz=num("display-fps",60),travel=dm.travel*1000}
+        clock=pos,now=now,pos=pos,advanced=now,hz=hz,travel=travel_seconds(hz or 60)*1000}
     for word in ((opts.danmu_style or {}).Words or ""):gsub("，",","):gmatch("[^,%s]+") do
         p.blocked[#p.blocked+1]=word
     end
@@ -662,7 +681,7 @@ local function admit(p,line,born)
                 local style=ink(("%06X"):format(color),alpha)
                 dm.serial=(dm.serial or 0)+1
                 local size=floor(dm.size*scale+.5)
-                p.active[#p.active+1]={id=dm.serial,born=born,finish=finish,
+                p.active[#p.active+1]={id=dm.serial,lane=i,born=born,finish=finish,
                     y=floor((8+(i-1)*dm.size*1.35)*scale+.5),scroll=scroll,
                     raw=shown,color=color,
                     text=style..("{\\fs%d\\bord%.1f\\3c&H000000&\\3a&H%02X&\\q2}"):format(size,max(1,size*.055),alpha)..comment_glyphs(text)}
@@ -670,6 +689,28 @@ local function admit(p,line,born)
             return
         end
     end
+end
+-- Change velocity about the current media time. Visible sprites keep their
+-- IDs, screen positions and lanes. Re-queue only the offscreen lookahead
+-- so upcoming arrivals (including fixed rows) keep their original times.
+local function retime(p,travel)
+    local ratio=travel/p.travel
+    p.travel,p.free,p.clear=travel,{},{}
+    local count=0
+    for _,row in ipairs(p.active) do
+        if row.born<=p.clock and row.finish>p.clock then
+            if row.scroll then
+                row.born=p.clock+(row.born-p.clock)*ratio
+                row.finish=p.clock+(row.finish-p.clock)*ratio
+            end
+            p.clear[row.lane]=row.finish
+            p.free[row.lane]=row.scroll and row.finish-travel+260 or row.finish
+            count=count+1
+            p.active[count]=row
+        end
+    end
+    for i=#p.active,count+1,-1 do p.active[i]=nil end
+    while p.next>1 and dm.lines[p.next-1].At>p.clock do p.next=p.next-1 end
 end
 local function panel_width()
     return menu=="版本" and min(620,W-64) or (menu=="章节" or menu=="选集" or menu=="信息" or menu=="线路" or menu=="弹幕") and 420 or 338
@@ -705,24 +746,37 @@ local function draw_comments()
     local moving_now=running and now-p.advanced<max(300,100/speed)
     local clip=menu and (W-panel_width()-24)*scale or 0
     local changed=p.moving_now~=moving_now or p.speed~=speed or p.clip~=clip
+    if p.readRateAt and now>=p.readRateAt then
+        p.hz,p.readRateAt=display_rate(),nil
+    end
+    local travel=travel_seconds(p.hz or 60)*1000
+    if p.travel~=travel then
+        retime(p,travel)
+        changed=true
+    end
     p.clip=clip
     p.moving_now=moving_now
     p.running,p.pos,p.now,p.speed=running,pos,now,speed
-    while p.next<=#dm.lines and dm.lines[p.next].At<=p.clock do
+    -- Schedule scrolling text just beyond the right edge. This gives
+    -- DirectWrite half a second of wall time at every playback rate.
+    -- Reserve lanes in media order, including any intervening fixed rows.
+    local through=p.clock+(dm.native and moving_now and 500*speed or 0)
+    while p.next<=#dm.lines and dm.lines[p.next].At<=through do
         local line=dm.lines[p.next]
         admit(p,line,line.At)
         p.next=p.next+1
     end
-    local keep,moving=0,false
+    local keep,moving,pending=0,false,0
     for _,row in ipairs(p.active) do
         if row.finish>p.clock then
             keep=keep+1
             p.active[keep]=row
             moving=moving or row.scroll
+            if not row.scroll and row.born>p.clock then pending=pending+1 end
         end
     end
-    changed=changed or p.serial~=dm.serial or keep~=#p.active
-    p.serial=dm.serial
+    changed=changed or p.serial~=dm.serial or keep~=#p.active or pending~=p.pending
+    p.serial,p.pending=dm.serial,pending
     for i=#p.active,keep+1,-1 do p.active[i]=nil end
     local width,height=floor(W*scale+.5),floor(H*scale+.5)
     local function left(row)
@@ -732,21 +786,23 @@ local function draw_comments()
     -- interpolates each retained glyph surface on the monitor's own clock.
     -- Clip the panel instead of tearing down the compositor, changing
     -- fonts and restarting every active animation when a menu opens.
-    local native=dm.native and keep>0
+    local native=dm.native and keep>pending
     -- Native motion needs no per-frame commands. On the ASS path
     -- pace redraws to the display instead of assuming a 60 Hz monitor.
-    animation.timeout=native and 1/40 or 1/max(60,min(144,p.hz))
+    animation.timeout=native and 1/40 or 1/max(60,min(144,p.hz or 60))
     if not native then hide_native() end
-    if keep==0 or native then
+    if keep==pending or native then
         if comments.data~="" then comments:remove();comments.data="" end
         if native and (changed or not dm.visible) then
             local rows={}
             for _,row in ipairs(p.active) do
-                rows[#rows+1]={id=row.id,text=row.raw,color=row.color,x=left(row),
-                    y=row.y,scroll=row.scroll}
+                if row.scroll or row.born<=p.clock then
+                    rows[#rows+1]={id=row.id,text=row.raw,color=row.color,x=left(row),
+                        y=row.y,scroll=row.scroll}
+                end
             end
-            local data=utils.format_json({width=width,clip=clip,size=dm.size*scale,
-                opacity=dm.opacity/100,monochrome=dm.white,seconds=dm.travel/speed,running=moving_now,rows=rows})
+            local data=utils.format_json({at=now/1000,width=width,clip=clip,size=dm.size*scale,
+                opacity=dm.opacity/100,monochrome=dm.white,seconds=p.travel/1000/speed,running=moving_now,rows=rows})
             if data then
                 mp.commandv("script-message","lp-danmu-frame",data)
                 dm.visible=true
@@ -756,12 +812,14 @@ local function draw_comments()
             end
         end
     else
-        -- libass can place a whole run at subpixel precision.
+        -- A renderer fallback can inherit rows already queued offscreen.
         local layer=assdraw.ass_new()
         for _,row in ipairs(p.active) do
-            layer:new_event(); layer:an(row.scroll and 7 or 8)
-            layer:pos(left(row),row.y)
-            layer:append(row.text)
+            if row.born<=p.clock then
+                layer:new_event(); layer:an(row.scroll and 7 or 8)
+                layer:pos(left(row),row.y)
+                layer:append(row.text)
+            end
         end
         if comments.data~=layer.text or comments.res_x~=width or comments.res_y~=height then
             comments.res_x,comments.res_y,comments.data=width,height,layer.text
@@ -819,14 +877,22 @@ local function dm_menu(add)
     local function cycle(key,title,values,unit)
         add(title.."　"..dm[key]..unit.."　›",false,function()
             for i,v in ipairs(values) do
-                if dm[key]==v then dm[key]=values[i%#values+1];dm.plan=nil;break end
+                if dm[key]==v then
+                    dm[key]=values[i%#values+1]
+                    dm.plan=nil
+                    break
+                end
             end
         end)
     end
     cycle("area","显示区域",{25,50,75},"%")
     cycle("lanes","密度",{3,6,10}," 行")
     cycle("opacity","不透明度",{55,70,85,100},"%")
-    cycle("travel","滚过一屏",{8,10,12,16}," 秒")
+    local seconds=travel_seconds(dm.plan and dm.plan.hz or display_rate() or 60)
+    local mode=dm.manualTravel and "" or "自动 · "
+    add("滚过一屏　"..mode..seconds.." 秒　›",false,function()
+        dm.manualTravel=({[0]=8,[8]=10,[10]=12,[12]=16})[dm.manualTravel or 0]
+    end)
 end
 
 local function panel()
@@ -928,6 +994,9 @@ local function panel()
         if dm.enabled and #dm.lines>0 then
             local mode=dm.composed and "系统合成" or dm.native and "等待首条弹幕" or "播放器绘制"
             add("弹幕绘制    "..mode)
+            local hz=dm.plan and dm.plan.hz or display_rate()
+            add(("弹幕窗口    %d × %d · %s"):format(floor(W*scale+.5),floor(H*scale+.5),
+                hz and ("%.2f Hz"):format(hz) or "按 60 Hz 估算"))
         end
         if (stats.Remaining or 0)>0 then add("定时停止    "..clock(stats.Remaining)) end
         if opts.last_episode then add("本集播完后停止连播") end

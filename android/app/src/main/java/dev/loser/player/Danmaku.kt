@@ -2,7 +2,11 @@ package dev.loser.player
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.View
 import kotlin.math.roundToInt
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -63,12 +68,22 @@ internal class DanmuState(private val prefs:SharedPreferences,val owner:Long,val
     var colors by mutableStateOf(prefs.getBoolean("dmColors",true))
     var opacity by mutableIntStateOf(prefs.getInt("dmOpacity",85))
     var density by mutableIntStateOf(prefs.getInt("dmDensity",6))
-    var travel by mutableIntStateOf(prefs.getInt("dmTravel",8))
+    // Zero saves the automatic choice, never the result on one display.
+    var travel by mutableIntStateOf(prefs.getInt("dmTravel",0))
+    var viewport by mutableStateOf(IntSize.Zero)
+    var refreshHz by mutableFloatStateOf(0f)
+    fun travelSeconds(width:Int=viewport.width)=danmuTravelSeconds(travel,width,refreshHz)
+    var hardware by mutableStateOf(prefs.getBoolean("dmHardware",tv || pad))
     var block by mutableStateOf(prefs.getString("dmBlock","").orEmpty())
     private var request:Job?=null
+    fun resetStyle(){
+        area=50;density=6;travel=0;scale=100;colors=true;faces=true;opacity=85
+        hardware=tv || pad
+        save()
+    }
     fun save(){
         prefs.edit().putInt("dmArea",area).putInt("dmScale",scale).remove("dmSize").putBoolean("dmFaces",faces).putBoolean("dmColors",colors).putInt("dmOpacity",opacity)
-            .putInt("dmDensity",density).putInt("dmTravel",travel).putString("dmBlock",block).apply()
+            .putInt("dmDensity",density).putInt("dmTravel",travel).putBoolean("dmHardware",hardware).putString("dmBlock",block).apply()
     }
     private suspend fun importDocument(ctx:Context,uri:Uri):Json=withContext(Dispatchers.IO){
         val file=File.createTempFile("lp-dm-",".tmp",ctx.cacheDir)
@@ -128,9 +143,45 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
     else->"off"
 }
 
+// Follow the display hosting the player, including external displays and
+// split screen. A surface's preferred frame rate may never be granted.
+@Composable private fun ObserveDanmuDisplay(dm:DanmuState){
+    val view=LocalView.current
+    DisposableEffect(dm,view){
+        val manager=view.context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val handler=Handler(Looper.getMainLooper())
+        fun rate()=view.display?.refreshRate?.takeIf{it in 20f..1000f}?:0f
+        val settle=Runnable{dm.refreshHz=rate()}
+        fun update(){
+            dm.viewport=IntSize(view.width,view.height)
+            handler.removeCallbacks(settle)
+            val hz=rate()
+            // Ignore transient modes as Android changes the video surface
+            // or lowers the display rate during a short pause.
+            if(dm.refreshHz==0f)dm.refreshHz=hz
+            else if(hz!=dm.refreshHz)handler.postDelayed(settle,600)
+        }
+        val layout=View.OnLayoutChangeListener{_,_,_,_,_,_,_,_,_->update()}
+        val listener=object:DisplayManager.DisplayListener{
+            override fun onDisplayChanged(displayId:Int){if(displayId==view.display?.displayId)update()}
+            override fun onDisplayAdded(displayId:Int)=update()
+            override fun onDisplayRemoved(displayId:Int)=update()
+        }
+        view.addOnLayoutChangeListener(layout)
+        manager.registerDisplayListener(listener,handler)
+        update()
+        onDispose{
+            manager.unregisterDisplayListener(listener)
+            view.removeOnLayoutChangeListener(layout)
+            handler.removeCallbacks(settle)
+        }
+    }
+}
+
 // The settings composition can survive while PlayerActivity is in front.
 @Composable internal fun rememberDanmuStyle(prefs:SharedPreferences,id:String):DanmuState{
     val dm=remember(id,Api.login,prefs){DanmuState(prefs,Api.login,id)}
+    ObserveDanmuDisplay(dm)
     DisposableEffect(dm){
         val listener=SharedPreferences.OnSharedPreferenceChangeListener{store,key->
             when(key){
@@ -140,7 +191,8 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
                 "dmArea"->dm.area=store.getInt(key,50)
                 "dmOpacity"->dm.opacity=store.getInt(key,85)
                 "dmDensity"->dm.density=store.getInt(key,6)
-                "dmTravel"->dm.travel=store.getInt(key,8)
+                "dmTravel"->dm.travel=store.getInt(key,0)
+                "dmHardware"->dm.hardware=store.getBoolean(key,tv || pad)
                 "dmBlock"->dm.block=store.getString(key,"").orEmpty()
             }
         }
@@ -175,7 +227,7 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
             val selected=current==v
             Box(Modifier.weight(1f).heightIn(min=if(tv)44.dp else 36.dp).action(selected){pick(v)},
                 contentAlignment=Alignment.Center){
-                Text(v.toString()+unit,color=if(selected)Lime else TextInk,fontSize=13.sp,
+                Text(if(v==0)"自动" else v.toString()+unit,color=if(selected)Lime else TextInk,fontSize=13.sp,
                     fontWeight=if(selected)FontWeight.Bold else FontWeight.Normal,maxLines=1)
             }
         }
@@ -191,7 +243,20 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
         dm.save()
     }
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-        DanmuChoices("滚过一屏",listOf(8,10,12,16),dm.travel,"秒"){dm.travel=it;dm.save()}
+        DanmuChoices("滚过一屏",listOf(0,8,10,12,16),dm.travel,"秒"){dm.travel=it;dm.save()}
+        if(dm.viewport.width>0){
+            val hz=if(dm.refreshHz>0)"${dm.refreshHz.roundToInt()} Hz" else "按 60 Hz 估算"
+            Text("${dm.viewport.width} × ${dm.viewport.height} · $hz · 1 倍速 ${dm.travelSeconds()} 秒/屏",
+                color=Gray,fontSize=12.sp)
+        }
+        Row(Modifier.fillMaxWidth().action(color=Color.Transparent){dm.hardware=!dm.hardware;dm.save()},
+            verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text("硬件绘制弹幕",fontSize=14.sp)
+                Text(if(dm.hardware)"使用硬件画布" else "使用独立线程软件绘制",fontSize=12.sp,color=Gray)
+            }
+            SettingSwitch(dm.hardware)
+        }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Pill("−"){applyScale(dm.scale-5)}
             Field("文字大小 (%)",draft,modifier=Modifier.weight(1f),numeric=true){
@@ -286,7 +351,7 @@ internal fun firstDanmuAction(started:Boolean,defaultOn:Boolean)=when{
                         item{DanmuChoices("不透明度",listOf(55,70,85,100),dm.opacity,"%"){dm.opacity=it;dm.save()}}
                         item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("底部留给字幕",Modifier.weight(1f),fontSize=13.sp,color=Gray)
-                            Pill("恢复默认"){dm.area=50;dm.density=6;dm.travel=8;dm.scale=100;dm.colors=true;dm.faces=true;dm.opacity=85;dm.save()}
+                            Pill("恢复默认"){dm.resetStyle()}
                         }}
                     }
                     1->{

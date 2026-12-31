@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.math.roundToInt
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 
 // Android color emoji can ignore Paint.color. Tint their alpha mask along
@@ -46,7 +47,7 @@ private fun paintCue(canvas:android.graphics.Canvas,line:DanmuLine,paint:Paint,a
 
 // Rasterize only the visible and imminent cues, off the frame callback. Filtering
 // the entire stamp keeps the outline, glyphs and emoji together at fractional x.
-private class CueCache(private val style:Paint,private val alpha:Int,private val colors:Boolean){
+private class CueCache(private val style:Paint,private val alpha:Int,private val colors:Boolean,private val hardware:Boolean){
     private val paint=Paint(style)
     private val filter=Paint(Paint.FILTER_BITMAP_FLAG)
     private val destination=RectF()
@@ -54,37 +55,44 @@ private class CueCache(private val style:Paint,private val alpha:Int,private val
     private val baseline=kotlin.math.ceil(-paint.fontMetrics.top).toInt()+pad
     private val height=baseline+kotlin.math.ceil(paint.fontMetrics.bottom).toInt()+pad
     private val limit=minOf(12L*1024*1024,Runtime.getRuntime().maxMemory()/16)
-    var stamps by mutableStateOf<Map<DanmuCue,Bitmap>>(emptyMap())
+    var stamps by mutableStateOf<Map<MeasuredDanmu,Bitmap?>>(emptyMap())
         private set
 
     suspend fun prepare(timeline:DanmuTimeline,position:Double,rate:Float){
         val previous=stamps
         val brush=Paint(style)
         stamps=withContext(Dispatchers.Default){
-            val next=HashMap<DanmuCue,Bitmap>()
+            val next=HashMap<MeasuredDanmu,Bitmap?>()
             var used=0L
-            // Cover two player polls plus timestamp jitter, including a brief
-            // hold-to-boost. Retain the tail until the frame clock catches up.
-            timeline.forEachCue(position-300,position+650*rate+200){cue->
+            // Reserve retained bitmaps first. A backward seek can introduce
+            // earlier cues before ones already present in this window.
+            timeline.forEachPending(position,rate){cue->
+                used+=previous[cue.item]?.allocationByteCount?:0
+            }
+            timeline.forEachPending(position,rate){cue->
                 ensureActive()
+                // The window advances in media order. Keep each decision
+                // (including an over-budget cue) until that cue leaves, so a
+                // moving line never switches between two rasterizations.
+                if(previous.containsKey(cue.item)){
+                    next[cue.item]=previous[cue.item]
+                    return@forEachPending
+                }
                 val width=stampWidth(cue)
-                if(width !in 1..4096 || height !in 1..1024)return@forEachCue
-                // Horizontal oversampling gives thin strokes two samples per
-                // pixel at fractional x. Never change resolution mid-flight.
-                val cached=previous[cue]
-                val bytes=4L*width*height
-                val samples=if(cached!=null)cached.width/width else
-                    if(cue.item.line.mode==1 && width<=2048 && used+2*bytes<=limit)2 else 1
-                if(used+bytes*samples>limit)return@forEachCue
-                val bitmap=cached?:Bitmap.createBitmap(width*samples,height,Bitmap.Config.ARGB_8888).apply{
+                if(width !in 1..4096 || height !in 1..1024 || used+4L*width*height>limit){
+                    next[cue.item]=null
+                    return@forEachPending
+                }
+                // Keep one texel per display pixel. At 2:1 minification a
+                // fractional step could sample different pairs of thin strokes.
+                val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888).apply{
                     density=Bitmap.DENSITY_NONE
                     val canvas=android.graphics.Canvas(this)
-                    canvas.scale(samples.toFloat(),1f)
                     paintCue(canvas,cue.item.line,brush,alpha,colors,pad.toFloat(),baseline.toFloat())
-                    prepareToDraw()
+                    if(hardware)prepareToDraw()
                 }
                 used+=bitmap.allocationByteCount
-                next[cue]=bitmap
+                next[cue.item]=bitmap
             }
             next
         }
@@ -92,24 +100,26 @@ private class CueCache(private val style:Paint,private val alpha:Int,private val
 
     private fun stampWidth(cue:DanmuCue)=kotlin.math.ceil(cue.item.width).toInt()+2*pad
 
-    fun draw(canvas:android.graphics.Canvas,timeline:DanmuTimeline,position:Double,lineHeight:Float,ready:Map<DanmuCue,Bitmap>):Double{
+    fun draw(canvas:android.graphics.Canvas,timeline:DanmuTimeline,position:Double,lineHeight:Float,ready:Map<MeasuredDanmu,Bitmap?>):Double{
         return timeline.forEachCue(position){cue->
             val x=timeline.x(cue,position)
             val y=((cue.lane+1)*lineHeight).roundToInt().toFloat()
-            val bitmap=ready[cue]
+            val bitmap=ready[cue.item]
             if(bitmap!=null){
                 val left=x-pad
                 val top=y-baseline
-                destination.set(left,top,left+stampWidth(cue),top+height)
+                destination.set(left,top,left+bitmap.width,top+height)
                 canvas.drawBitmap(bitmap,null,destination,filter)
-            }else paintCue(canvas,cue.item.line,paint,alpha,colors,x,y)
+            }else if(ready.containsKey(cue.item)){
+                paintCue(canvas,cue.item.line,paint,alpha,colors,x,y)
+            }
         }
     }
 }
 
 // The media overlay goes above the video and below the controls. Use a
 // separate frame callback so a busy Compose UI never queues up old frames.
-private class DanmuSurface(context:Context,private val fallback:()->Unit):
+private class DanmuSurface(context:Context,private val hardware:Boolean,private val fallback:()->Unit):
     SurfaceView(context),SurfaceHolder.Callback {
     private var scene:DanmuScene?=null
     private var loop:Loop?=null
@@ -126,8 +136,18 @@ private class DanmuSurface(context:Context,private val fallback:()->Unit):
         loop?.request(value)
     }
     override fun surfaceCreated(holder:SurfaceHolder){
-        val refresh=maxOf(60f,display?.refreshRate?:60f)
-        loop=Loop(holder.surface,refresh){post{fallback()}}
+        // A video may have selected 24/30 Hz before we attached. Vote for
+        // the highest rate at the current resolution during scrolling only.
+        val panel=display
+        val mode=panel?.mode
+        var refresh=panel?.refreshRate?:60f
+        if(mode!=null && !tv)for(candidate in panel.supportedModes){
+            if(mode.physicalWidth==candidate.physicalWidth && mode.physicalHeight==candidate.physicalHeight)
+                refresh=maxOf(refresh,candidate.refreshRate)
+        }
+        loop=Loop(holder.surface,hardware,maxOf(60f,refresh)){failed->
+            post{if(loop===failed)fallback()}
+        }
     }
     override fun surfaceChanged(holder:SurfaceHolder,format:Int,width:Int,height:Int){
         scene?.let{loop?.request(it,redraw=true)}
@@ -137,36 +157,22 @@ private class DanmuSurface(context:Context,private val fallback:()->Unit):
         loop=null
     }
 
-    private class Loop(private val surface:Surface,private val refresh:Float,private val fallback:()->Unit):Choreographer.FrameCallback {
+    private class Loop(private val surface:Surface,private val hardware:Boolean,private val refresh:Float,
+                       private val fallback:(Loop)->Unit):Choreographer.FrameCallback {
         private val thread=HandlerThread("Danmaku",android.os.Process.THREAD_PRIORITY_DISPLAY).apply{start()}
         private val handler=Handler(thread.looper)
         private var closed=false
         private var waiting=false
         private var scrolling=false
         private var scene:DanmuScene?=null
-        private lateinit var clock:DanmuClock
 
         private var lastDraw=Double.NEGATIVE_INFINITY
         private var nextDraw=Double.NEGATIVE_INFINITY
-        // Sample the target display instant when available. The callback
-        // itself can run early or late relative to the panel's scan-out.
-        private val postFrame:()->Unit=if(Build.VERSION.SDK_INT>=33)timelineCallback()
-            else { { Choreographer.getInstance().postFrameCallback(this) } }
-
-        @androidx.annotation.RequiresApi(33)
-        private fun timelineCallback():()->Unit{
-            val callback=Choreographer.VsyncCallback { data->
-                doFrame(data.preferredFrameTimeline.expectedPresentationTimeNanos)
-            }
-            return { Choreographer.getInstance().postVsyncCallback(callback) }
-        }
-
         fun request(next:DanmuScene,redraw:Boolean=false){
             handler.post{
                 val old=scene
-                if(old?.seek!=next.seek)clock=DanmuClock(next.sample)
                 if(redraw || old?.plan!==next.plan || old.offset!=next.offset || old.stamps!==next.stamps ||
-                    old.cache!==next.cache || old.seek!=next.seek)nextDraw=Double.NEGATIVE_INFINITY
+                    old.cache!==next.cache || old.clock!==next.clock)nextDraw=Double.NEGATIVE_INFINITY
                 scene=next
                 schedule()
             }
@@ -174,7 +180,9 @@ private class DanmuSurface(context:Context,private val fallback:()->Unit):
         private fun schedule(){
             if(waiting)return
             waiting=true
-            postFrame()
+            // A preferred presentation deadline can change by a whole
+            // refresh under load. Use the animation vsync timestamp on all APIs.
+            Choreographer.getInstance().postFrameCallback(this)
         }
         // A video surface can vote for 24 Hz. Give the scrolling overlay
         // its own seamless preference, releasing it on pause and idle rows.
@@ -193,12 +201,15 @@ private class DanmuSurface(context:Context,private val fallback:()->Unit):
             waiting=false
             val state=scene?:return
             val moving=state.playing(frameTimeNanos)
-            val time=clock.frame(frameTimeNanos,state.sample,state.speed,moving)
+            val time=state.clock.frame(frameTimeNanos,state.sample,state.speed,moving)
             if(moving)schedule()
             if(!moving)preferRefresh(false)
             if(time>=lastDraw && time<nextDraw)return
             try{
-                val canvas=surface.lockHardwareCanvas()
+                // On phones, composite only the transparent comment strip.
+                // A CPU canvas here avoids a second HWUI render queue competing
+                // with video and controls. Keep wide tablet/TV layers on HWUI.
+                val canvas=if(hardware)surface.lockHardwareCanvas() else surface.lockCanvas(null)
                 try{
                     canvas.drawColor(android.graphics.Color.TRANSPARENT,PorterDuff.Mode.CLEAR)
                     nextDraw=state.draw(canvas,time)
@@ -206,17 +217,17 @@ private class DanmuSurface(context:Context,private val fallback:()->Unit):
                 }finally{surface.unlockCanvasAndPost(canvas)}
                 preferRefresh(moving && nextDraw<=time+.01)
             }catch(e:RuntimeException){
-                // Some devices cannot provide a second hardware canvas.
+                // The surface can disappear during a resize or device mode change.
                 close()
-                fallback()
+                fallback(this)
             }
         }
     }
 }
 
-private class DanmuScene(val sample:DanmuSample,val running:Boolean,val speed:Float,val seek:Long,
+private class DanmuScene(val sample:DanmuSample,val running:Boolean,val speed:Float,val clock:DanmuClock,
                          val offset:Int,val plan:DanmuTimeline,val lineHeight:Float,
-                         val cache:CueCache,val stamps:Map<DanmuCue,Bitmap>){
+                         val cache:CueCache,val stamps:Map<MeasuredDanmu,Bitmap?>){
     fun playing(now:Long)=running && sample.fresh(now)
     fun draw(canvas:android.graphics.Canvas,time:Double):Double=
         cache.draw(canvas,plan,time-offset,lineHeight,stamps)+offset
@@ -224,8 +235,8 @@ private class DanmuScene(val sample:DanmuSample,val running:Boolean,val speed:Fl
 
 @Composable private fun DanmuCanvas(modifier:Modifier,scene:DanmuScene){
     val latest by rememberUpdatedState(scene)
-    val clock=remember(scene.seek){DanmuClock(scene.sample)}
-    val mediaTime=remember(clock){mutableDoubleStateOf(scene.sample.position.toDouble())}
+    val clock=scene.clock
+    val mediaTime=remember(clock){mutableDoubleStateOf(clock.position)}
     LaunchedEffect(clock,scene.running){
         if(!scene.running)clock.stop()
         else while(isActive){
@@ -255,7 +266,8 @@ private class DanmuScene(val sample:DanmuSample,val running:Boolean,val speed:Fl
         }
     }
     val alpha=dm.opacity*255/100
-    val cache=remember(paint,alpha,dm.colors){CueCache(paint,alpha,dm.colors)}
+    val hardware=dm.hardware
+    val cache=remember(paint,alpha,dm.colors,hardware){CueCache(paint,alpha,dm.colors,hardware)}
     BoxWithConstraints(Modifier.matchParentSize()){
         val width=constraints.maxWidth.toFloat()
         val lineHeight=px*1.32f
@@ -276,21 +288,44 @@ private class DanmuScene(val sample:DanmuSample,val running:Boolean,val speed:Fl
             }
         }
         if(measured.isEmpty())return@BoxWithConstraints
-        val travel=dm.travel
-        var timeline by remember(measured,width,lanes,travel){mutableStateOf<DanmuTimeline?>(null)}
-        LaunchedEffect(measured,width,lanes,travel){
-            timeline=withContext(Dispatchers.Default){DanmuTimeline(measured,width,lanes,travel)}
+        val offset=dm.offset
+        val travel=dm.travelSeconds(constraints.maxWidth)
+        // A seek gets a fresh media clock. A new preset keeps both the
+        // surface and the existing clock while the new lanes are prepared.
+        val clock=remember(seek){DanmuClock(sample)}
+        var original by remember(measured,width,lanes){mutableStateOf<DanmuTimeline?>(null)}
+        var timeline by remember(measured,width,lanes,seek,offset){
+            mutableStateOf(original?.takeIf{it.seconds==travel})
+        }
+        LaunchedEffect(measured,width,lanes,seek,offset,travel){
+            val current=timeline
+            if(current?.seconds==travel)return@LaunchedEffect
+            val next=withContext(Dispatchers.Default){
+                DanmuTimeline(measured,width,lanes,travel,current,clock.position-offset,
+                    if(running)150.0*speed else 0.0)
+            }
+            if(!next.adjusted)original=next
+            timeline=next
         }
         val plan=timeline?:return@BoxWithConstraints
-        val offset=dm.offset
-        LaunchedEffect(cache,plan,sample,speed,offset){
-            cache.prepare(plan,(sample.position-offset).toDouble(),speed)
+        // Finish a batch even when the next player poll arrives during a
+        // large first fill. A seek, new layout or style cancels obsolete work.
+        val latestSample by rememberUpdatedState(sample)
+        val latestSpeed by rememberUpdatedState(speed)
+        LaunchedEffect(cache,plan,offset,seek){
+            snapshotFlow{latestSample.position to latestSpeed}.conflate().collect{(ms,rate)->
+                cache.prepare(plan,(ms-offset).toDouble(),rate)
+            }
         }
-        val scene=DanmuScene(sample,running,speed,seek,offset,plan,lineHeight,cache,cache.stamps)
+        val scene=DanmuScene(sample,running,speed,clock,offset,plan,lineHeight,cache,cache.stamps)
         val height=with(LocalDensity.current){(lanes*lineHeight+paint.fontMetrics.bottom+paint.strokeWidth+2f).toDp()}
         val modifier=Modifier.fillMaxWidth().height(height)
-        var fallback by remember{mutableStateOf(false)}
-        if(fallback)DanmuCanvas(modifier,scene)
-        else AndroidView(factory={ctx->DanmuSurface(ctx){fallback=true}},modifier=modifier,update={it.update(scene)})
+        // A buffer queue locked for CPU access cannot switch producers.
+        // Recreate just this overlay when the viewer changes the renderer.
+        key(hardware){
+            var fallback by remember{mutableStateOf(false)}
+            if(fallback)DanmuCanvas(modifier,scene)
+            else AndroidView(factory={ctx->DanmuSurface(ctx,hardware){fallback=true}},modifier=modifier,update={it.update(scene)})
+        }
     }
 }

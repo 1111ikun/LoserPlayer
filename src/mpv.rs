@@ -105,6 +105,8 @@ struct Api {
     register: unsafe extern "C" fn(Ptr, *const c_char, Ptr, Open) -> i32,
     command: unsafe extern "C" fn(Ptr, *const *const c_char) -> i32,
     wait: unsafe extern "C" fn(Ptr, f64) -> *const Event,
+    #[cfg(windows)]
+    clock_us: unsafe extern "C" fn(Ptr) -> i64,
     get: unsafe extern "C" fn(Ptr, *const c_char) -> *mut c_char,
     free: unsafe extern "C" fn(Ptr),
     set: unsafe extern "C" fn(Ptr, *const c_char, *const c_char) -> i32,
@@ -132,6 +134,8 @@ impl Api {
                 register: sym!("stream_cb_add_ro"),
                 command: sym!("command"),
                 wait: sym!("wait_event"),
+                #[cfg(windows)]
+                clock_us: sym!("get_time_us"),
                 get: sym!("get_property_string"),
                 free: sym!("free"),
                 set: sym!("set_option_string"),
@@ -212,7 +216,7 @@ pub enum Signal {
     Danmu(usize),
     DanmuScale(i32),
     #[cfg(windows)]
-    DanmuFrame(serde_json::Value),
+    DanmuFrame(Vec<u8>),
     ControlsReady,
     TransportChanged,
     Ready,
@@ -221,6 +225,11 @@ pub enum Signal {
     None,
 }
 impl Player {
+    // Lua's mp.get_time() uses this same monotonic libmpv clock.
+    #[cfg(windows)]
+    pub(crate) fn clock_seconds(&self) -> f64 {
+        unsafe { (self.api.clock_us)(self.h) as f64 / 1_000_000. }
+    }
     // Only manipulate mpv's own HWND. Fall back to normal teardown on
     // backends without window-id, foreign handles or a destroyed window.
     #[cfg(windows)]
@@ -461,11 +470,11 @@ impl Player {
                     }
                     let arg = |i: usize| CStr::from_ptr(parts[i]).to_bytes();
                     #[cfg(windows)]
-                    if parts.len() == 2 && arg(0) == b"lp-danmu-frame" && arg(1).len() <= 64 * 1024
+                    if parts.len() == 2 && arg(0) == b"lp-danmu-frame" && arg(1).len() <= 256 * 1024
                     {
-                        if let Ok(frame) = serde_json::from_slice(arg(1)) {
-                            return Signal::DanmuFrame(frame);
-                        }
+                        // Copy before the next wait_event. Deserialize on the
+                        // overlay thread so bursts cannot hold up playback.
+                        return Signal::DanmuFrame(arg(1).to_vec());
                     }
                     if arg(0) == b"lp-ready" {
                         return Signal::ControlsReady;

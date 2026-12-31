@@ -19,7 +19,7 @@ import (
 
 var deviceLabel = "Windows"
 
-const version = "1.0.21"
+const version = "1.0.22"
 
 func platformAgent(label string) string {
 	return "LoserPlayer/" + version + " (" + label + ")"
